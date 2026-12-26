@@ -128,6 +128,8 @@ class DeckTransitionController {
     val isPulled: Boolean
         get() = active?.phase.let { it == DeckTransitionPhase.PullingDeck || it == DeckTransitionPhase.ReturningToPage }
 
+    val isReturning: Boolean get() = active?.phase == DeckTransitionPhase.ReturningToPage
+
     fun currentProgress(): Float {
         val current = active ?: return 0f
         return if (syncedSerial == current.serial) progress.value else current.initialProgress

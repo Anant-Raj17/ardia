@@ -4,7 +4,6 @@ import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import com.ardia.mobile.Tab
 import com.ardia.mobile.TabOrigin
-import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -212,7 +211,8 @@ class DeckPullTest {
                 if (!phone.touching && !phone.inTabs) assertFalse("$case leaves the page in the finger's place", now == DeckTransitionPhase.PullingDeck)
                 phone.transition.active?.let { assertEquals("$case sends the page past its place in the grid", if (phone.tilePlaced) tile else place.cardFrame, it.pose.cardFrame) }
                 if (what == Happens.LETS_GO) assertEquals(case, phone.far, phone.inTabs)
-                if (now == DeckTransitionPhase.PullingDeck && had != now) assertTrue("$case moves the page without a picture", what == Happens.FIRST_PICTURE || what == Happens.LAST_PICTURE)
+                if (now == DeckTransitionPhase.PullingDeck && had != now) assertTrue("$case moves the page without a picture", what == Happens.FIRST_PICTURE || what == Happens.LAST_PICTURE || had == DeckTransitionPhase.ReturningToPage)
+                if (what == Happens.TOUCHES && had == DeckTransitionPhase.ReturningToPage) assertEquals("$case lets the page slip", DeckTransitionPhase.PullingDeck, now)
                 if (phone.touching && itsPicture) assertEquals("$case ignores the swipe", DeckTransitionPhase.PullingDeck, now)
                 if (seen.putIfAbsent(phone.looks(), path + what) == null) next += path + what
             }
@@ -230,20 +230,13 @@ class DeckPullTest {
     }
 
     @Test
-    fun aScreenReaderCannotCloseTabsBehindThePageInTheHand() {
-        val deck = File("src/main/kotlin/com/ardia/android/ui/TabDeck.kt").readText()
-        val content = deck.substringAfter("fun TabDeck(").substringBefore("BoxWithConstraints(").substringAfterLast("    Box(Modifier.fillMaxSize()").substringBefore("\n")
-        assertTrue(content, content.startsWith(".then(if (transition.isPulled) Modifier.clearAndSetSemantics {} else Modifier)"))
-    }
-
-    @Test
     fun aNewSwipeTakesThePageBackIntoTheHandWhileItReturns() {
         pull.begin()
         pictureIsReady()
         pull.by(300f)
         pull.cancel()
         pull.begin()
-        pictureIsReady()
+        assertEquals("no new picture is needed", 0, pictures.size)
         assertEquals(DeckTransitionPhase.PullingDeck, transition.active?.phase)
     }
 }

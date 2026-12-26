@@ -851,9 +851,8 @@ class Browser(
     internal fun pictureShownPage(ready: () -> Unit) {
         val page = shownPageState.value ?: return ready()
         val picture = scope.launch {
-            val started = pictures.imageGeneration
-            val saves = pictures.saves(page.id)
-            pictureOf(page)?.let { pictures.show(page.id, it, started, saves) }
+            val showing = pictures.willShow(page.id)
+            pictureOf(page)?.let { pictures.show(page.id, it, showing) }
         }
         scope.launch {
             withTimeoutOrNull(LONGEST_PICTURE_WAIT_MS) { picture.join() }

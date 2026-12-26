@@ -326,7 +326,7 @@ fun TabDeck(
     val density = LocalDensity.current
     val status = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navigation = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    Box(Modifier.fillMaxSize().then(if (transition.isPulled) Modifier.clearAndSetSemantics {} else Modifier).background(scheme.surface)) {
+    Box(Modifier.fillMaxSize().outOfReachWhilePulled(transition).background(scheme.surface)) {
         if (!LocalMaterialDesign.current && !incognito) ClassicDeckBackdrop(LocalProfileLook.current, LocalAppDark.current, LocalShownTheme.current, Modifier.fillMaxSize())
         BoxWithConstraints(Modifier.fillMaxSize().graphicsLayer { alpha = cardsAlpha }) {
             val width = with(density) { maxWidth.toPx() }
@@ -410,7 +410,10 @@ fun TabDeck(
             )
         }
     }
-    if (transition.isPulled) Box(Modifier.fillMaxSize().blockPreviewTouches())
+    if (transition.isPulled) {
+        val pull = rememberDeckPull(browser, transition)
+        Box(Modifier.fillMaxSize().catchesReturningPage(transition, pull, navigation + Bar.inset + Bar.height))
+    }
     naming?.let { GroupNameDialog(browser, it, incognito) { naming = null } }
 }
 
