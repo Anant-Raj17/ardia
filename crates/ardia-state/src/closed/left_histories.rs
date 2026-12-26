@@ -7,7 +7,8 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-pub const MAX_LEFT_HISTORIES: usize = 500;
+pub const MAX_LEFT_HISTORIES: usize = 50;
+pub const MAX_CLEARED_HISTORIES: usize = 10_000;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -63,12 +64,18 @@ impl ClosedLists {
                 cleared,
             });
         }
-        let mut newer: HashMap<ProfileId, usize> = HashMap::new();
+        let mut newer: HashMap<(ProfileId, bool), usize> = HashMap::new();
         let mut kept: Vec<LeftHistory> = Vec::new();
         for row in self.left_histories.iter().rev() {
-            let listed = newer.entry(row.profile_id.clone()).or_default();
+            let kind = (row.profile_id.clone(), row.cleared);
+            let listed = newer.entry(kind).or_default();
             *listed += 1;
-            if *listed <= MAX_LEFT_HISTORIES {
+            let most = if row.cleared {
+                MAX_CLEARED_HISTORIES
+            } else {
+                MAX_LEFT_HISTORIES
+            };
+            if *listed <= most {
                 kept.push(row.clone());
             }
         }

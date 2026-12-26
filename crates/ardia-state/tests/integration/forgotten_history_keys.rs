@@ -124,7 +124,7 @@ fn everything_a_clear_names_waits_through_a_relaunch_until_the_engine_has_forgot
     w.close(&[&lone]);
     w.act(Action::CloseGroup { group });
     let other = w.open();
-    let many: Vec<TabId> = (0..80)
+    let many: Vec<TabId> = (0..600)
         .map(|n| w.open_tab(&other, &format!("https://inside-{n}.example/")))
         .collect();
     w.act(Action::CloseWindow { window: other });

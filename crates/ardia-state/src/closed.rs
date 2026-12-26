@@ -21,7 +21,8 @@ pub use clearing::{RECENTLY_CLOSED_SHOWN, history_keys_to_clear, recently_closed
 pub use forgotten::{Removed, forget_removed_pages};
 pub use history_keys::{HistoryKeys, drop_history_keys_in_use};
 pub use left_histories::{
-    LeftHistory, MAX_LEFT_HISTORIES, cleared_histories_of, without_left_histories,
+    LeftHistory, MAX_CLEARED_HISTORIES, MAX_LEFT_HISTORIES, cleared_histories_of,
+    without_left_histories,
 };
 pub use shared_list::SharedList;
 

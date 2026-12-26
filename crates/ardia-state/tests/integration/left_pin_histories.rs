@@ -3,7 +3,8 @@ use crate::forgotten_history_keys::{cleared_by, sent};
 use ardia_state::BrowserState;
 use ardia_state::actions::{Action, PageUpdate, Topics};
 use ardia_state::closed::{
-    ClosedLists, LeftHistory, MAX_LEFT_HISTORIES, cleared_histories_of, without_left_histories,
+    ClosedLists, LeftHistory, MAX_CLEARED_HISTORIES, MAX_LEFT_HISTORIES, cleared_histories_of,
+    without_left_histories,
 };
 use ardia_state::ids::{ProfileId, TabId, WindowId};
 use ardia_state::model::TabPin;
@@ -249,7 +250,7 @@ fn a_session_keeps_no_more_left_histories_than_closed_tabs() {
     let old = (0..MAX_LEFT_HISTORIES).map(|i| LeftHistory {
         profile_id: work.profile.clone(),
         key: format!("old-{i}"),
-        cleared: true,
+        cleared: false,
     });
     work.w.state.closed = Arc::new(ClosedLists {
         left_histories: old.collect::<Vec<_>>().into(),
@@ -367,4 +368,36 @@ fn a_page_that_loads_at_the_pinned_address_is_saved_as_the_pins_own() {
     assert_eq!(work.w.state.tabs[&pin].went_home_at, None);
     assert!(loaded.changes.topics.contains(Topics::TABS));
     assert!(!loaded.changes.cosmetic_only, "the session is saved");
+}
+
+#[test]
+fn what_pins_leave_never_pushes_out_a_cleared_history() {
+    let mut work = Work::with(Pin::Row);
+    let pin = work.pin.clone();
+    let rows = |count: usize, cleared: bool| {
+        let profile_id = work.profile.clone();
+        (0..count).map(move |i| LeftHistory {
+            profile_id: profile_id.clone(),
+            key: format!("{cleared}-{i}"),
+            cleared,
+        })
+    };
+    let waiting = MAX_CLEARED_HISTORIES + 1;
+    let old = rows(waiting, true).chain(rows(MAX_LEFT_HISTORIES, false));
+    work.w.state.closed = Arc::new(ClosedLists {
+        left_histories: old.collect::<Vec<_>>().into(),
+        ..ClosedLists::default()
+    });
+    go_to(&mut work.w, &pin, AWAY);
+    work.close_window();
+    let left = &work.w.state.closed.left_histories;
+    let keys = |cleared: bool| {
+        let of_kind = left.iter().filter(|row| row.cleared == cleared);
+        of_kind.map(|row| row.key.as_str()).collect::<Vec<_>>()
+    };
+    assert_eq!(keys(true).len(), MAX_CLEARED_HISTORIES);
+    assert_eq!(keys(true)[0], "true-1");
+    assert_eq!(keys(false).len(), MAX_LEFT_HISTORIES);
+    assert_eq!(keys(false)[0], "false-1");
+    assert_eq!(keys(false).last(), Some(&pin.as_str()));
 }
