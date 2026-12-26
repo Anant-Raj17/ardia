@@ -4,20 +4,33 @@ const LEAST_MOVE: Millis = 60_000;
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct ClockWatch {
-    apart: Option<Millis>,
+    began: Option<(Millis, Millis)>,
     moved: Millis,
+    unsaved: Millis,
+}
+
+impl ClockWatch {
+    pub(super) fn now(&self, wall: Millis, through_sleep: Millis) -> Millis {
+        self.began.map_or(wall, |(at, passed)| {
+            at.saturating_add(through_sleep.saturating_sub(passed))
+        })
+    }
 }
 
 impl ScopeState {
-    pub(super) fn follow_clock(&mut self, now: Millis, through_sleep: Millis) {
-        let apart = now.saturating_sub(through_sleep);
-        let before = *self.runtime.clock.apart.get_or_insert(apart);
-        let moved = apart.saturating_sub(before);
-        if moved.saturating_abs() < LEAST_MOVE {
-            return;
+    pub(super) fn follow_clock(&mut self, wall: Millis, through_sleep: Millis) -> ClockWatch {
+        let clock = &mut self.runtime.clock;
+        let moved = wall.saturating_sub(clock.now(wall, through_sleep));
+        if clock.began.is_none() || moved.saturating_abs() >= LEAST_MOVE {
+            clock.began = Some((wall, through_sleep));
+            clock.moved = clock.moved.saturating_add(moved);
+            clock.unsaved = clock.unsaved.saturating_add(moved);
+            self.move_waits(moved);
         }
-        self.runtime.clock.apart = Some(apart);
-        self.runtime.clock.moved = self.runtime.clock.moved.saturating_add(moved);
+        self.runtime.clock
+    }
+
+    fn move_waits(&mut self, moved: Millis) {
         let pending = self.pending_since.iter_mut().flat_map(IndexMap::values_mut);
         let saved = self.damaged.values_mut().chain(pending);
         for since in saved.chain(self.await_since.as_mut()) {
@@ -25,14 +38,45 @@ impl ScopeState {
         }
     }
 
-    pub fn clock_moved(&self) -> Millis {
-        self.runtime.clock.moved
+    pub fn follow_computer_clock(&mut self, now: Millis) {
+        self.follow_clock(now, crate::clocks::through_sleep_ms());
     }
 
-    pub fn move_with_clock(&mut self, since: &mut Option<Millis>, now: Millis) {
-        self.follow_clock(now, crate::clocks::through_sleep_ms());
-        let moved = std::mem::take(&mut self.runtime.clock.moved);
-        *since = since.map(|since| since.saturating_add(moved));
+    pub fn take_clock_moves(&mut self) -> Millis {
+        std::mem::take(&mut self.runtime.clock.moved)
+    }
+
+    pub fn waits_now(&self, now: Millis) -> Millis {
+        self.runtime
+            .clock
+            .now(now, crate::clocks::through_sleep_ms())
+    }
+}
+
+pub fn restore_saved(
+    scopes: &mut IndexMap<String, ScopeState>,
+    mut saved: IndexMap<String, ScopeState>,
+) {
+    for (name, state) in &mut saved {
+        let live = scopes.get(name);
+        state.move_waits(live.map_or(0, |live| live.runtime.clock.unsaved));
+    }
+    put_back(scopes, saved);
+}
+
+pub fn note_saved_waits<'a>(
+    saved: &IndexMap<String, ScopeState>,
+    live: impl Iterator<Item = (&'a str, &'a mut ScopeState)>,
+) {
+    for (name, state) in live.filter(|(_, state)| state.runtime.clock.unsaved != 0) {
+        let same = saved.get(name).is_some_and(|saved| {
+            saved.damaged == state.damaged
+                && saved.pending_since == state.pending_since
+                && saved.await_since == state.await_since
+        });
+        if same {
+            state.runtime.clock.unsaved = 0;
+        }
     }
 }
 

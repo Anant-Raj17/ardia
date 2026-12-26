@@ -44,6 +44,7 @@ pub(super) struct Run<'a> {
     pub(super) clock: Clock,
     pub(super) device: String,
     pub(super) now: Millis,
+    pub(super) passed: Millis,
     pub(super) retiring: bool,
     pub(super) published: usize,
     pub(super) changed: usize,
@@ -64,6 +65,8 @@ impl Run<'_> {
         let transport = HostTransport { host: self.host };
         let now = self.now;
         let now_fn = move || now;
+        let passed = self.passed;
+        let passed_fn = move || passed;
         let expired = |key: &str, value: &Value, at: Millis| history_expired(key, value, at);
         let deadline = |key: &str, value: &Value| send_deadline(key, value);
         let recovered = RefCell::new(Vec::new());
@@ -84,7 +87,7 @@ impl Run<'_> {
                 write_deadline: profile
                     .then_some(&deadline as &dyn Fn(&str, &Value) -> Option<f64>),
                 on_outgoing_recovery: Some(Box::new(note)),
-                through_sleep: host.through_sleep(),
+                through_sleep: &passed_fn,
                 ..ScopeOptions::default()
             };
             match sync_scope(SyncScopeArgs {

@@ -50,6 +50,7 @@ fn syncs(scopes: &mut Scopes, now: i64) {
 fn a_corrected_clock_does_not_end_the_wait_before_pairing() {
     for moved in [-300 * DAY, -2 * DAY, 2 * DAY, 300 * DAY] {
         for during_the_sync in [false, true] {
+            let case = format!("{moved}, {during_the_sync}");
             let (mut doc, mut scopes) = (joining(), Scopes::new());
             app_scope_of(&mut doc, &mut scopes, NOW);
             syncs(&mut scopes, NOW);
@@ -57,15 +58,16 @@ fn a_corrected_clock_does_not_end_the_wait_before_pairing() {
                 app_scope_of(&mut doc, &mut scopes, NOW + moved);
             }
             syncs(&mut scopes, NOW + moved);
-            let waits = |doc: &SyncDoc, scopes: &Scopes| {
-                let app = &scopes[APP_SCOPE];
-                app.await_remote == Some(true) && !ready_to_pair(doc, app, NOW + moved)
-            };
-            assert!(waits(&doc, &scopes), "{moved}, {during_the_sync}");
-            app_scope_of(&mut doc, &mut scopes, NOW + moved);
-            assert!(waits(&doc, &scopes), "{moved}, {during_the_sync}");
-            let since = doc.setup_at.unwrap() - NOW - moved;
-            assert!(since.abs() < 60_000, "{since}");
+            let app = scopes.get_mut(APP_SCOPE).unwrap();
+            let state = BrowserState::from_session(Default::default(), 1);
+            settle_after_app(&mut doc, app, &state);
+            let off = doc.setup_at.unwrap() - NOW - moved;
+            assert!(off.abs() < 60_000, "{case}: the saved time is off by {off}");
+            assert_eq!(app.await_remote, Some(true), "{case}");
+            for jumps_again in [-2 * DAY, 0, 2 * DAY] {
+                let now = NOW + moved + jumps_again;
+                assert!(!ready_to_pair(&doc, app, now), "{case}, {jumps_again}");
+            }
         }
     }
 }
@@ -74,9 +76,10 @@ fn a_corrected_clock_does_not_end_the_wait_before_pairing() {
 fn the_wait_before_pairing_ends_after_a_day() {
     for (hours, over) in [(0, false), (24, false), (25, true)] {
         let (mut doc, mut scopes) = (joining(), Scopes::new());
-        app_scope_of(&mut doc, &mut scopes, NOW + hours * HOUR);
+        let now = NOW + hours * HOUR + if hours == 24 { -60_000 } else { 0 };
+        app_scope_of(&mut doc, &mut scopes, now);
         let app = &scopes[APP_SCOPE];
         assert_eq!(app.await_remote.is_none(), over, "{hours}");
-        assert_eq!(ready_to_pair(&doc, app, NOW + hours * HOUR), over);
+        assert_eq!(ready_to_pair(&doc, app, now), over);
     }
 }

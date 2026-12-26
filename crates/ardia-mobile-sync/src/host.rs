@@ -35,8 +35,8 @@ pub trait Host {
         self.read(scope, known).map(RecoveryRead::Listing)
     }
 
-    fn through_sleep(&self) -> fn() -> Millis {
-        ardia_sync_merge::clocks::through_sleep_ms
+    fn passed_ms(&self) -> Millis {
+        ardia_sync_merge::clocks::through_sleep_ms()
     }
 }
 

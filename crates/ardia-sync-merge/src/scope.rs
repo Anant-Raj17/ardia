@@ -23,7 +23,7 @@ pub use apply_records::ApplyRecords;
 pub use drops::drop_keys;
 pub use parts::{Outline, Overview, PART_BYTES};
 pub use turns::put_back;
-pub use waits::{holds_back, note_file_health, pull_settled};
+pub use waits::{holds_back, note_file_health, note_saved_waits, pull_settled, restore_saved};
 
 pub type Origin = (String, u64);
 
@@ -865,7 +865,7 @@ pub struct ScopeOptions<'a> {
     pub before_durable: Option<Box<BeforeDurable<'a>>>,
     pub launch: String,
     pub monotonic: fn() -> f64,
-    pub through_sleep: fn() -> Millis,
+    pub through_sleep: &'a dyn Fn() -> Millis,
     pub native_save_ms: f64,
 }
 
@@ -905,7 +905,7 @@ impl Default for ScopeOptions<'_> {
             before_durable: None,
             launch: this_launch().to_owned(),
             monotonic: crate::clocks::steady_ms,
-            through_sleep: crate::clocks::through_sleep_ms,
+            through_sleep: &crate::clocks::through_sleep_ms,
             native_save_ms: super::apply_batches::NATIVE_SAVE_MS,
         }
     }
@@ -1148,6 +1148,7 @@ struct Found {
 #[derive(Clone, Copy)]
 struct Moment<'a> {
     now: Millis,
+    waits_now: Millis,
     launch: super::apply_batches::Launch<'a>,
     monotonic: fn() -> f64,
     give_up: Millis,
@@ -1156,6 +1157,7 @@ struct Moment<'a> {
 fn changes_of(state: &mut ScopeState, adapter: &mut dyn Adapter, at: Moment) -> Option<Found> {
     let Moment {
         now,
+        waits_now,
         launch,
         monotonic,
         give_up: damaged_give_up,
@@ -1164,7 +1166,7 @@ fn changes_of(state: &mut ScopeState, adapter: &mut dyn Adapter, at: Moment) -> 
         return None;
     }
     let adopting = rebasing(state, adapter);
-    if adopting && holds_back(state, now, damaged_give_up) {
+    if adopting && holds_back(state, waits_now, damaged_give_up) {
         return Some(Found {
             changes: Vec::new(),
             settle: None,
@@ -1501,13 +1503,14 @@ pub fn pull(
     state.forget_found_files(&read, options);
     state.files.retain(|id, _| present.contains(id));
     state.runtime.retry_at.retain(|id, _| present.contains(id));
+    let waits_now = state.runtime.clock.now(now, (options.through_sleep)());
     note_file_health(
         state,
         &read,
         &unreadable,
         &pending,
         &present,
-        now,
+        waits_now,
         options.damaged_give_up,
     );
     state.pending += state
@@ -1870,13 +1873,16 @@ fn sync_cycle(args: SyncScopeArgs) -> Result<CycleResult, TransportError> {
         monotonic: (options.monotonic)(),
         native_save_ms: options.native_save_ms,
     };
-    state.follow_clock(now(), (options.through_sleep)());
     super::apply_batches::start_applying(state, now(), started);
     super::apply_batches::settle_owed_retirements(state, &mut options);
     let give_up = options.damaged_give_up;
     let monotonic = options.monotonic;
+    let through_sleep = options.through_sleep;
+    let clock_watch = state.follow_clock(now(), through_sleep());
+    let waits_now = || clock_watch.now(now(), through_sleep());
     let moment = |now: Millis| Moment {
         now,
+        waits_now: waits_now(),
         launch: started,
         monotonic,
         give_up,
@@ -1905,10 +1911,8 @@ fn sync_cycle(args: SyncScopeArgs) -> Result<CycleResult, TransportError> {
         }
     }
     flush(state, transport, scope, device, now, &mut options)?;
-    state.follow_clock(now(), (options.through_sleep)());
     let changed = pull(state, transport, scope, clock, now(), &options)?;
-    state.follow_clock(now(), (options.through_sleep)());
-    let held = holds_back(state, now(), options.damaged_give_up);
+    let held = holds_back(state, waits_now(), options.damaged_give_up);
     let mut keys: IndexSet<String> = state
         .unapplied
         .iter()
@@ -2058,21 +2062,22 @@ fn sync_cycle(args: SyncScopeArgs) -> Result<CycleResult, TransportError> {
     let mut seen_unapplied = HashSet::new();
     unapplied.retain(|k| seen_unapplied.insert(k.clone()));
     state.unapplied = unapplied;
-    state.follow_clock(now(), (options.through_sleep)());
     let awaiting = state.await_remote == Some(true);
     if awaiting {
-        state.await_since = Some(state.await_since.map_or(now(), |since| since.min(now())));
+        let at = waits_now();
+        state.await_since = Some(state.await_since.map_or(at, |since| since.min(at)));
     }
     let waited_out = awaiting
         && state
             .await_since
-            .is_some_and(|since| now() - since > options.damaged_give_up);
+            .is_some_and(|since| waits_now() - since > options.damaged_give_up);
     if !held_apply && (!awaiting || waited_out || (!held && state.seen.keys().any(|d| d != device)))
     {
         state.joined = true;
         state.await_remote = None;
         state.await_since = None;
     }
+    state.follow_clock(now(), through_sleep());
     flush(state, transport, scope, device, now, &mut options)?;
     if journal_failed {
         return Err(TransportError::Failed(
