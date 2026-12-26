@@ -4,9 +4,11 @@ set -euo pipefail
 root=${2:?missing sticky disk root}
 
 holders() {
+  local mapped
+  mapped=$(printf '%s' "$root" | sed 's/[][\\.*^$+?(){}|]/\\&/g')
   {
     sudo find /proc/[0-9]*/{cwd,root,exe,fd} -maxdepth 1 \( -lname "$root" -o -lname "$root/*" \) 2>/dev/null || true
-    sudo grep -lsF " $root/" /proc/[0-9]*/maps || true
+    sudo grep -lsE "^([^ ]+ +){5}$mapped/" /proc/[0-9]*/maps || true
   } | cut -d/ -f3 | sort -un | grep -vxE "$$|$PPID" || true
 }
 

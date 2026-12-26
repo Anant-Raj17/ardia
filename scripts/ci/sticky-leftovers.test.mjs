@@ -19,6 +19,12 @@ const HOLDERS = {
   "an open file, ignoring SIGTERM": 'trap "" TERM; exec 9>"$DISK/log"; echo ready; read -r _',
 };
 
+const MAPS = `python3 -I -c 'import mmap, os, sys
+file = os.open(sys.argv[1], os.O_RDONLY)
+held = mmap.mmap(file, 0, prot=mmap.PROT_READ)
+print("ready", flush=True)
+sys.stdin.read()' "$DISK/lib.so"`;
+
 const setUp = (t) => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "sticky-leftovers-")));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -62,12 +68,16 @@ for (const [what, script] of Object.entries(HOLDERS)) {
     mkdirSync(elsewhere);
     const holder = await hold(t, script, disk);
     const other = await hold(t, HOLDERS["an open file"], elsewhere);
+    const lookalike = join(dir, "notes ") + disk;
+    mkdirSync(lookalike, { recursive: true });
+    writeFileSync(join(lookalike, "lib.so"), "mapped");
+    const maps = await hold(t, MAPS, lookalike);
     const { status, said, calls } = await discard(dir, disk, [holder], "stop-leftovers");
     assert.equal(status, 0, said);
     assert.equal(calls, 2);
     assert.match(said, new RegExp(`::warning::.*build disk[\\s\\S]*\\b${holder.child.pid} bash`));
     assert.equal(await holder.ended, what.includes("ignoring") ? "SIGKILL" : "SIGTERM");
-    assert.equal(other.child.exitCode ?? other.child.signalCode, null);
+    for (const { child } of [other, maps]) assert.equal(child.exitCode ?? child.signalCode, null);
   });
 }
 
