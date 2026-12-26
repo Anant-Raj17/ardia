@@ -1616,6 +1616,7 @@ impl X11WindowStatePtr {
             Some(_) => state.bounds.origin,
         };
         state.bounds = Bounds::new(origin, bounds.size);
+        log::info!("Q25 bounds {:?} counter={}", state.bounds.size, state.last_sync_counter.is_some());
         let bounds = state.bounds;
         state.placement.configure(bounds);
 
@@ -1737,6 +1738,7 @@ impl X11Window {
             .shape_window(renderer.viewport_size(), scene.client_corner_radii);
         renderer.set_window_shaped(self.0.native_views.shapes_native_window());
         let drew = renderer.draw(scene);
+        log::info!("Q25 drew={drew} {:?}", renderer.viewport_size());
         self.0.frame_demand.record_draw(drew);
 
         if renderer.needs_redraw() {

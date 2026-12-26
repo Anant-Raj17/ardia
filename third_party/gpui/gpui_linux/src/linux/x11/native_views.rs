@@ -592,7 +592,7 @@ impl X11NativeViews {
             return;
         }
         let next = WindowShape::new(size, radii);
-        if self.window_shape.replace(next) == next {
+        if self.window_shape.replace(next) == next && next.is_some() {
             return;
         }
         if let Some(bands) = next.and_then(WindowShape::bands) {
