@@ -18,10 +18,12 @@ mod interrupted;
 mod parts;
 mod superseded;
 mod turns;
+mod waits;
 pub use apply_records::ApplyRecords;
 pub use drops::drop_keys;
 pub use parts::{Outline, Overview, PART_BYTES};
 pub use turns::put_back;
+pub use waits::{holds_back, note_file_health, pull_settled};
 
 pub type Origin = (String, u64);
 
@@ -146,6 +148,7 @@ pub struct ScopeRuntime {
     lost: HashMap<String, interrupted::Lost>,
     interruptions: u32,
     snapshot_wait: Option<turns::Wait>,
+    clock: waits::ClockWatch,
 }
 
 impl std::fmt::Debug for ScopeRuntime {
@@ -1434,77 +1437,6 @@ pub fn restore_journal(
     state.seq = state.seq.max(written);
 }
 
-pub fn note_file_health(
-    state: &mut ScopeState,
-    read: &[String],
-    unreadable: &[String],
-    pending: &[String],
-    present: &HashSet<String>,
-    now: Millis,
-    give_up: Millis,
-) {
-    let set_aside =
-        |state: &ScopeState, id: &str| state.files.get(id).is_some_and(|f| f.k == FileKind::Bad);
-    for id in read {
-        state.damaged.shift_remove(id);
-    }
-    for id in unreadable {
-        if set_aside(state, id) {
-            continue;
-        }
-        let since = state.damaged.get(id).copied().unwrap_or(now).min(now);
-        if now.saturating_sub(since) > give_up {
-            state.files.insert(
-                id.clone(),
-                FileMeta {
-                    d: String::new(),
-                    k: FileKind::Bad,
-                    s: None,
-                    vv: None,
-                    at: now,
-                    b: None,
-                },
-            );
-            state.damaged.shift_remove(id);
-        } else {
-            state.damaged.insert(id.clone(), since);
-        }
-    }
-    state.damaged.retain(|id, _| present.contains(id));
-    let pending: Vec<&String> = pending.iter().filter(|id| !set_aside(state, id)).collect();
-    state.pending = pending.len() as u64;
-    if pending.is_empty() {
-        state.pending_since = None;
-    } else {
-        let before = state.pending_since.take().unwrap_or_default();
-        state.pending_since = Some(
-            pending
-                .iter()
-                .map(|id| {
-                    (
-                        (*id).clone(),
-                        before.get(*id).copied().unwrap_or(now).min(now),
-                    )
-                })
-                .collect(),
-        );
-    }
-}
-
-pub fn holds_back(state: &ScopeState, now: Millis, window: Millis) -> bool {
-    !state.damaged.is_empty()
-        || state
-            .pending_since
-            .as_ref()
-            .is_some_and(|p| p.values().any(|at| now.saturating_sub(*at) <= window))
-}
-
-pub fn pull_settled(state: &ScopeState) -> bool {
-    state.pending == 0
-        && state.damaged.is_empty()
-        && !state.files.values().any(|f| f.k == FileKind::Bad)
-}
-
 fn ingest(
     state: &mut ScopeState,
     id: &str,
@@ -1938,6 +1870,7 @@ fn sync_cycle(args: SyncScopeArgs) -> Result<CycleResult, TransportError> {
         monotonic: (options.monotonic)(),
         native_save_ms: options.native_save_ms,
     };
+    state.follow_clock(now(), (options.through_sleep)());
     super::apply_batches::start_applying(state, now(), started);
     super::apply_batches::settle_owed_retirements(state, &mut options);
     let give_up = options.damaged_give_up;
@@ -1972,7 +1905,9 @@ fn sync_cycle(args: SyncScopeArgs) -> Result<CycleResult, TransportError> {
         }
     }
     flush(state, transport, scope, device, now, &mut options)?;
+    state.follow_clock(now(), (options.through_sleep)());
     let changed = pull(state, transport, scope, clock, now(), &options)?;
+    state.follow_clock(now(), (options.through_sleep)());
     let held = holds_back(state, now(), options.damaged_give_up);
     let mut keys: IndexSet<String> = state
         .unapplied
@@ -2123,6 +2058,7 @@ fn sync_cycle(args: SyncScopeArgs) -> Result<CycleResult, TransportError> {
     let mut seen_unapplied = HashSet::new();
     unapplied.retain(|k| seen_unapplied.insert(k.clone()));
     state.unapplied = unapplied;
+    state.follow_clock(now(), (options.through_sleep)());
     let awaiting = state.await_remote == Some(true);
     if awaiting {
         state.await_since = Some(state.await_since.map_or(now(), |since| since.min(now())));

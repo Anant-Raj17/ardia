@@ -9,7 +9,7 @@
 use ardia_mobile_sync::host::{ChainStatus, Host};
 use ardia_sync_merge::{IndexMap, Listing, TransportError, canonical};
 use serde_json::Value;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -189,7 +189,16 @@ pub struct ReplayHost {
     pub fail_save: bool,
 }
 
+thread_local! {
+    static PASSED: Cell<i64> = const { Cell::new(0) };
+}
+
 impl Host for ReplayHost {
+    fn through_sleep(&self) -> fn() -> i64 {
+        PASSED.set(self.folder.borrow().now);
+        || PASSED.get()
+    }
+
     fn chain_status(&self) -> ChainStatus {
         if self.folder.borrow().chain {
             ChainStatus::Ok

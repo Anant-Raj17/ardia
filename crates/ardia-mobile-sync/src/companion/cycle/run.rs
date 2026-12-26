@@ -84,6 +84,7 @@ impl Run<'_> {
                 write_deadline: profile
                     .then_some(&deadline as &dyn Fn(&str, &Value) -> Option<f64>),
                 on_outgoing_recovery: Some(Box::new(note)),
+                through_sleep: host.through_sleep(),
                 ..ScopeOptions::default()
             };
             match sync_scope(SyncScopeArgs {

@@ -218,10 +218,12 @@ pub fn app_scope_of(doc: &mut SyncDoc, scopes: &mut Scopes, now: i64) {
         scopes.insert(APP_SCOPE.to_owned(), state);
     }
     if doc.joining
-        && pairing_overdue(doc, now)
         && let Some(app) = scopes.get_mut(APP_SCOPE)
     {
-        app.await_remote = None;
+        app.move_with_clock(&mut doc.setup_at, now);
+        if pairing_overdue(doc, now) {
+            app.await_remote = None;
+        }
     }
     if scopes
         .get(APP_SCOPE)
@@ -235,7 +237,7 @@ pub fn ready_to_pair(doc: &SyncDoc, app: &ScopeState, now: i64) -> bool {
     if app.waits_for_lost_files() {
         return false;
     }
-    if !doc.joining || pairing_overdue(doc, now) {
+    if !doc.joining || pairing_overdue(doc, now - app.clock_moved()) {
         return true;
     }
     let synced = app
@@ -1065,3 +1067,7 @@ fn settle_device_removals(doc: &mut SyncDoc, app: &ScopeState) {
         (!left.is_empty()).then(|| json!(left)),
     );
 }
+
+#[cfg(test)]
+#[path = "links_clock_tests.rs"]
+mod clock_tests;
