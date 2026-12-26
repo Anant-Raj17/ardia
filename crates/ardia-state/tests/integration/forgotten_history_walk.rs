@@ -12,6 +12,7 @@ use std::collections::BTreeSet;
 enum Step {
     Close,
     ClosePin,
+    LeaveHome,
     ClearUnpinned,
     ClearTheList,
     Undo,
@@ -24,9 +25,10 @@ enum Step {
     CloseOrOpenTheWindow,
 }
 
-const STEPS: [Step; 12] = [
+const STEPS: [Step; 13] = [
     Step::Close,
     Step::ClosePin,
+    Step::LeaveHome,
     Step::ClearUnpinned,
     Step::ClearTheList,
     Step::Undo,
@@ -39,7 +41,7 @@ const STEPS: [Step; 12] = [
     Step::CloseOrOpenTheWindow,
 ];
 const LONGEST: u32 = 6;
-const SEQUENCES: usize = 3_257_436;
+const SEQUENCES: usize = 5_229_042;
 
 #[derive(Default)]
 struct Seen {
@@ -66,7 +68,8 @@ fn closed_by_a_person(step: Step, before: &BrowserState, after: &BrowserState) -
         return BTreeSet::new();
     }
     let tabs = before.tabs.values();
-    tabs.filter(|tab| tab.pin.is_none() && !tab.url.is_empty())
+    tabs.filter(|tab| tab.pin.is_none() || tab.page.has_page())
+        .filter(|tab| !tab.url.is_empty())
         .filter(|tab| after.tab(tab.id.as_str()).is_none())
         .map(|tab| tab.history_key().to_string())
         .collect()
@@ -86,9 +89,7 @@ fn waited_for(state: &BrowserState) -> BTreeSet<String> {
 
 fn parked(state: &BrowserState) -> BTreeSet<String> {
     let pins = state.persisted.parked_pins.values().flat_map(|p| &p.tabs);
-    pins.flat_map(|pin| [Some(pin.id.clone()), pin.restore_from.clone()])
-        .flatten()
-        .collect()
+    pins.filter_map(|pin| pin.restore_from.clone()).collect()
 }
 
 fn listed(state: &BrowserState) -> BTreeSet<String> {
@@ -170,6 +171,14 @@ impl Place {
         match step {
             Step::Close => loose().map(close),
             Step::ClosePin => pinned().map(close),
+            Step::LeaveHome => pinned().map(|tab| Action::UpdatePage {
+                tab,
+                update: PageUpdate {
+                    url: Some(format!("https://away-{}.example/", self.path.len())),
+                    loading: Some(false),
+                    ..PageUpdate::default()
+                },
+            }),
             Step::ClearUnpinned => loose().map(|_| Action::ClearUnpinned { window }),
             Step::ClearTheList => has_rows.then_some(Action::ClearRecentlyClosed {
                 window: Some(window),
@@ -282,7 +291,13 @@ impl Place {
             promised.extend(on_disk.iter().cloned());
         }
         on_disk.extend(promised.iter().cloned());
-        let is_kept = |key: &String| needed.contains(key) || state.tab(key).is_some();
+        let left = &state.closed.left_histories;
+        let is_left = |key: &String| left.iter().any(|row| row.key == *key);
+        if let Some(key) = needed.iter().find(|key| is_left(key)) {
+            broken.push(format!("{path:?}: {key} is needed and counts as left"));
+        }
+        let is_kept =
+            |key: &String| needed.contains(key) || is_left(key) || state.tab(key).is_some();
         let is_done = |key: &String| forgotten.contains(key) || is_kept(key);
         if let Some(key) = promised.iter().find(|key| !is_done(key)) {
             broken.push(format!(
@@ -313,6 +328,7 @@ impl Place {
         let cleared_and = |kept: &BTreeSet<String>| cleared.iter().any(|(_, k)| kept.contains(k));
         reached("a cleared pin was parked", cleared_and(&parked));
         reached("an undo needed a history", !undoable.is_empty());
+        reached("a parked pin left its page behind", !left.is_empty());
         Some(Place {
             state: w.state,
             now: w.now,
@@ -374,6 +390,7 @@ fn every_sequence_of_up_to_six_steps_names_exactly_the_histories_nobody_needs() 
             "the history of an undo that no longer works went",
             "a cleared pin was parked",
             "an undo needed a history",
+            "a parked pin left its page behind",
         ]
         .map(str::to_owned),
     );

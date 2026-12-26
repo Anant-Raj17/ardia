@@ -472,6 +472,41 @@ mod tests {
     }
 
     #[test]
+    fn a_clear_names_the_page_a_pin_left_when_its_window_closed() {
+        let world = crate::tab_lifecycle::tests::World::new(1);
+        world
+            .engine
+            .set_service_handler("ac_tab_restore_forget_keys", |_, _| {
+                Ok(json!({ "tabs": 1 }))
+            });
+        let pin = world.hidden[0].clone();
+        let store = world.app.store();
+        let act = |action: Action| store.dispatch(action).expect("an action");
+        act(Action::SetPin {
+            tab: pin.clone(),
+            pin: Some(ardia_state::model::TabPin::Row),
+        });
+        act(Action::UpdatePage {
+            tab: pin.clone(),
+            update: ardia_state::actions::PageUpdate {
+                url: Some("https://away.example/".into()),
+                ..Default::default()
+            },
+        });
+        let window = store.snapshot().window_order[0].clone();
+        act(Action::CloseWindow { window });
+        act(Action::OpenWindow {
+            kind: ardia_state::windows::WindowKind::Main,
+            profile: None,
+            url: Some("https://again.example/".into()),
+            frame: None,
+        });
+        clear(&world);
+        let named = forgotten(&world).concat();
+        assert!(named.contains(&pin.to_string()), "{pin} isn't in {named:?}");
+    }
+
+    #[test]
     fn keys_that_came_back_into_use_before_the_call_are_left_out() {
         for reopened in [false, true] {
             let world = crate::tab_lifecycle::tests::World::new(1);
@@ -531,8 +566,7 @@ mod tests {
         close(&world, closed);
         close(&world, returning);
         let state = world.app.store().snapshot();
-        let gone = ardia_state::closed::recently_closed_to_clear(&state, None);
-        let keys = ardia_state::closed::history_keys_of(&state, &gone);
+        let keys = ardia_state::closed::history_keys_to_clear(&state, None);
         engine.gate().hold_services(&["ac_tab_restore_take"]);
         world
             .app
