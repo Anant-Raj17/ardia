@@ -21,6 +21,7 @@ mod turns;
 pub use apply_records::ApplyRecords;
 pub use drops::drop_keys;
 pub use parts::{Outline, Overview, PART_BYTES};
+pub use turns::put_back;
 
 pub type Origin = (String, u64);
 
@@ -144,7 +145,7 @@ pub struct ScopeRuntime {
     replaced: Option<interrupted::Replaced>,
     lost: HashMap<String, interrupted::Lost>,
     interruptions: u32,
-    snapshot_due_since: Option<Millis>,
+    snapshot_wait: Option<turns::Wait>,
 }
 
 impl std::fmt::Debug for ScopeRuntime {

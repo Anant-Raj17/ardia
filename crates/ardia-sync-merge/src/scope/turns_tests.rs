@@ -129,3 +129,41 @@ fn a_wait_starts_over_once_a_snapshot_has_arrived() {
     assert!(!writes(&mut state, &folder, "B", 12));
     assert!(writes(&mut state, &folder, "B", 13));
 }
+
+#[test]
+fn a_computer_waits_its_turn_after_the_newest_snapshot_however_it_sleeps_or_reloads() {
+    let minutes = [0, 5, 10, 11, 12, 13, 14, 15];
+    for looks in 0..1_u32 << minutes.len() {
+        for reloads in [false, true] {
+            let (state, folder) = (due(&["A", "B"], Some("A")), Folder::default());
+            let mut scopes = IndexMap::from([("app".to_owned(), state)]);
+            let mut looked: Vec<Millis> = Vec::new();
+            let mut wrote = None;
+            for (n, minute) in minutes.into_iter().enumerate() {
+                if minute == 5 {
+                    let arrived = file("A", FileKind::Snapshot, None, NOW + MINUTE);
+                    scopes["app"].files.insert("new".to_owned(), arrived);
+                }
+                if looks & (1 << n) == 0 || wrote.is_some() {
+                    continue;
+                }
+                if reloads {
+                    let saved = scopes.clone();
+                    put_back(&mut scopes, saved);
+                }
+                looked.push(minute);
+                if writes(&mut scopes["app"], &folder, "B", minute) {
+                    wrote = Some(minute);
+                }
+            }
+            let due_at = minutes.into_iter().enumerate();
+            let due_at: Vec<Millis> = due_at
+                .filter(|(n, minute)| looks & (1 << n) != 0 && *minute >= 11)
+                .map(|(_, minute)| minute)
+                .collect();
+            let turn = due_at.first().map(|first| first + 2);
+            let expected = due_at.iter().copied().find(|at| Some(*at) >= turn);
+            assert_eq!(wrote, expected, "looked at {looked:?}, reloads: {reloads}");
+        }
+    }
+}
