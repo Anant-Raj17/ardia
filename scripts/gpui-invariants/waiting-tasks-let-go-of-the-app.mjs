@@ -45,7 +45,7 @@ const givesTheApp = (value, whole, isHeld) => {
   if (!upgrade) return false;
   const branches = /^\s*(?:match\b|if\s+let\s+Some\(\s*(\w+)\s*\))/.exec(value);
   if (branches) {
-    const kept = branches[1] ? new RegExp(String.raw`\{\s*${branches[1]}\s*\}`) : /\bSome\(\s*(\w+)\s*\)\s*(?:if\b[^=]*)?=>\s*(?:\{\s*)?\1\s*[,}]/;
+    const kept = branches[1] ? new RegExp(String.raw`\{\s*${branches[1]}\s*\}`) : /\bSome\(\s*(\w+)\s*\)\s*(?:if\b(?:(?!=>)[\s\S])*)?=>\s*(?:\{\s*)?\1\s*[,}]/;
     return kept.test(whole.slice(upgrade.index));
   }
   let rest = value.slice(upgrade.index + upgrade[0].length);
@@ -65,11 +65,21 @@ const follow = (held, code, { header = false, self = false } = {}) => {
     const from = step.index + step[0].length;
     const length = seen.slice(from).search(header ? /&&\s*let\b|$/ : /;/);
     if (length < 0) continue;
-    const gives = givesTheApp(seen.slice(from, from + length), code.slice(from, from + length), (name) => name === "self" ? self : named(name));
+    const moved = /^\s*(\w+)\s*$/.exec(seen.slice(from, from + length));
+    const source = moved && named(moved[1]);
+    if (source) held.splice(held.indexOf(source), 1);
+    const gives = source || givesTheApp(seen.slice(from, from + length), code.slice(from, from + length), (name) => name === "self" ? self : named(name));
     const hidden = named(step[3]);
     if (hidden) hidden.hidden = true;
     if (gives) held.push({ name: step[3] });
   }
+};
+const ASYNC_BLOCK = /\basync(?:\s+move)?\s*(?:\|[^|]*\|\s*)?$/;
+const outerCodeWaits = (code, open, header) => {
+  const after = blankInside(code.slice(closing(code, open) + 1, closing(code, opening(code, open))));
+  if (/^[^;{}]*?\.await\b/.test(after)) return true;
+  const named = /\blet\s+(?:mut\s+)?(\w+)\s*(?::[^=;]*)?=[^;]*$/.exec(header);
+  return Boolean(named) && new RegExp(`\\b${named[1]}\\b[^;{}]*?\\.await\\b`).test(after);
 };
 const lineOf = (code, at) => code.slice(0, at).split("\n").length;
 const headerOf = (code, open) => {
@@ -99,7 +109,7 @@ const holders = (source) => {
     let waits = false;
     around.forEach((open, at) => {
       const header = headerOf(code, open);
-      if (/\basync\s+move\s*$/.test(header) || !waits && /\basync\s*$/.test(header)) {
+      if (ASYNC_BLOCK.test(header) && !(waits && outerCodeWaits(code, open, header))) {
         const body = code.slice(open, closing(code, open));
         held = held.filter((one) => !one.hidden && new RegExp(`\\b${one.name}\\b`).test(body));
       }
@@ -158,6 +168,21 @@ test("the rule finds each way a waiting task held the app", () => {
   assert.equal(held(cloned("", "other")), 1);
   assert.equal(held(cloned("let other = other.weak();", "other")), 0);
   assert.equal(held(cloned("", "nothing")), 0);
+  assert.equal(held("impl AppCoordinator {\n fn go(&self, weak: Weak<Self>) {\n  if let Some(app) = weak.upgrade() {\n   let app = app;\n   self.spawn(async move { sleep(WAIT).await; app.look(); });\n  }\n }\n}"), 1);
+  assert.equal(held(task("let Some(app) = me.upgrade() else { return };\nlet other = app;\ndrop(other);\nsleep(WAIT).await;")), 0);
+  assert.equal(held(task("let ready = true;\nlet ready = ready;\nsleep(WAIT).await;")), 0);
+  for (const guard of ["me.state() == READY", "me.count() >= 2", "me.state() != READY"]) assert.equal(held(task(`let me = match me.upgrade() { Some(me) if ${guard} => { me } _ => return };\nsleep(WAIT).await;`)), 1);
+  assert.equal(held(task("let ready = match me.upgrade() { Some(me) if me.count() == 2 => me.ready(), _ => return };\nsleep(WAIT).await;")), 0);
+  const inner = (block) => held(task(`let Some(app) = me.upgrade() else { return };\nlet app = app.weak();\n${block}`));
+  assert.equal(inner("async move { sleep(WAIT).await; app.upgrade(); }.await;"), 1);
+  assert.equal(inner("select(Box::pin(async move { sleep(WAIT).await; app.upgrade(); }), other).await;"), 1);
+  assert.equal(inner("let later = async move { sleep(WAIT).await; app.upgrade(); };\nlater.await;"), 1);
+  assert.equal(inner("let later = async move { sleep(WAIT).await; app.upgrade(); };\nspawn(later);"), 0);
+  assert.equal(inner("let later = async move { sleep(WAIT).await; app.upgrade(); };\nif ready { look(); }\nlater.await;"), 1);
+  assert.equal(inner("if ready {\nlet later = async move { sleep(WAIT).await; app.upgrade(); };\nspawn(later);\n}\nlater.await;"), 0);
+  assert.equal(inner("spawn(async move { sleep(WAIT).await; app.upgrade(); });"), 0);
+  assert.equal(held(task("let Some(app) = me.upgrade() else { return };\napp.spawn(async { sleep(WAIT).await; });")), 0);
+  assert.equal(held(task("let Some(app) = me.upgrade() else { return };\napp.spawn(async { sleep(WAIT).await; app.look(); });")), 1);
 });
 
 test("a listed place can't gain another wait, and the list only shrinks", () => {
