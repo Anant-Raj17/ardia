@@ -20,6 +20,7 @@ fn watched(manager: &Arc<Manager>) -> Arc<HotReloader> {
     let hot = HotReloader::new(manager);
     hot.track(manager.hot_targets());
     assert!(hot.idle(WAIT));
+    assert!(manager.settle_extensions(WAIT));
     hot
 }
 
@@ -496,7 +497,6 @@ fn an_extension_works_however_its_folder_is_spelled() {
             let problems = manager.pillars(WHOLE).unwrap().status()["problems"].clone();
             assert_eq!(problems, json!([]), "{case}");
             let hot = first_look_done.then(|| watched(&manager));
-            assert!(manager.settle_extensions(WAIT), "{case}");
             std::fs::write(dir.join(folder).join("icon.png"), "second").unwrap();
             let hot = hot.unwrap_or_else(|| watched(&manager));
             if first_look_done {
