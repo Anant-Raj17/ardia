@@ -169,9 +169,7 @@ impl Shell {
                     },
                 );
             }
-            ShellEffect::ComeForwardToAsk { window } => {
-                self.come_forward_to_ask(window.as_ref(), cx)
-            }
+            ShellEffect::ComeForwardToAsk => self.come_forward_to_ask(None, cx),
             ShellEffect::ConfirmQuitWithDownloads { count, attempt } => {
                 self.come_forward_to_ask(None, cx);
                 self.ask_about_quitting_with_downloads(count, attempt, cx);

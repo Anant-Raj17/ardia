@@ -9,13 +9,12 @@ const arm = (source, name) => {
   return source.slice(at, next < 0 ? undefined : at + 1 + next);
 };
 
-test("every question of a quit brings Ardia to the front", () => {
+test("a quit's warning and downloads questions bring Ardia to the front", () => {
   const asks = rust(app).flatMap((path) => rustFns(maskLiterals(production(read(path))))
-    .filter((fn) => !fn.test && (/\bquit_warning\s*\(\s*&/.test(fn.body) || /\basking_tab\s*=\s*Some\b/.test(fn.body)))
+    .filter((fn) => !fn.test && /\bquit_warning\s*\(\s*&/.test(fn.body))
     .map((fn) => [`${path.slice(app.length + 1)}::${fn.name}`, /ComeForwardToAsk/.test(fn.body)]));
   assert.deepEqual(asks.sort(), [
     ["close_warnings.rs::ask_before_quitting_in", true],
-    ["events_pump/page_question.rs::page_question_shown", true],
   ], "a question behind another app looks like a quit that does nothing: send ShellEffect::ComeForwardToAsk with it");
   const shell = maskLiterals(production(read(`${app}/shell/effects.rs`)));
   for (const name of ["ConfirmCloseWithDownloads", "ConfirmQuitWithDownloads"])

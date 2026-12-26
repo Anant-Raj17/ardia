@@ -114,19 +114,13 @@ impl AppCoordinator {
         let Some(attempt) = *self.quit_attempt.lock() else {
             return;
         };
-        let (page, about_downloads) = {
-            let bridge = self.bridge.lock();
-            let about_downloads = bridge.prompts.asks_about_quitting_downloads();
-            (bridge.asking_tab.clone(), about_downloads)
-        };
-        let window = page.and_then(|tab| self.window_of(&tab));
         let open = if attempt.handed_to_engine {
-            window.is_some() || about_downloads
+            self.bridge.lock().prompts.asks_about_quitting_downloads()
         } else {
             attempt.update_hold_until.is_none()
         };
         if open {
-            self.effect(ShellEffect::ComeForwardToAsk { window });
+            self.effect(ShellEffect::ComeForwardToAsk);
         }
     }
 

@@ -1433,8 +1433,8 @@ fn a_quit_question_comes_to_the_front_when_another_app_is_there(cx: &mut gpui::T
         let activated = cx.app_activations().len();
         let named = background.then(|| last.0.clone());
         cx.update(|cx| {
-            shell.apply(ShellEffect::ComeForwardToAsk { window: None }, cx);
-            shell.apply(ShellEffect::ComeForwardToAsk { window: named }, cx);
+            shell.apply(ShellEffect::ComeForwardToAsk, cx);
+            shell.come_forward_to_ask(named.as_ref(), cx);
         });
         cx.run_until_parked();
         if <super::Shell as super::ShellBackend>::QUIT_QUESTIONS_ARE_APP_WIDE {
@@ -1472,7 +1472,7 @@ fn a_quit_question_comes_to_the_front_when_another_app_is_there(cx: &mut gpui::T
         let mut other = gpui::VisualTestContext::from_window(older.1, cx);
         other.update(|window, _| window.activate_window());
         other.run_until_parked();
-        cx.update(|cx| shell.apply(ShellEffect::ComeForwardToAsk { window: None }, cx));
+        cx.update(|cx| shell.apply(ShellEffect::ComeForwardToAsk, cx));
         cx.run_until_parked();
         assert_eq!(cx.update(|cx| cx.active_window()), Some(last.1), "it asks");
         cx.simulate_prompt_answer("Cancel");
