@@ -7,7 +7,7 @@ const mac = production(read(`${app}/updater/macos.rs`));
 
 test("a scheduled update check starts only after macOS's settings service answered on a worker (#17589)", () => {
   const due = functionBody(schedule, "scheduled_tick");
-  assert.match(due, /\bwhen_settings_answer\(\s*generation,\s*platform::ASK_SETTINGS,\s*on_worker,/);
+  assert.match(due, /\bwhen_settings_answer\(\s*generation,\s*unless_an_answer_waits\(platform::ASK_SETTINGS\),\s*on_worker,/);
   assert.doesNotMatch(due, /\.tick\(\)|\bUPDATER\b/, "the check itself runs in tick_now");
   assert.deepEqual(schedule.match(/\btick_now\b/g), ["tick_now", "tick_now"], "only scheduled_tick names tick_now");
   assert.match(mac, /pub const ASK_SETTINGS: Option<fn\(\)> = Some\(ask_settings\);/);

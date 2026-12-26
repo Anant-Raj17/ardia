@@ -460,7 +460,7 @@ fn the_deferred_start_prepares_on_a_worker_and_starts_where_it_was_asked() {
 
 #[test]
 fn a_due_check_waits_until_the_settings_answer_in_every_order() {
-    use super::schedule::when_settings_answer;
+    use super::schedule::{unless_an_answer_waits, when_settings_answer};
     use std::cell::RefCell;
     use std::rc::Rc;
     use std::sync::{Arc, Mutex};
@@ -471,13 +471,14 @@ fn a_due_check_waits_until_the_settings_answer_in_every_order() {
     const DUE: usize = 0;
     const ANSWER: usize = 1;
     const REFUSED: usize = 2;
+    const AT_ONCE: usize = 3;
     reset();
-    for order in 0..3usize.pow(7) {
+    for order in 0..4usize.pow(7) {
         let questions = Rc::new(RefCell::new(Vec::new()));
         let (mut generation, mut due, mut expected) = (0, None, Vec::new());
         RAN.with(|ran| ran.borrow_mut().clear());
         let finish = [ANSWER];
-        let steps = (0..7).map(|at| order / 3usize.pow(at) % 3).chain(finish);
+        let steps = (0..7).map(|at| order / 4usize.pow(at) % 4).chain(finish);
         for step in steps {
             if step == ANSWER {
                 let question: Option<Box<dyn FnOnce() + Send>> = questions.borrow_mut().pop();
@@ -493,7 +494,7 @@ fn a_due_check_waits_until_the_settings_answer_in_every_order() {
             let handed = Arc::clone(&back);
             when_settings_answer(
                 generation,
-                Some(|| {}),
+                (step != AT_ONCE).then_some(|| {}),
                 move |job| {
                     if step == REFUSED {
                         return Err(std::io::Error::other("no threads left"));
@@ -508,7 +509,9 @@ fn a_due_check_waits_until_the_settings_answer_in_every_order() {
                 move |job| handed.lock().unwrap().push(job),
                 |due| RAN.with(|ran| ran.borrow_mut().push(due)),
             );
-            if asking || step == DUE {
+            if step == AT_ONCE {
+                expected.push(generation);
+            } else if asking || step == DUE {
                 due = Some(generation);
             }
             assert!(questions.borrow().len() <= 1, "one question at a time");
@@ -526,6 +529,15 @@ fn a_due_check_waits_until_the_settings_answer_in_every_order() {
         |due| RAN.with(|ran| *ran.borrow_mut() = vec![due]),
     );
     RAN.with(|ran| assert_eq!(*ran.borrow(), [7]));
+    reset();
+
+    let ask: Option<fn()> = Some(|| {});
+    assert!(unless_an_answer_waits(ask).is_some());
+    reject_staged_for_test("142");
+    assert!(
+        unless_an_answer_waits(ask).is_none(),
+        "a rejected update is dropped at once, also while Ardia quits"
+    );
     reset();
 }
 

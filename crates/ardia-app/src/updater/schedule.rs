@@ -107,11 +107,15 @@ fn is_due(generation: u64) -> bool {
     !retries_stopped() && TICK_GENERATION.with(|current| current.get()) == generation
 }
 
+pub(super) fn unless_an_answer_waits(ask: Option<fn()>) -> Option<fn()> {
+    ask.filter(|_| !staged_action_waiting())
+}
+
 pub fn scheduled_tick(generation: u64) {
     if is_due(generation) {
         when_settings_answer(
             generation,
-            platform::ASK_SETTINGS,
+            unless_an_answer_waits(platform::ASK_SETTINGS),
             on_worker,
             |tick| platform::later(Duration::ZERO, tick),
             tick_now,
