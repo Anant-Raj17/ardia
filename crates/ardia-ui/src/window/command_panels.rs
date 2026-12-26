@@ -37,22 +37,22 @@ impl BrowserWindowView {
         cx: &mut Context<Self>,
         run: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>),
     ) {
-        let before = self.open_panels(cx);
+        let (finds, before) = (self.open_finds(), self.open_panels(cx));
         run(self, window, cx);
         let after = self.open_panels(cx);
-        if before
-            .iter()
-            .zip(after)
-            .any(|(before, after)| after && !before)
+        if self.open_finds().iter().any(|tab| !finds.contains(tab))
+            || before
+                .iter()
+                .zip(after)
+                .any(|(before, after)| after && !before)
         {
             close_extension_popup(self.host.as_ref(), &self.window_id);
         }
     }
 
-    fn open_panels(&self, cx: &App) -> [bool; 11] {
+    fn open_panels(&self, cx: &App) -> [bool; 10] {
         let key = self.window_id.as_str();
         [
-            self.find_target().is_some_and(|tab| tab.live.find.open),
             self.ui.menu.is_some(),
             self.ui.rename.is_some(),
             self.confirm_close.is_some(),

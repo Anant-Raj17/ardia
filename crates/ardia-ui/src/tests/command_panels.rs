@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use ardia_state::TabId;
 use ardia_state::commands::Command;
+use ardia_state::model::Orientation;
 use ardia_state::windows::WindowKind;
 use gpui::accesskit::Role;
 use gpui::{Focusable as _, TestAppContext};
@@ -218,6 +220,76 @@ other_command_shards! {
 #[test]
 fn the_other_command_shards_cover_every_command() {
     assert_eq!(SHARDS_TESTED, (0..SHARDS).collect::<Vec<_>>().as_slice());
+}
+
+fn aim(browser: &Browser, cx: &mut TestAppContext, command: Command, tab: &TabId) {
+    browser
+        .host
+        .set_extension_popup(browser.window.clone(), Some(popup()));
+    cx.run_until_parked();
+    let id = format!("{}:{}", command.id(), tab.as_str());
+    browser.update(cx, |view, window, cx| view.run_command(&id, window, cx));
+    cx.run_until_parked();
+}
+
+const AIMED_FINDS: [Command; 3] = [
+    Command::FindInPage,
+    Command::FindAndReplace,
+    Command::UseSelectionForFind,
+];
+
+#[gpui::test]
+fn finding_in_the_other_split_pane_closes_the_popup(cx: &mut TestAppContext) {
+    let _clock = SteppedClock::start();
+    for command in AIMED_FINDS {
+        for active_pane_finds in [false, true] {
+            let case = format!("{command:?}, find open in the active pane: {active_pane_finds}");
+            let browser = browser_on_a_page(cx, false);
+            let first = browser.active();
+            let second = browser.new_tab(cx, "https://panels.example/other");
+            browser.split_tabs(
+                cx,
+                vec![first.clone(), second.clone()],
+                Orientation::Horizontal,
+            );
+            browser.settle_split_motion(cx);
+            let active = browser.active();
+            let other = if active == first { second } else { first };
+            let finds = |tab: &TabId| {
+                let state = browser.state();
+                state.tab(tab.as_str()).expect("the pane").live.find.open
+            };
+            browser.host.set_live_selection(other.clone(), "picked");
+            if active_pane_finds {
+                browser.run(cx, Command::FindInPage.id());
+            }
+            aim(&browser, cx, command, &other);
+            assert_eq!(browser.active(), active, "{case}");
+            assert_eq!(finds(&active), active_pane_finds, "{case}");
+            assert!(finds(&other), "{case}");
+            assert!(!popup_open(&browser), "{case}");
+            aim(&browser, cx, command, &other);
+            assert!(popup_open(&browser), "{case}: nothing new opened");
+            browser.remove_window(cx);
+        }
+    }
+}
+
+#[gpui::test]
+fn finding_in_a_tab_that_isnt_shown_keeps_the_popup(cx: &mut TestAppContext) {
+    let _clock = SteppedClock::start();
+    for command in AIMED_FINDS {
+        let browser = browser_on_a_page(cx, false);
+        let hidden = browser.active();
+        browser.new_tab(cx, "https://panels.example/front");
+        browser.host.set_live_selection(hidden.clone(), "picked");
+        aim(&browser, cx, command, &hidden);
+        let state = browser.state();
+        let tab = state.tab(hidden.as_str()).expect("the hidden tab");
+        assert!(tab.live.find.open, "{command:?}");
+        assert!(popup_open(&browser), "{command:?}");
+        browser.remove_window(cx);
+    }
 }
 
 #[gpui::test]
