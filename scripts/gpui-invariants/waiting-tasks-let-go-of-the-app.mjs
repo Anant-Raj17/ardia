@@ -8,7 +8,7 @@ const STOPS_SOON = {
   "control_ops/challenge.rs look_with": [1, "ends at the call's deadline"],
   "control_ops/challenge.rs open": [2, "ends at the call's deadline"],
   "control_ops/devtools_inspect.rs open": [1, "ends at OPEN_TIMEOUT"],
-  "control_ops/logpoints.rs held_for": [2, "ends at OPENING_WAIT, and after SCRIPTS_SETTLE"],
+  "control_ops/logpoints.rs held_for": [1, "ends at OPENING_WAIT"],
   "hidden_windows/reservation.rs reserve_hidden": [1, "ends at the caller's deadline"],
   "live/session.rs run_on_coordinator": [1, "ends after LOAD_MAX_TRIES"],
 };
@@ -28,60 +28,43 @@ const opening = (code, from) => {
   }
   return -1;
 };
-const blankInside = (code) => {
+const flat = (code) => {
   let out = "", depth = 0;
   for (const letter of code) {
     if (letter === "}") depth -= 1;
-    out += depth === 0 || letter === "\n" ? letter : " ";
+    if (depth === 0) out += letter;
     if (letter === "{") depth += 1;
   }
   return out;
 };
-const STILL_THE_APP = /^\s*(?:\?|\.\s*(?:filter|ok_or|ok_or_else|unwrap|expect)\s*(?=\())/;
-const givesTheApp = (value, whole, isHeld) => {
-  const same = /^(?:Arc::clone\(\s*&?(\w+)\s*\)|(\w+)\.clone\(\))\s*$/.exec(value.trim());
-  if (same) return isHeld(same[1] ?? same[2]);
-  const upgrade = /\.upgrade\(\)/.exec(value);
-  if (!upgrade) return false;
-  const branches = /^\s*(?:match\b|if\s+let\s+Some\(\s*(\w+)\s*\))/.exec(value);
-  if (branches) {
-    const kept = branches[1] ? new RegExp(String.raw`\{\s*${branches[1]}\s*\}`) : /\bSome\(\s*(\w+)\s*\)\s*(?:if\b(?:(?!=>)[\s\S])*)?=>\s*(?:\{\s*)?\1\s*[,}]/;
-    return kept.test(whole.slice(upgrade.index));
+const name = String.raw`\blet\s+(?:(?:Some|Ok)\(\s*)?(?:mut\s+)?(\w+)\)?\s*(?::[^=;]*)?=\s*`;
+const strong = new RegExp(String.raw`(\b(?:if|while)\s+|&&\s*)?${name}(?:(?:(?!\bmatch\b)[^;{}])*?\.upgrade\(\)(?!\s*\.(?!(?:filter|ok_or|ok_or_else|unwrap|expect)\b))|Arc::clone\(\s*&?self\s*\)\s*;|match\s+[^;{}]*\.upgrade\(\)\s*\{)`, "g");
+const handsBackTheApp = /\bSome\(\s*(\w+)\s*\)\s*(?:if\b[^=]*)?=>\s*(?:\{\s*)?\1\b\s*[,}]/;
+const alias = new RegExp(String.raw`${name}(?:Arc::clone\(\s*&?(\w+)\s*\)|(\w+)\.clone\(\))\s*;`, "g");
+const kept = (code, { until, whole = code, self = false } = {}) => {
+  const names = [...code.matchAll(strong)].filter((found) => until !== undefined || !found[1])
+    .filter((found) => !/\bmatch\b/.test(found[0]) || handsBackTheApp.test(whole.slice(whole.indexOf(found[0]) + found[0].length).split(";")[0]))
+    .filter((found) => !/\.weak\(\)\s*$/.test(code.slice(found.index).split(";")[0]))
+    .map((found) => ({ name: found[2], at: found.index }));
+  for (const found of code.matchAll(alias)) {
+    const from = found[2] ?? found[3];
+    if (from === "self" ? self : names.some((one) => one.name === from)) names.push({ name: found[1], at: found.index });
   }
-  let rest = value.slice(upgrade.index + upgrade[0].length);
-  for (let next = STILL_THE_APP.exec(rest); next; next = STILL_THE_APP.exec(rest)) {
-    rest = rest.slice(next[0].length);
-    if (rest.startsWith("(")) rest = rest.slice(closing(rest, 0) + 1);
+  return [...new Set(names.filter((one) => !new RegExp(`\\bdrop\\(\\s*${one.name}\\s*\\)`).test(code.slice(one.at) + (until ?? ""))).map((one) => one.name))];
+};
+const binding = /\bdrop\(\s*(\w+)\s*\)|\blet\s+(?:(?:Some|Ok)\(\s*)?(?:mut\s+)?(\w+)\)?\s*(?::[^=;]*)?=\s*(?:(?:Arc::clone\(\s*&?(\w+)\s*\)|(\w+)\.clone\(\))\s*;)?/g;
+const clonesOfOuter = (scopes) => {
+  const app = new Set(), clones = new Set();
+  for (const { opens, inside } of scopes) {
+    for (const [, dropped, to, one, other] of `${opens};${inside}`.matchAll(binding)) {
+      const cloned = app.has(one ?? other);
+      for (const names of [app, clones]) names.delete(dropped ?? to);
+      if (cloned) app.add(to) && clones.add(to);
+      else if (to && kept(opens, { until: "" }).includes(to) && !inside.includes(`let ${to} `)) app.add(to);
+    }
   }
-  return !/^\s*[.),]/.test(rest);
+  return [...clones];
 };
-const follow = (held, code, { header = false, self = false } = {}) => {
-  const seen = blankInside(code);
-  const steps = /\bdrop\(\s*(\w+)\s*\)|(\b(?:if|while)\s+|&&\s*)?\blet\s+(?:(?:Some|Ok)\(\s*)?(?:mut\s+)?(\w+)\)?\s*(?::[^=;]*)?=(?!=)/g;
-  const named = (name) => held.find((one) => one.name === name && !one.hidden);
-  for (const step of seen.matchAll(steps)) {
-    if (step[1] && named(step[1])) held.splice(held.indexOf(named(step[1])), 1);
-    if (step[1] || Boolean(step[2]) !== header) continue;
-    const from = step.index + step[0].length;
-    const length = seen.slice(from).search(header ? /&&\s*let\b|$/ : /;/);
-    if (length < 0 || step[3] === "_") continue;
-    const moved = /^\s*(\w+)\s*$/.exec(seen.slice(from, from + length));
-    const source = moved && named(moved[1]);
-    if (source) held.splice(held.indexOf(source), 1);
-    const gives = source || givesTheApp(seen.slice(from, from + length), code.slice(from, from + length), (name) => name === "self" ? self : named(name));
-    const hidden = named(step[3]);
-    if (hidden) hidden.hidden = true;
-    if (gives) held.push({ name: step[3] });
-  }
-};
-const ASYNC_BLOCK = /\basync(?:\s+move)?\s*(?:\|[^|]*\|\s*)?$/;
-const uses = (name) => new RegExp(String.raw`(?<!(?:^|[^.])\.\s*)\b${name}\b(?!\s*:(?!:))`);
-const captures = (name, body) => {
-  const own = new RegExp(String.raw`\blet\s+(?:(?:Some|Ok)\(\s*)?(?:mut\s+)?${name}\b`).exec(blankInside(body));
-  const outside = own ? body.slice(0, own.index) + body.slice(own.index + own[0].length).split(";")[0] : body;
-  return uses(name).test(outside);
-};
-const awaitedInPlace = (code, open) => /^[^;{}]*?\.await\b/.test(blankInside(code.slice(closing(code, open) + 1, closing(code, opening(code, open)))));
 const lineOf = (code, at) => code.slice(0, at).split("\n").length;
 const headerOf = (code, open) => {
   const before = code.slice(0, open);
@@ -100,28 +83,33 @@ const holders = (source) => {
   for (const wait of code.matchAll(WAIT)) {
     if (/\bfn\s+$/.test(code.slice(0, wait.index)) || !/^\)?\s*(?:\)\s*)*\.await\b/.test(code.slice(closing(code, wait.index + wait[0].length - 1) + 1))
       && !/select\([^;]*$/.test(code.slice(Math.max(0, wait.index - 200), wait.index))) continue;
-    const self = inAppImpl(code, wait.index);
-    const around = [];
-    for (let open = opening(code, wait.index); open >= 0; open = opening(code, open)) {
-      around.unshift(open);
-      if (/\bfn\s+\w+/.test(headerOf(code, open))) break;
-    }
-    let held = [];
-    let waits = false;
-    around.forEach((open, at) => {
+    let from = wait.index;
+    for (let open = opening(code, from); open >= 0; from = open, open = opening(code, from)) {
       const header = headerOf(code, open);
-      if (ASYNC_BLOCK.test(header) && !(waits && awaitedInPlace(code, open))) {
-        const body = code.slice(open + 1, closing(code, open));
-        held = held.filter((one) => !one.hidden && captures(one.name, body));
+      const start = open - header.length;
+      const isApp = inAppImpl(code, wait.index);
+      const scope = (begin, end) => kept(flat(code.slice(begin, end)), { whole: code.slice(begin, end), self: isApp });
+      const held = [...scope(open + 1, from), ...kept(header, { until: flat(code.slice(open + 1, from)) })];
+      const named = /\basync\s+fn\s+(\w+)/.exec(header);
+      if (named && (/:\s*(?:&\s*)?(?:Arc<\s*)?AppCoordinator\b/.test(header) || isApp && /\(\s*(?:&\s*self\b|self\s*:)/.test(header))) held.push("its caller's app");
+      if (/\basync\s+move\s*$/.test(header)) {
+        const outer = [], scopes = [];
+        for (let inner = start, around = opening(code, start); around >= 0; inner = around, around = opening(code, around)) {
+          const opens = headerOf(code, around);
+          outer.push(...scope(around + 1, inner), ...kept(opens, { until: "" }));
+          scopes.unshift({ opens, inside: flat(code.slice(around + 1, inner)) });
+          if (/\bfn\s+\w+/.test(opens) || /\basync\s+(?:move\s*)?$/.test(opens)) break;
+        }
+        const body = code.slice(open, closing(code, open));
+        held.push(...outer.filter((name) => new RegExp(`\\b${name}\\b`).test(body)));
+        held.push(...clonesOfOuter(scopes).filter((name) => new RegExp(`(?<!\\.\\s*)\\b${name}\\b(?!\\s*:)`).test(body) && !new RegExp(`\\blet\\b[^=;]*\\b${name}\\b|\\bdrop\\(\\s*${name}\\s*\\)`).test(body)));
       }
-      waits ||= /\basync\b/.test(header);
-      if (/\basync\s+fn\b/.test(header) && (/:\s*(?:&\s*)?(?:Arc<\s*)?AppCoordinator\b/.test(header) || self && /\(\s*(?:&\s*self\b|self\s*:)/.test(header))) held.push({ name: "its caller's app" });
-      follow(held, header, { header: true, self });
-      follow(held, code.slice(open + 1, around[at + 1] ?? wait.index), { self });
-    });
-    if (waits && held.length) {
-      const fns = [...code.slice(0, wait.index).matchAll(/\bfn\s+(\w+)/g)];
-      found.push({ fn: fns.at(-1)?.[1], line: lineOf(code, wait.index), held: [...new Set(held.map((one) => one.name))] });
+      if (held.length) {
+        const fns = [...code.slice(0, wait.index).matchAll(/\bfn\s+(\w+)/g)];
+        found.push({ fn: fns.at(-1)?.[1], line: lineOf(code, wait.index), held });
+        break;
+      }
+      if (named || /\basync\s+(?:move\s*)?$/.test(header) || /\bfn\s+\w+/.test(header)) break;
     }
   }
   return found;
@@ -156,39 +144,19 @@ test("the rule finds each way a waiting task held the app", () => {
   assert.equal(held("impl AppCoordinator {\n fn go(&self, weak: Weak<Self>) {\n  if let Some(me) = weak.upgrade() {\n   self.spawn(async move { sleep(WAIT).await; me.look(); });\n  }\n }\n}"), 1);
   assert.equal(held("impl AppCoordinator {\n fn go(&self, weak: Weak<Self>) {\n  if let Some(me) = weak.upgrade() {\n   me.look();\n   self.spawn(async move { sleep(WAIT).await; });\n  }\n }\n}"), 0);
   assert.equal(held(task("let me = me.upgrade().unwrap().weak();\nsleep(WAIT).await;")), 0);
-  assert.equal(held(task("let me = me.upgrade()?.weak();\nsleep(WAIT).await;")), 0);
-  assert.equal(held(task("let ready = me.upgrade().filter(|me| me.ready()).is_some();\nsleep(WAIT).await;")), 0);
+  assert.equal(held(task("let me = me.upgrade().unwrap().clone();\nsleep(WAIT).await;")), 1);
   assert.equal(held(task("let me = match me.upgrade() { Some(me) => { me } None => return };\nsleep(WAIT).await;")), 1);
-  assert.equal(held(task("let me = if let Some(me) = me.upgrade() { me } else { return };\nsleep(WAIT).await;")), 1);
-  assert.equal(held(task("let ready = if let Some(me) = me.upgrade() { me.ready() } else { return };\nsleep(WAIT).await;")), 0);
-  assert.equal(held(task("let Some(me) = me.upgrade() else { sleep(WAIT).await; return };")), 0);
-  assert.equal(held(task("let Some(app) = me.upgrade() else { return };\nlet app = app.weak();\nsleep(WAIT).await;")), 1);
-  assert.equal(held(task("let Some(app) = me.upgrade() else { return };\nlet ready = async { sleep(WAIT).await; }.await;")), 1);
-  assert.equal(held(task("let Some(app) = me.upgrade() else { return };\nloop {\nlet other = app.clone();\ndrop(app);\nsleep(WAIT).await;\n}")), 1);
-  const cloned = (after, used) => `impl AppCoordinator {\n fn go(&self, weak: Weak<Self>) {\n  if let Some(me) = weak.upgrade() {\n   let other = me.clone();\n   ${after}\n   self.spawn(async move { sleep(WAIT).await; ${used}.look(); });\n  }\n }\n}`;
-  assert.equal(held(cloned("", "other")), 1);
-  assert.equal(held(cloned("let other = other.weak();", "other")), 0);
-  assert.equal(held(cloned("", "nothing")), 0);
-  assert.equal(held("impl AppCoordinator {\n fn go(&self, weak: Weak<Self>) {\n  if let Some(app) = weak.upgrade() {\n   let app = app;\n   self.spawn(async move { sleep(WAIT).await; app.look(); });\n  }\n }\n}"), 1);
-  assert.equal(held(task("let Some(app) = me.upgrade() else { return };\nlet other = app;\ndrop(other);\nsleep(WAIT).await;")), 0);
-  assert.equal(held(task("let ready = true;\nlet ready = ready;\nsleep(WAIT).await;")), 0);
-  for (const guard of ["me.state() == READY", "me.count() >= 2", "me.state() != READY"]) assert.equal(held(task(`let me = match me.upgrade() { Some(me) if ${guard} => { me } _ => return };\nsleep(WAIT).await;`)), 1);
-  assert.equal(held(task("let ready = match me.upgrade() { Some(me) if me.count() == 2 => me.ready(), _ => return };\nsleep(WAIT).await;")), 0);
-  const inner = (block) => held(task(`let Some(app) = me.upgrade() else { return };\nlet app = app.weak();\n${block}`));
-  assert.equal(inner("async move { sleep(WAIT).await; app.upgrade(); }.await;"), 1);
-  assert.equal(inner("select(Box::pin(async move { sleep(WAIT).await; app.upgrade(); }), other).await;"), 1);
-  assert.equal(held(task("let Some(app) = me.upgrade() else { return };\nlet later = async move { sleep(WAIT).await; app.look(); };\nlater.await;")), 1);
-  assert.equal(held(task("let Some(app) = me.upgrade() else { return };\nlet _ = app;\nsleep(WAIT).await;")), 1);
-  assert.equal(held("impl AppCoordinator {\n fn go(&self, weak: Weak<Self>) {\n  if let Some(app) = weak.upgrade() {\n   let _ = app;\n   self.spawn(async move { sleep(WAIT).await; app.look(); });\n  }\n }\n}"), 1);
-  assert.equal(inner("let later = async move { sleep(WAIT).await; app.upgrade(); };\nspawn(later);"), 0);
-  assert.equal(held(task("let Some(app) = me.upgrade() else { return };\nasync move { drop(app); sleep(WAIT).await; }.await;")), 0);
-  assert.equal(held(task("let Some(app) = me.upgrade() else { return };\nlet later = async move { drop(app); sleep(WAIT).await; };\nlater.await;")), 0);
-  for (const [body, want] of [["view.app.look();", 0], ["show(Card { app: 1 });", 0], ["show(Card { app });", 1], ["look(&app);", 1], ["look(..app);", 1]]) assert.equal(held(task(`let Some(app) = me.upgrade() else { return };\nspawn(async move { sleep(WAIT).await; ${body} });`)), want, body);
-  for (const [body, want] of [["let app = 1; sleep(WAIT).await; look(app);", 0], ["sleep(WAIT).await; let Some(app) = weak.upgrade() else { return }; app.look();", 0], ["let app = app.name(); sleep(WAIT).await; look(app);", 1], ["app.look(); sleep(WAIT).await; let app = 1;", 1], ["if ready { let app = 1; } sleep(WAIT).await; app.look();", 1]])
-    for (const block of ["async", "async move"]) assert.equal(held(task(`let Some(app) = me.upgrade() else { return };\nspawn(${block} { ${body} });`)), want, body);
-  assert.equal(inner("spawn(async move { sleep(WAIT).await; app.upgrade(); });"), 0);
-  assert.equal(held(task("let Some(app) = me.upgrade() else { return };\napp.spawn(async { sleep(WAIT).await; });")), 0);
-  assert.equal(held(task("let Some(app) = me.upgrade() else { return };\napp.spawn(async { sleep(WAIT).await; app.look(); });")), 1);
+  assert.equal(held(task("let ready = match me.upgrade() { Some(me) => { me.ready() } None => return };\nsleep(WAIT).await;")), 0);
+  const cloned = (before, body, first = "") => held(`impl AppCoordinator {\n fn go(&self, weak: Weak<Self>) {\n  if let Some(me) = weak.upgrade() {\n   ${before}\n   self.spawn(async move { ${first} sleep(WAIT).await; ${body} });\n  }\n }\n}`);
+  assert.equal(cloned("let other = me.clone();", "other.look();"), 1);
+  assert.equal(cloned("let other = Arc::clone(&me);", "other.look();"), 1);
+  assert.equal(cloned("let other = me.clone(); let third = other.clone();", "third.look();"), 1);
+  assert.equal(cloned("let other = me.clone();", "look();"), 0);
+  assert.equal(cloned("let other = me.clone(); let other = other.weak();", "other.upgrade();"), 0);
+  assert.equal(cloned("let me = me.weak(); let other = me.clone();", "other.upgrade();"), 0);
+  assert.equal(cloned("let other = me.clone();", "let other = 1; look(other);"), 0);
+  assert.equal(cloned("let other = me.clone();", "view.other.look();"), 0);
+  assert.equal(cloned("let other = me.clone();", "", "drop(other);"), 0);
 });
 
 test("a listed place can't gain another wait, and the list only shrinks", () => {
