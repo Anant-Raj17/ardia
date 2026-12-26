@@ -2,6 +2,7 @@ package com.ardia.android.browse
 
 import android.app.Activity
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.util.Log
 import com.ardia.android.core.CoreStore
@@ -848,20 +849,26 @@ class Browser(
     }
 
     internal fun pictureShownPage(ready: () -> Unit) {
-        val picture = shownPageState.value?.let(::capture) ?: return ready()
+        val page = shownPageState.value ?: return ready()
+        val picture = scope.launch {
+            val started = pictures.imageGeneration
+            val saves = pictures.saves(page.id)
+            pictureOf(page)?.let { pictures.show(page.id, it, started, saves) }
+        }
         scope.launch {
             withTimeoutOrNull(LONGEST_PICTURE_WAIT_MS) { picture.join() }
             ready()
         }
     }
 
+    private suspend fun pictureOf(page: Page): Bitmap? =
+        runCatching { page.snapshot(TabPictures.captureWidth(page.view.value), true) }.getOrNull()?.bitmap
+
     private fun capture(page: Page): Job {
         val id = page.id
         return scope.launch {
             val started = pictures.imageGeneration
-            val width = TabPictures.captureWidth(page.view.value)
-            val shot = runCatching { page.snapshot(width, true) }.getOrNull() ?: return@launch
-            val file = pictures.save(id, shot.bitmap, started) ?: return@launch
+            val file = pictures.save(id, pictureOf(page) ?: return@launch, started) ?: return@launch
             if (tab(id)?.snapshotFile != file) patch(id, TabPatch(url = null, title = null, faviconUrl = null, themeColor = null, snapshotFile = file, pinnedKey = null))
         }
     }

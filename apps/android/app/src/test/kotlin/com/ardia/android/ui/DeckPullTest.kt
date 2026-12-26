@@ -4,6 +4,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import com.ardia.mobile.Tab
 import com.ardia.mobile.TabOrigin
+import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -17,6 +18,7 @@ class DeckPullTest {
         receivedKey = null, receivedFromDevice = null,
     )
     private val place = DeckPlace(tab, DeckRect(0f, 0f, 1000f, 2000f), DeckRect(150f, 300f, 700f, 1400f), 24f, 10f)
+    private val tile = DeckRect(24f, 500f, 460f, 900f)
     private val transition = DeckTransitionController().apply { placeOfPulledPage = { place } }
     private val felt = mutableListOf<HapticFeedbackType>()
     private val haptics = object : HapticFeedback {
@@ -129,7 +131,7 @@ class DeckPullTest {
         assertFalse(transition.keepDeckVisible)
     }
 
-    private enum class Happens { TOUCHES, MOVES_FAR, MOVES_BACK, LETS_GO, IS_INTERRUPTED, FIRST_PICTURE, LAST_PICTURE, IS_DRAWN, ANIMATION_ENDS, OTHER_PAGE, BACK_FROM_TABS }
+    private enum class Happens { TOUCHES, MOVES_FAR, MOVES_BACK, LETS_GO, IS_INTERRUPTED, FIRST_PICTURE, LAST_PICTURE, IS_DRAWN, ANIMATION_ENDS, OTHER_PAGE, BACK_FROM_TABS, TILE_IS_PLACED }
 
     private inner class Phone {
         val transition = DeckTransitionController().apply { placeOfPulledPage = { place } }
@@ -138,6 +140,7 @@ class DeckPullTest {
         var touching = false
         var far = false
         var swipe = 0
+        var tilePlaced = false
         val pull = DeckPull(transition, density = 2f, haptics, preparePicture = { waiting += swipe to it }, openDeck = { assertTrue("the tabs open only past the point", far); inTabs = true })
 
         fun can(what: Happens): Boolean = when (what) {
@@ -151,6 +154,7 @@ class DeckPullTest {
             Happens.ANIMATION_ENDS -> transition.active?.phase.let { it == DeckTransitionPhase.ReturningToPage || it == DeckTransitionPhase.EnteringDeck }
             Happens.OTHER_PAGE -> !touching && !inTabs && transition.active != null
             Happens.BACK_FROM_TABS -> inTabs && !transition.isPulled
+            Happens.TILE_IS_PLACED -> transition.active != null && !tilePlaced
         }
 
         fun does(what: Happens) {
@@ -171,10 +175,12 @@ class DeckPullTest {
                 Happens.ANIMATION_ENDS -> transition.finish(requireNotNull(transition.active).serial)
                 Happens.OTHER_PAGE -> transition.cancel()
                 Happens.BACK_FROM_TABS -> { inTabs = false; transition.cancel() }
+                Happens.TILE_IS_PLACED -> { tilePlaced = true; transition.retargetCard("t1", tile, 15f) }
             }
+            if (!inTabs && transition.active == null) tilePlaced = false
         }
 
-        fun looks() = listOf(inTabs, touching, far, transition.active?.phase, waiting.map { it.first == swipe })
+        fun looks() = listOf(inTabs, touching, far, transition.active?.phase, waiting.map { it.first == swipe }, tilePlaced)
     }
 
     private fun after(path: List<Happens>) = Phone().also { phone -> path.forEach(phone::does) }
@@ -200,6 +206,7 @@ class DeckPullTest {
                 val case = "${path + what}"
                 phases += now
                 if (!phone.touching && !phone.inTabs) assertFalse("$case leaves the page in the finger's place", now == DeckTransitionPhase.PullingDeck)
+                phone.transition.active?.let { assertEquals("$case sends the page past its place in the grid", if (phone.tilePlaced) tile else place.cardFrame, it.pose.cardFrame) }
                 if (what == Happens.LETS_GO) assertEquals(case, phone.far, phone.inTabs)
                 if (now == DeckTransitionPhase.PullingDeck && had != now) assertTrue("$case moves the page without a picture", what == Happens.FIRST_PICTURE || what == Happens.LAST_PICTURE)
                 if (phone.touching && itsPicture) assertEquals("$case ignores the swipe", DeckTransitionPhase.PullingDeck, now)
@@ -216,6 +223,13 @@ class DeckPullTest {
         }
         assertEquals(setOf(null, DeckTransitionPhase.PullingDeck, DeckTransitionPhase.ReturningToPage, DeckTransitionPhase.EnteringDeck), phases)
         assertTrue("only ${seen.size} states", seen.size >= 30)
+    }
+
+    @Test
+    fun aScreenReaderCannotCloseTabsBehindThePageInTheHand() {
+        val deck = File("src/main/kotlin/com/ardia/android/ui/TabDeck.kt").readText()
+        val content = deck.substringAfter("fun TabDeck(").substringBefore("BoxWithConstraints(").substringAfterLast("    Box(Modifier.fillMaxSize()").substringBefore("\n")
+        assertTrue(content, content.startsWith(".then(if (transition.isPulled) Modifier.clearAndSetSemantics {} else Modifier)"))
     }
 
     @Test

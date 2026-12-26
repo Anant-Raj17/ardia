@@ -56,6 +56,11 @@ class TabPictures(context: Context) {
     private val generations = ConcurrentHashMap<String, Long>()
     private val nextGeneration = AtomicLong(0L)
 
+    internal fun saves(id: String): Long? = generations[id]
+
+    internal fun show(id: String, bitmap: Bitmap, started: Long, saves: Long?) =
+        publication.show(started, isNewest = { generations[id] == saves }) { memory.put(id, bitmap.asImageBitmap()) }
+
     suspend fun save(id: String, bitmap: Bitmap, started: Long): String? {
         val gen = nextGeneration.incrementAndGet()
         generations[id] = gen

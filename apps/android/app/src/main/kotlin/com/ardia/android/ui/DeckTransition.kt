@@ -170,17 +170,21 @@ class DeckTransitionController {
         pullProgress = DeckPullPhysics.progress(travelPx, height)
     }
 
+    private fun pulledPose(tab: Tab, pageFrame: DeckRect): DeckTransitionPose? =
+        active?.takeIf { isPulled && it.tab.id == tab.id && it.pose.pageFrame == pageFrame }?.pose
+
     fun beginPull() {
         val place = placeOfPulledPage() ?: return
         val returning = active?.phase == DeckTransitionPhase.ReturningToPage && active?.tab?.id == place.tab.id
         if (active != null && !returning) return
         val from = currentProgress().coerceIn(0f, 1f)
+        val pose = pulledPose(place.tab, place.pageFrame) ?: DeckTransitionPose(pageFrame = place.pageFrame, cardFrame = place.cardFrame, cardCornerDp = place.cardCornerDp)
         serial += 1L
         active = ActiveDeckTransition(
             serial = serial,
             phase = DeckTransitionPhase.PullingDeck,
             tab = place.tab,
-            pose = DeckTransitionPose(pageFrame = place.pageFrame, cardFrame = place.cardFrame, cardCornerDp = place.cardCornerDp),
+            pose = pose,
             cardElevationDp = place.cardElevationDp,
             initialProgress = from,
         )
@@ -202,12 +206,13 @@ class DeckTransitionController {
     ) {
         val continuing = active?.let { it.tab.id == tab.id && (isPulled || it.phase == DeckTransitionPhase.OpeningTab) } == true
         val start = if (continuing) currentProgress().coerceIn(0f, 1f) else 0f
+        val pose = pulledPose(tab, pageFrame)
         serial += 1L
         active = ActiveDeckTransition(
             serial = serial,
             phase = DeckTransitionPhase.EnteringDeck,
             tab = tab,
-            pose = DeckTransitionPose(
+            pose = pose ?: DeckTransitionPose(
                 pageFrame = pageFrame,
                 cardFrame = cardFrame,
                 pageCornerDp = 0f,
@@ -245,7 +250,7 @@ class DeckTransitionController {
 
     fun retargetCard(tabId: String, cardFrame: DeckRect, cardCornerDp: Float) {
         val current = active ?: return
-        if (current.phase != DeckTransitionPhase.EnteringDeck || current.tab.id != tabId) return
+        if (!(isPulled || current.phase == DeckTransitionPhase.EnteringDeck) || current.tab.id != tabId) return
         if (current.pose.cardFrame == cardFrame && current.pose.cardCornerDp == cardCornerDp) return
         active = current.copy(
             pose = current.pose.copy(cardFrame = cardFrame, cardCornerDp = cardCornerDp),
