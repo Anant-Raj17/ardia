@@ -406,73 +406,74 @@ internal fun Modifier.tabSwipeGesture(
                 var totalY = 0f
                 var intent = BarGestureKind.NONE
                 var active = true
-                while (active) {
-                    val event = awaitPointerEvent()
-                    val change = event.changes.firstOrNull { it.id == down.id }
-                    if (change == null) {
-                        if (intent == BarGestureKind.PAGER) pager.cancelDrag()
-                        currentPull?.cancel()
-                        break
-                    }
-                    if (change.isConsumed) {
-                        if (intent == BarGestureKind.PAGER) pager.cancelDrag()
-                        currentPull?.cancel()
-                        break
-                    }
-                    if (!change.pressed) {
-                        when (intent) {
-                            BarGestureKind.PAGER -> {
-                                val velocity = tracker.calculateVelocity().x
-                                pager.endDrag(
-                                    velocityX = velocity,
-                                    dragSpan = dragSpan,
-                                    opposingVelocity = opposingVelocity,
-                                    maxVelocity = maxVelocity,
-                                    landedWithin = landedWithin,
-                                    onHaptic = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove) },
-                                    onStep = currentStep,
-                                )
-                            }
-                            BarGestureKind.DECK_PULL -> currentPull?.end()
-                            BarGestureKind.NONE -> {}
-                        }
-                        break
-                    }
-                    val delta = change.positionChange()
-                    totalX += delta.x
-                    totalY += delta.y
-                    if (intent == BarGestureKind.NONE) {
-                        if (hypot(totalX, totalY) > slop) {
-                            intent = barGestureIntent(
-                                dx = totalX.toDouble(),
-                                dy = totalY.toDouble(),
-                                pullEnabled = currentPull != null,
-                                pagerEnabled = true,
-                            )
+                var pulled: DeckPull? = null
+                var giveUp: (() -> Unit)? = null
+                try {
+                    while (active) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id }
+                        if (change == null || change.isConsumed) break
+                        if (!change.pressed) {
+                            giveUp = null
                             when (intent) {
                                 BarGestureKind.PAGER -> {
-                                    tracker.resetTracking()
-                                    pager.beginDrag()
-                                    change.consume()
-                                    tracker.addPosition(change.uptimeMillis, change.position)
-                                    pager.dragBy(totalX, rubberLimit)
+                                    val velocity = tracker.calculateVelocity().x
+                                    pager.endDrag(
+                                        velocityX = velocity,
+                                        dragSpan = dragSpan,
+                                        opposingVelocity = opposingVelocity,
+                                        maxVelocity = maxVelocity,
+                                        landedWithin = landedWithin,
+                                        onHaptic = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove) },
+                                        onStep = currentStep,
+                                    )
                                 }
-                                BarGestureKind.DECK_PULL -> {
-                                    change.consume()
-                                    currentPull?.begin()
-                                    currentPull?.by(-totalY)
-                                }
-                                BarGestureKind.NONE -> active = false
+                                BarGestureKind.DECK_PULL -> pulled?.end()
+                                BarGestureKind.NONE -> {}
                             }
+                            break
                         }
-                    } else if (intent == BarGestureKind.PAGER) {
-                        change.consume()
-                        tracker.addPosition(change.uptimeMillis, change.position)
-                        pager.dragBy(delta.x, rubberLimit)
-                    } else if (intent == BarGestureKind.DECK_PULL) {
-                        change.consume()
-                        currentPull?.by(-delta.y)
+                        val delta = change.positionChange()
+                        totalX += delta.x
+                        totalY += delta.y
+                        if (intent == BarGestureKind.NONE) {
+                            if (hypot(totalX, totalY) > slop) {
+                                intent = barGestureIntent(
+                                    dx = totalX.toDouble(),
+                                    dy = totalY.toDouble(),
+                                    pullEnabled = currentPull != null,
+                                    pagerEnabled = true,
+                                )
+                                when (intent) {
+                                    BarGestureKind.PAGER -> {
+                                        giveUp = pager::cancelDrag
+                                        tracker.resetTracking()
+                                        pager.beginDrag()
+                                        change.consume()
+                                        tracker.addPosition(change.uptimeMillis, change.position)
+                                        pager.dragBy(totalX, rubberLimit)
+                                    }
+                                    BarGestureKind.DECK_PULL -> {
+                                        change.consume()
+                                        pulled = currentPull
+                                        giveUp = pulled?.let { it::cancel }
+                                        pulled?.begin()
+                                        pulled?.by(-totalY)
+                                    }
+                                    BarGestureKind.NONE -> active = false
+                                }
+                            }
+                        } else if (intent == BarGestureKind.PAGER) {
+                            change.consume()
+                            tracker.addPosition(change.uptimeMillis, change.position)
+                            pager.dragBy(delta.x, rubberLimit)
+                        } else if (intent == BarGestureKind.DECK_PULL) {
+                            change.consume()
+                            pulled?.by(-delta.y)
+                        }
                     }
+                } finally {
+                    giveUp?.invoke()
                 }
             }
         }

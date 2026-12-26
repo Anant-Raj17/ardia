@@ -11,13 +11,17 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-class DeckPullTest {
-    private val tab = Tab(
+internal val pulledPlace = DeckPlace(
+    Tab(
         id = "t1", url = "https://example.com/", title = "Example", faviconUrl = null, themeColor = null, snapshotFile = null, isPrivate = false,
         pinnedKey = null, position = 0.0, createdMs = 0L, lastActiveMs = 0L, origin = TabOrigin.TYPED, archivedAtMs = null, spaceId = null,
         receivedKey = null, receivedFromDevice = null,
-    )
-    private val place = DeckPlace(tab, DeckRect(0f, 0f, 1000f, 2000f), DeckRect(150f, 300f, 700f, 1400f), 24f, 10f)
+    ),
+    DeckRect(0f, 0f, 1000f, 2000f), DeckRect(150f, 300f, 700f, 1400f), 24f, 10f,
+)
+
+class DeckPullTest {
+    private val place = pulledPlace
     private val tile = DeckRect(24f, 500f, 460f, 900f)
     private val transition = DeckTransitionController().apply { placeOfPulledPage = { place } }
     private val felt = mutableListOf<HapticFeedbackType>()
