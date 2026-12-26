@@ -400,7 +400,7 @@ time.sleep(40)`, { stop: "SIGTERM", wakes: true });
 test("a short command waits for a slow reader of its warning and then ends well", { skip: process.platform !== "linux" }, async (t) => {
   const tmp = mkdtempSync(join(tmpdir(), "interruptible-"));
   t.after(() => rmSync(tmp, { recursive: true, force: true }));
-  const [script, full, status] = ["short.py", "full", "status"].map((name) => join(tmp, name));
+  const [script, full, read, worked, status] = ["short.py", "full", "read", "worked", "status"].map((name) => join(tmp, name));
   writeFileSync(script, `
 import os, pathlib, sys, types
 sys.dont_write_bytecode = True
@@ -411,10 +411,12 @@ interruptible.ctypes.CDLL = lambda *_, **__: types.SimpleNamespace(prctl=lambda 
 writes = 2
 ${STUCK_OUTPUTS["its output is stuck"].trim()}
 pathlib.Path(sys.argv[2]).touch()
-interruptible.run(lambda: None)
+read, worked = map(pathlib.Path, sys.argv[3:])
+interruptible.run(lambda: worked.write_text("after" if read.exists() else "before"))
 `);
-  const { stdout } = await execFile("sh", ["-c", '{ python3 "$1" "$2" "$3"; echo $? > "$4"; } 2>&1 >/dev/null | { while [ ! -e "$3" ]; do sleep 0.05; done; sleep 3; cat; }', "sh", script, join(root, "scripts/linux"), full, status], { maxBuffer: 2 ** 24, timeout: 20_000 });
+  const { stdout } = await execFile("sh", ["-c", '{ python3 "$1" "$2" "$3" "$4" "$5"; echo $? > "$6"; } 2>&1 >/dev/null | { while [ ! -e "$3" ]; do sleep 0.05; done; sleep 2; touch "$4"; cat; }', "sh", script, join(root, "scripts/linux"), full, read, worked, status], { maxBuffer: 2 ** 24, timeout: 20_000 });
   assert.match(stdout.replaceAll("\0", ""), /^the kernel won't hand over orphans \(.+\), so .+\n$/);
+  assert.equal(readFileSync(worked, "utf8"), "after", "it goes on only once the warning is read");
   assert.equal(readFileSync(status, "utf8"), "0\n");
 });
 
