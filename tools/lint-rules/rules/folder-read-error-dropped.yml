@@ -2,7 +2,7 @@ id: folder-read-error-dropped
 language: rust
 severity: error
 message: "drops the entries of a folder that couldn't be read, so a short list passes for the whole folder"
-note: "A function that answers with a bool or a Result must say so when read_dir fails halfway: return false or the error for an Err entry, as programs/tree.rs does. flatten(), filter_map(Result::ok) and a skipped Err hide it, and a check then passes for files it never saw (#17366). It follows a list through one rename and goes by the last binding in a block; a name used again for another list in an inner block or closure is still taken for the folder's, so use another name there. List a place where a missing entry does no harm in allow.txt."
+note: "A function that answers with a bool or a Result must say so when read_dir fails halfway: return false or the error for an Err entry, as programs/tree.rs does. flatten(), filter_map(Result::ok) and a skipped Err hide it, and a check then passes for files it never saw (#17366). It follows a list through one rename and through adapters such as filter() or peekable(). List a place where a missing entry does no harm in allow.txt."
 files:
   - crates/**/*.rs
 ignores:
@@ -44,17 +44,10 @@ utils:
     all:
       - has:
           field: value
-          all:
-            - regex: read_dir\([\s\S]*\.collect::<(\w+::)*Result<
-            - not:
-                regex: (\?|\.(unwrap|expect)\([^()]*\))$
+          regex: read_dir\([\s\S]*\.collect::<(\w+::)*Result<[^();]*>\(\)(\.map_err\([^;?]*\))?\)*$
       - has:
           field: pattern
           regex: ^(mut\s+)?\w+$
-  may-hold-errors:
-    any:
-      - matches: holds-the-listing
-      - matches: keeps-the-result
   names-the-list:
     has:
       field: pattern
@@ -71,54 +64,78 @@ utils:
         - has:
             stopBy: end
             pattern: $LISTING
-  comes-after-the-listing:
-    all:
-      - follows:
-          stopBy: end
-          kind: let_declaration
-          all:
-            - matches: names-the-listing
+  rebinds-the-list:
+    kind: let_declaration
+    matches: names-the-list
+  rebinds-the-listing:
+    kind: let_declaration
+    matches: names-the-listing
+  adapts-the-list:
+    has:
+      field: value
+      all:
+        - regex: ^\w+(\s*\.(by_ref|chain|filter|fuse|inspect|into_iter|peekable|skip|skip_while|step_by|take|take_while)\([^;]*\))+$
+        - has:
+            stopBy: end
+            kind: identifier
+            pattern: $LIST
+  adapts-the-listing:
+    has:
+      field: value
+      all:
+        - regex: ^\w+(\s*\.(by_ref|chain|filter|fuse|inspect|into_iter|peekable|skip|skip_while|step_by|take|take_while)\([^;]*\))+$
+        - has:
+            stopBy: end
+            kind: identifier
+            pattern: $LISTING
+  after-the-listing:
+    follows:
+      any:
+        - all:
+            - matches: rebinds-the-listing
             - matches: holds-the-listing
-      - not:
-          follows:
-            stopBy: end
-            kind: let_declaration
-            all:
-              - matches: names-the-listing
-              - not:
-                  matches: holds-the-listing
-              - not:
-                  precedes:
-                    stopBy: end
-                    kind: let_declaration
-                    all:
-                      - matches: names-the-listing
-                      - matches: holds-the-listing
-  comes-after-the-kept-result:
-    all:
-      - follows:
-          stopBy: end
-          kind: let_declaration
-          all:
-            - matches: names-the-listing
+        - all:
+            - any:
+                - not:
+                    matches: rebinds-the-listing
+                - matches: adapts-the-listing
+            - matches: after-the-listing
+  after-the-kept-result:
+    follows:
+      any:
+        - all:
+            - matches: rebinds-the-listing
             - matches: keeps-the-result
-      - not:
-          follows:
-            stopBy: end
-            kind: let_declaration
-            all:
-              - matches: names-the-listing
-              - not:
-                  matches: keeps-the-result
-              - not:
-                  precedes:
-                    stopBy: end
-                    kind: let_declaration
-                    all:
-                      - matches: names-the-listing
-                      - matches: keeps-the-result
-  renames-the-listing:
+        - all:
+            - any:
+                - not:
+                    matches: rebinds-the-listing
+                - matches: adapts-the-listing
+            - matches: after-the-kept-result
+  under-the-listing:
     any:
+      - matches: after-the-listing
+      - all:
+          - not:
+              follows:
+                stopBy: end
+                matches: rebinds-the-listing
+          - inside:
+              matches: under-the-listing
+  under-the-kept-result:
+    any:
+      - matches: after-the-kept-result
+      - all:
+          - not:
+              follows:
+                stopBy: end
+                matches: rebinds-the-listing
+          - inside:
+              matches: under-the-kept-result
+  binds-the-list:
+    any:
+      - matches: holds-the-listing
+      - matches: keeps-the-result
       - all:
           - has:
               field: value
@@ -126,11 +143,13 @@ utils:
                 - pattern: $LISTING
                   kind: identifier
                 - pattern: $LISTING?
-          - any:
-              - matches: comes-after-the-listing
-              - inside:
-                  stopBy: end
-                  matches: comes-after-the-listing
+                - all:
+                    - regex: ^\w+(\s*\.(by_ref|chain|filter|fuse|inspect|into_iter|peekable|skip|skip_while|step_by|take|take_while)\([^;]*\))+$
+                    - has:
+                        stopBy: end
+                        kind: identifier
+                        pattern: $LISTING
+          - matches: under-the-listing
       - all:
           - has:
               field: pattern
@@ -139,76 +158,99 @@ utils:
               field: value
               pattern: $LISTING
               kind: identifier
-          - any:
-              - matches: comes-after-the-kept-result
-              - inside:
-                  stopBy: end
-                  matches: comes-after-the-kept-result
-  binds-the-list:
-    all:
-      - matches: names-the-list
-      - any:
-          - matches: may-hold-errors
-          - matches: renames-the-listing
-  comes-after-the-list:
-    all:
-      - follows:
-          stopBy: end
-          kind: let_declaration
+          - matches: under-the-kept-result
+  after-the-list:
+    follows:
+      any:
+        - all:
+            - matches: rebinds-the-list
+            - matches: binds-the-list
+        - all:
+            - any:
+                - not:
+                    matches: rebinds-the-list
+                - matches: adapts-the-list
+            - matches: after-the-list
+  a-condition-for-the-list:
+    has:
+      field: condition
+      any:
+        - kind: let_condition
+          matches: names-the-list
+        - has:
+            kind: let_condition
+            matches: names-the-list
+  a-condition-that-binds-the-list:
+    has:
+      field: condition
+      any:
+        - kind: let_condition
           all:
             - matches: names-the-list
             - matches: binds-the-list
-      - not:
-          follows:
-            stopBy: end
-            kind: let_declaration
+        - has:
+            kind: let_condition
             all:
               - matches: names-the-list
-              - not:
-                  matches: binds-the-list
-              - not:
-                  precedes:
-                    stopBy: end
-                    kind: let_declaration
-                    all:
-                      - matches: names-the-list
-                      - matches: binds-the-list
+              - matches: binds-the-list
+  takes-the-list:
+    kind: closure_expression
+    has:
+      field: parameters
+      has:
+        stopBy: end
+        pattern: $LIST
   the-list-is-the-folders:
-    inside:
-      stopBy: end
-      any:
-        - matches: comes-after-the-list
-        - has:
-            field: condition
-            any:
-              - kind: let_condition
-                matches: binds-the-list
-              - has:
-                  stopBy: end
-                  kind: let_condition
-                  matches: binds-the-list
-        - kind: function_item
-          has:
-            field: parameters
-            has:
-              kind: parameter
-              all:
-                - regex: DirEntry>
-                - matches: names-the-list
-        - kind: closure_expression
-          all:
-            - has:
-                field: parameters
-                has:
-                  stopBy: end
-                  pattern: $LIST
-            - inside:
-                kind: arguments
-                inside:
-                  kind: call_expression
+    any:
+      - matches: after-the-list
+      - all:
+          - not:
+              follows:
+                stopBy: end
+                matches: rebinds-the-list
+          - any:
+              - inside:
+                  kind: function_item
                   has:
-                    field: function
-                    regex: read_dir\(
+                    field: parameters
+                    has:
+                      kind: parameter
+                      all:
+                        - regex: DirEntry>
+                        - matches: names-the-list
+              - inside:
+                  all:
+                    - matches: takes-the-list
+                    - inside:
+                        kind: arguments
+                        inside:
+                          kind: call_expression
+                          has:
+                            field: function
+                            regex: read_dir\(
+              - inside:
+                  field: consequence
+                  matches: a-condition-that-binds-the-list
+              - inside:
+                  field: body
+                  matches: a-condition-that-binds-the-list
+              - all:
+                  - not:
+                      inside:
+                        field: consequence
+                        matches: a-condition-for-the-list
+                  - not:
+                      inside:
+                        field: body
+                        any:
+                          - matches: a-condition-for-the-list
+                          - matches: takes-the-list
+                          - kind: for_expression
+                            matches: names-the-list
+                  - inside:
+                      not:
+                        kind: function_item
+                      matches: the-list-is-the-folders
 rule:
   all:
     - any:
