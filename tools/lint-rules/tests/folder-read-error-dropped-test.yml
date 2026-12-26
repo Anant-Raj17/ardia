@@ -6,6 +6,8 @@ valid:
   - "fn sweep(d: &Path) { let Ok(entries) = std::fs::read_dir(d) else { return; }; for entry in entries.flatten() { discard(&entry.path()); } }"
   - "fn sealed(d: &Path) -> bool { fn sweep(d: &Path) { for entry in std::fs::read_dir(d).unwrap().flatten() { discard(&entry); } } sweep(d); true }"
   - "fn total(sizes: Vec<Option<u64>>) -> io::Result<u64> { Ok(sizes.into_iter().flatten().sum()) }"
+  - "fn list(d: &Path, sizes: Vec<Option<u64>>) -> std::io::Result<u64> { let _entries = std::fs::read_dir(d)?.collect::<std::io::Result<Vec<_>>>()?; Ok(sizes.into_iter().flatten().sum()) }"
+  - "fn list(d: &Path, lines: Vec<Result<String, Bad>>) -> io::Result<usize> { let entries = std::fs::read_dir(d)?.collect::<io::Result<Vec<_>>>()?; for line in lines { let Ok(line) = line else { continue; }; note(line); } Ok(entries.len()) }"
   - "#[cfg(test)] mod tests { fn f(d: &Path) -> bool { std::fs::read_dir(d).unwrap().flatten().all(|e| check(&e)) } }"
 invalid:
   - "fn check(d: &Path) -> bool { let Ok(entries) = std::fs::read_dir(d) else { return false; }; entries.flatten().all(|e| plain(&e)) }"
@@ -15,3 +17,8 @@ invalid:
   - "fn list(d: &Path) -> std::io::Result<Vec<String>> { Ok(std::fs::read_dir(d)?.filter_map(std::result::Result::ok).map(name).collect()) }"
   - "fn all_plain(entries: impl IntoIterator<Item = io::Result<DirEntry>>) -> bool { entries.into_iter().flatten().all(|e| plain(&e)) }"
   - "fn list(d: &Path) -> Result<Vec<Value>, String> { let mut out = Vec::new(); for entry in std::fs::read_dir(d).map_err(shown)? { let Ok(entry) = entry else { continue; }; out.push(value(&entry)); } Ok(out) }"
+  - "fn has_data(d: &Path) -> bool { std::fs::read_dir(d).is_ok_and(|entries| entries.flatten().any(|e| is_tag(&e))) }"
+  - "fn clear(d: &Path) -> io::Result<()> { if let Ok(entries) = std::fs::read_dir(d) { for entry in entries.flatten() { drop_partial(&entry); } } Ok(()) }"
+  - "fn list(d: &Path) -> io::Result<Vec<String>> { let entries = match std::fs::read_dir(d) { Ok(entries) => entries, Err(problem) => return Err(problem) }; Ok(entries.filter_map(|entry| entry.ok()).map(name).collect()) }"
+  - "fn list(d: &Path) -> io::Result<usize> { let entries = std::fs::read_dir(d)?; let mut seen = 0; for entry in entries { let Ok(entry) = entry else { continue }; seen += size(&entry); } Ok(seen) }"
+  - "fn all_plain(entries: impl IntoIterator<Item = io::Result<DirEntry>>) -> bool { for entry in entries { let Ok(entry) = entry else { continue; }; if !plain(&entry) { return false; } } true }"

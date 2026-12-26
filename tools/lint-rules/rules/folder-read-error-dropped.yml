@@ -19,35 +19,136 @@ utils:
           field: return_type
           regex: ^(bool|(\w+::)*Result\b)
   drops-errors:
+    kind: call_expression
     any:
-      - kind: call_expression
-        all:
-          - has:
-              field: function
-              kind: field_expression
-              has:
-                field: value
-                any:
-                  - kind: identifier
-                  - regex: read_dir\([^;]*$|\.into_iter\(\)$
-          - any:
-              - regex: \.flatten\(\)$
-              - regex: \.(filter_map|flat_map|map_while)\((\w+::)*Result::ok\)$
-              - regex: \.(filter_map|flat_map|map_while)\(\s*\|\s*\w+\s*\|[^|]*\b\w+\s*\.ok\(\)
-      - kind: let_declaration
-        all:
-          - has:
-              field: pattern
-              regex: ^Ok\(\w+\)$
-          - has:
-              field: value
-              kind: identifier
-          - has:
-              field: alternative
-              regex: ^\{\s*continue;?\s*\}$
+      - regex: \.flatten\(\)$
+      - regex: \.(filter_map|flat_map|map_while)\((\w+::)*Result::ok\)$
+      - regex: \.(filter_map|flat_map|map_while)\(\s*\|\s*\w+\s*\|[^|]*\b\w+\s*\.ok\(\)
+  skips-an-error:
+    kind: let_declaration
+    all:
+      - has:
+          field: pattern
+          regex: ^Ok\(\w+\)$
+      - has:
+          field: alternative
+          regex: ^\{\s*continue;?\s*\}$
 rule:
   all:
-    - matches: drops-errors
+    - any:
+        - all:
+            - matches: drops-errors
+            - has:
+                field: function
+                has:
+                  field: value
+                  regex: read_dir\([^;]*$
+        - all:
+            - matches: drops-errors
+            - has:
+                field: function
+                has:
+                  field: value
+                  any:
+                    - pattern: $LIST
+                      kind: identifier
+                    - pattern: $LIST.into_iter()
+            - inside:
+                stopBy: end
+                any:
+                  - kind: block
+                    has:
+                      stopBy: end
+                      any:
+                        - kind: let_declaration
+                        - kind: let_condition
+                      all:
+                        - has:
+                            field: value
+                            regex: read_dir\(
+                        - has:
+                            field: pattern
+                            any:
+                              - pattern: $LIST
+                              - has:
+                                  stopBy: end
+                                  pattern: $LIST
+                  - kind: function_item
+                    has:
+                      field: parameters
+                      has:
+                        kind: parameter
+                        all:
+                          - regex: DirEntry>
+                          - has:
+                              field: pattern
+                              pattern: $LIST
+                  - kind: closure_expression
+                    all:
+                      - has:
+                          field: parameters
+                          has:
+                            stopBy: end
+                            pattern: $LIST
+                      - inside:
+                          kind: arguments
+                          inside:
+                            kind: call_expression
+                            has:
+                              field: function
+                              regex: read_dir\(
+        - all:
+            - matches: skips-an-error
+            - has:
+                field: value
+                pattern: $ENTRY
+                kind: identifier
+            - inside:
+                stopBy: end
+                kind: for_expression
+                all:
+                  - has:
+                      field: pattern
+                      pattern: $ENTRY
+                  - any:
+                      - has:
+                          field: value
+                          regex: read_dir\(
+                      - all:
+                          - has:
+                              field: value
+                              pattern: $SOURCE
+                              kind: identifier
+                          - inside:
+                              stopBy: end
+                              any:
+                                - kind: block
+                                  has:
+                                    stopBy: end
+                                    any:
+                                      - kind: let_declaration
+                                      - kind: let_condition
+                                    all:
+                                      - has:
+                                          field: value
+                                          regex: read_dir\(
+                                      - has:
+                                          field: pattern
+                                          any:
+                                            - pattern: $SOURCE
+                                            - has:
+                                                stopBy: end
+                                                pattern: $SOURCE
+                                - kind: function_item
+                                  has:
+                                    field: parameters
+                                    has:
+                                      kind: parameter
+                                      all:
+                                        - regex: DirEntry>
+                                        - has:
+                                            field: pattern
+                                            pattern: $SOURCE
     - inside:
         stopBy:
           kind: function_item
