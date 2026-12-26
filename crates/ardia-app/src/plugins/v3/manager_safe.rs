@@ -1,3 +1,4 @@
+use std::mem::ManuallyDrop;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -11,6 +12,7 @@ use super::super::manifest::ManifestV3;
 use super::super::safe_mode::{SafeModeReason, SafeModeWish};
 use super::super::ui::UiOp;
 use super::Manager;
+use super::work::Stops;
 
 #[derive(Default)]
 pub(super) struct LaunchGate {
@@ -244,7 +246,8 @@ impl Manager {
             return;
         }
         let hot = super::super::hot_reload::HotReloader::start(self);
-        if let Some(previous) = self.hot.lock().replace(hot) {
+        let previous = self.hot.lock().replace(hot);
+        if let Some(previous) = previous {
             previous.stop();
         }
         self.refresh_hot();
@@ -294,9 +297,14 @@ impl Manager {
         }
     }
 
-    pub(super) fn stop_hot_reload(&self) {
-        if let Some(hot) = self.hot.lock().take() {
-            hot.stop();
+    pub(super) fn stop_hot_reload(&self, stops: &mut Stops) {
+        let hot = self.hot.lock().take();
+        if let Some(hot) = hot {
+            hot.reload_nothing_more();
+            let hot = ManuallyDrop::new(hot);
+            stops.stop_on_a_thread("ardia-plugins-v3-hot-stop", move || {
+                ManuallyDrop::into_inner(hot).stop();
+            });
         }
     }
 

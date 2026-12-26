@@ -2,7 +2,8 @@ use std::sync::Arc;
 #[cfg(test)]
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Duration, Instant};
 
 use futures::channel::oneshot;
 use parking_lot::{Mutex, MutexGuard};
@@ -35,6 +36,43 @@ impl WorkGuard {
 impl Drop for WorkGuard {
     fn drop(&mut self) {
         self.0.work.pending.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+pub(super) struct Stops {
+    stopped: Sender<()>,
+    waiting: Receiver<()>,
+    running: usize,
+}
+
+impl Stops {
+    pub(super) fn new() -> Self {
+        let (stopped, waiting) = channel();
+        Stops {
+            stopped,
+            waiting,
+            running: 0,
+        }
+    }
+
+    pub(super) fn stop_on_a_thread(
+        &mut self,
+        name: &'static str,
+        stop: impl FnOnce() + Send + 'static,
+    ) {
+        let stopped = self.stopped.clone();
+        let started = crate::counted::thread_under(name, crate::counted::token(), move || {
+            stop();
+            let _ = stopped.send(());
+        });
+        self.running += usize::from(started.is_ok());
+    }
+
+    pub(super) fn ended_by(self, deadline: Instant) -> bool {
+        (0..self.running).all(|_| {
+            let left = deadline.saturating_duration_since(Instant::now());
+            self.waiting.recv_timeout(left).is_ok()
+        })
     }
 }
 
@@ -212,9 +250,6 @@ impl Manager {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::mpsc::channel;
-    use std::time::Instant;
-
     use super::*;
 
     const MOVE: usize = 2;
