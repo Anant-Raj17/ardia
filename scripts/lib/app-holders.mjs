@@ -1,0 +1,430 @@
+import { rustTrees } from "./rust-tree.mjs";
+
+const WAIT = /^(?:sleep(?:_until|_under)?|timer|import_tick|history_worker)$/;
+const SAME_VALUE = /^(?:unwrap|expect|filter|ok_or|ok_or_else|unwrap_or|unwrap_or_else|or|or_else|ok|inspect|take|fuse|boxed|boxed_local)$/;
+const GIVES_CLOSURE_RESULT = /^(?:map|and_then|map_or|map_or_else|is_some_and|is_none_or)$/;
+const BORROWS = /^(?:as_ref|as_mut|as_deref|borrow|deref)$/;
+const NEVER_RETURNS = /^(?:panic|unreachable|todo|unimplemented)$/;
+const NOTHING = { app: false, holds: false, futures: [] };
+const flat = (node) => [node, ...node.children.flatMap(flat)];
+const futureHolds = (value) => value.futures.some((future) => future.holds);
+const together = (values) => ({ app: values.some((value) => value.app), holds: values.some((value) => value.holds), futures: [...new Set(values.flatMap((value) => value.futures))] });
+const lastName = (text) => /(\w+)\s*$/.exec(text)?.[1] ?? "";
+
+class State {
+  constructor(vars = new Map(), temporaries = 0) {
+    Object.assign(this, { vars, temporaries, kept: 0, dead: false });
+  }
+  copy() {
+    const next = new State(new Map([...this.vars].map(([id, one]) => [id, { ...one }])), this.temporaries);
+    Object.assign(next, { kept: this.kept, dead: this.dead });
+    return next;
+  }
+  become(states) {
+    const alive = states.filter((state) => !state.dead);
+    this.dead = alive.length === 0;
+    if (this.dead) return;
+    const vars = new Map();
+    for (const [id, one] of alive[0].vars) {
+      const all = alive.map((state) => state.vars.get(id)).filter(Boolean);
+      if (all.length === alive.length) vars.set(id, { ...one, ...together(all) });
+    }
+    this.vars = vars;
+    this.temporaries = Math.max(...alive.map((state) => state.temporaries));
+  }
+  leave(depth) {
+    for (const [id, one] of this.vars) if (one.depth > depth) this.vars.delete(id);
+  }
+  find(name) {
+    return [...this.vars].filter(([, one]) => one.name === name).at(-1);
+  }
+}
+
+class Body {
+  constructor(report, inApp) {
+    Object.assign(this, { report, inApp, depth: 0, waited: new Set(), used: new Set(), loops: [] });
+  }
+
+  bind(state, name, value, owned = true) {
+    state.vars.set(Symbol(name), { app: value.app, holds: value.holds, futures: value.futures, name, owned, depth: this.depth });
+  }
+
+  scoped(state, work) {
+    this.depth += 1;
+    const value = work();
+    this.depth -= 1;
+    state.leave(this.depth);
+    return value;
+  }
+
+  take(state, value) {
+    const one = value.place && state.vars.get(value.place);
+    if (!one) return value;
+    const { app, holds, futures } = one;
+    if (!one.owned) return { app, holds: false, futures };
+    Object.assign(one, { holds: false, futures: [] });
+    return { app, holds, futures };
+  }
+
+  moved(state, node) {
+    return node ? this.take(state, this.value(state, node)) : NOTHING;
+  }
+
+  wait(state, value) {
+    const waits = new Set(value.futures.flatMap((future) => [...future.waits]));
+    const holders = [...state.vars.values()].filter((one) => one.holds || futureHolds(one)).map((one) => one.owned ? one.name : `its caller's ${one.name}`);
+    if (state.temporaries) holders.push("a temporary");
+    for (const at of waits) {
+      this.waited.add(at);
+      const inside = value.holds || value.futures.some((future) => future.holds && !future.waits.has(at));
+      if (holders.length || inside) this.report(at, inside ? [...holders, "what it waits for"] : holders);
+    }
+    return NOTHING;
+  }
+
+  names(pattern) {
+    return flat(pattern).filter((node) => {
+      if (node.kind === "shorthand_field_identifier") return true;
+      if (node.kind !== "identifier" || !/^[a-z_]\w*$/.test(node.text) || node.text === "_") return false;
+      return node.parent.kind !== "scoped_identifier" && !(node.parent.kind === "tuple_struct_pattern" && node.parent.children[0] === node);
+    }).map((node) => node.text);
+  }
+
+  match(state, pattern, value) {
+    if (pattern.kind === "tuple_pattern" && value.parts?.length === pattern.children.length) {
+      pattern.children.forEach((child, at) => this.match(state, child, value.parts[at]));
+      return;
+    }
+    const names = this.names(pattern);
+    const given = names.length ? this.take(state, value) : value;
+    if (!names.length && value.holds && !value.place && /\b(?:Some|Ok)\s*\(/.test(pattern.text)) state.temporaries += 1;
+    for (const name of names) this.bind(state, name, given, !value.borrowed);
+  }
+
+  inner(state, node, moves, params, isFuture) {
+    const outer = [...state.vars.keys()];
+    const run = (vars, report) => {
+      const body = new Body(report, this.inApp);
+      const inside = new State(vars);
+      body.depth = 1;
+      if (params) for (const name of body.names(params)) body.bind(inside, name, NOTHING);
+      body.result = body.moved(inside, node);
+      return body;
+    };
+    const copies = (keeps) => new Map([...state.vars].map(([id, one]) => [id, { ...one, depth: 0, ...(keeps(id) ? {} : { holds: false, futures: [] }) }]));
+    const { used } = run(copies(() => true), () => {});
+    const captured = outer.filter((id) => used.has(id));
+    captured.forEach((id) => this.used.add(id));
+    const { waited, result } = run(copies((id) => used.has(id)), this.report);
+    const holds = captured.some((id) => state.vars.get(id).holds || futureHolds(state.vars.get(id)));
+    if (moves) captured.forEach((id) => this.take(state, { place: id }));
+    return isFuture ? { ...NOTHING, futures: [{ holds, waits: waited }] } : { ...NOTHING, holds: holds && moves, futures: result.futures };
+  }
+
+  call(state, node) {
+    const [callee, list] = [node.children[0], node.children.find((child) => child.kind === "arguments")];
+    const target = callee.kind === "generic_function" ? callee.children[0] : callee;
+    const method = target.kind === "field_expression" ? target.children.at(-1).text : null;
+    const name = method ?? lastName(target.text);
+    const args = list?.children ?? [];
+    const receiver = method && this.value(state, target.children[0]);
+    if (!method && target.kind !== "scoped_identifier") this.value(state, target);
+    if (WAIT.test(name)) {
+      const given = together(args.map((arg) => this.moved(state, arg)));
+      return { ...given, futures: [...given.futures, { holds: false, waits: new Set([node.start]) }] };
+    }
+    if (method === "upgrade") return { app: true, holds: true, futures: [] };
+    if (method === "clone" || method === "cloned") return { app: receiver.app, holds: receiver.app, futures: [] };
+    if (method && BORROWS.test(method)) return { app: receiver.app, holds: false, futures: receiver.futures, borrowed: true };
+    if (!method && name === "clone") {
+      const { app } = args.length ? this.value(state, args[0]) : NOTHING;
+      return { app, holds: app, futures: [] };
+    }
+    if (!method && name === "drop") {
+      args.forEach((arg) => this.moved(state, arg));
+      return NOTHING;
+    }
+    if (method && SAME_VALUE.test(method)) return together([this.take(state, receiver), ...args.map((arg) => this.moved(state, arg)).filter((arg) => !arg.closure)]);
+    if (method && GIVES_CLOSURE_RESULT.test(method)) {
+      const given = this.take(state, receiver);
+      return together(args.map((arg) => {
+        const value = this.moved(state, arg);
+        return value.closure ? this.scoped(state, () => {
+          const params = value.closure.children.find((child) => child.kind === "closure_parameters");
+          const body = value.closure.children.findLast((child) => child !== params);
+          if (params) this.match(state, params, given);
+          return this.moved(state, body);
+        }) : value;
+      }));
+    }
+    if (receiver?.holds && !receiver.place) state.temporaries += 1;
+    const given = together(args.map((arg) => this.moved(state, arg)));
+    const futures = [...given.futures, ...(receiver?.futures ?? [])];
+    return { ...given, app: false, futures: /spawn/.test(name) ? futures.map((future) => ({ ...future, holds: false })) : futures };
+  }
+
+  macro(state, node) {
+    const name = lastName(node.text.slice(0, node.text.indexOf("!")));
+    if (NEVER_RETURNS.test(name)) state.dead = true;
+    const words = flat(node).filter((child) => (child.kind === "identifier" || child.kind === "self") && !/\.\s*$/.test(child.before) && child.parent.kind === "token_tree");
+    const waits = words.filter((word) => WAIT.test(word.text)).map((word) => ({ holds: false, waits: new Set([word.start]) }));
+    const given = together(words.map((word) => this.value(state, word)));
+    const value = { ...NOTHING, futures: [...given.futures, ...waits] };
+    if (/^(?:try_)?join$|^select(?:_biased)?$/.test(name)) return this.wait(state, value);
+    return name === "pin" ? value : NOTHING;
+  }
+
+  block(state, node) {
+    return this.scoped(state, () => {
+      let value = NOTHING;
+      const before = [state.temporaries, state.kept];
+      state.kept = state.temporaries;
+      for (const child of node.children) {
+        if (state.dead) break;
+        if (["function_item", "impl_item", "label"].includes(child.kind)) continue;
+        const tail = child === node.children.at(-1) && !child.text.endsWith(";") && child.kind !== "let_declaration";
+        value = this.value(state, child);
+        value = tail ? this.take(state, value) : NOTHING;
+        state.temporaries = state.kept;
+      }
+      [state.temporaries, state.kept] = before;
+      return value;
+    });
+  }
+
+  branch(state, runs) {
+    const ends = runs.map((run) => {
+      const own = state.copy();
+      const value = run(own);
+      return { own, value };
+    });
+    state.become(ends.map(({ own }) => own));
+    return together(ends.filter(({ own }) => !own.dead).map(({ value }) => value));
+  }
+
+  loop(state, node, once) {
+    const body = node.children.at(-1);
+    const loop = { label: /^'(\w+)/.exec(node.text)?.[1], ends: [] };
+    this.loops.push(loop);
+    const enter = state.copy();
+    for (let turn = 0; turn < 2; turn += 1) {
+      const own = enter.copy();
+      this.scoped(own, () => {
+        once(own, loop);
+        this.block(own, body);
+      });
+      own.temporaries = enter.temporaries;
+      enter.become([enter.copy(), own]);
+    }
+    this.loops.pop();
+    for (const end of loop.ends) {
+      end.leave(this.depth);
+      Object.assign(end, { temporaries: enter.temporaries, kept: enter.kept });
+    }
+    state.become(loop.ends);
+    return NOTHING;
+  }
+
+  value(state, node) {
+    if (!node) return NOTHING;
+    const { kind, children } = node;
+    const first = children[0];
+    switch (kind) {
+      case "identifier":
+      case "self": {
+        const [id, one] = state.find(node.text) ?? [];
+        if (!one) return NOTHING;
+        this.used.add(id);
+        return { app: one.app, holds: one.holds, futures: one.futures, place: id };
+      }
+      case "shorthand_field_initializer":
+      case "field_initializer":
+      case "base_field_initializer":
+        return children.length ? this.moved(state, children.at(-1)) : NOTHING;
+      case "expression_statement":
+      case "parenthesized_expression":
+      case "try_expression":
+      case "unsafe_block":
+      case "const_block":
+      case "else_clause":
+      case "type_cast_expression":
+        return first ? this.value(state, first) : NOTHING;
+      case "reference_expression":
+      case "unary_expression": {
+        const { app, futures, holds, place } = this.value(state, children.at(-1));
+        if (holds && !place) state.temporaries += 1;
+        return { app, holds: false, futures, borrowed: true };
+      }
+      case "field_expression":
+      case "index_expression": {
+        const values = children.filter((child) => child.kind !== "field_identifier").map((child) => this.value(state, child));
+        if (values.some((value) => value.holds && !value.place)) state.temporaries += 1;
+        return NOTHING;
+      }
+      case "tuple_expression": {
+        const parts = children.map((child) => this.moved(state, child));
+        return { ...together(parts), parts };
+      }
+      case "array_expression":
+      case "struct_expression":
+      case "field_initializer_list":
+        return together(children.filter((child) => child.kind !== "scoped_identifier").map((child) => this.moved(state, child)));
+      case "call_expression": return this.call(state, node);
+      case "macro_invocation": return this.macro(state, node);
+      case "await_expression": return this.wait(state, this.moved(state, first));
+      case "async_block": return this.inner(state, children.at(-1), /^async\s+move\b/.test(node.text), null, true);
+      case "closure_expression": {
+        const isFuture = /^(?:static\s+)?async\b/.test(node.text);
+        const body = children.findLast((child) => child.kind !== "closure_parameters");
+        const value = this.inner(state, body, /^[^|]*\bmove\b/.test(node.text), first?.kind === "closure_parameters" ? first : null, isFuture);
+        return isFuture ? value : { ...value, closure: node };
+      }
+      case "let_declaration": return this.letIn(state, node);
+      case "let_condition": {
+        const value = this.value(state, children.at(-1));
+        this.match(state, first, value);
+        return NOTHING;
+      }
+      case "assignment_expression": {
+        const given = this.moved(state, children.find((child) => /=\s*$/.test(child.before)));
+        const root = flat(first).find((child) => child.kind === "identifier" || child.kind === "self");
+        const [id, one] = (root && state.find(root.text)) ?? [];
+        if (!one) return NOTHING;
+        this.used.add(id);
+        Object.assign(one, first.kind === "identifier" ? given : { holds: one.holds || (one.owned && given.holds) });
+        return NOTHING;
+      }
+      case "block": return this.block(state, node);
+      case "if_expression": return this.ifElse(state, node);
+      case "match_expression": return this.arms(state, node);
+      case "while_expression":
+        return this.loop(state, node, (own, loop) => {
+          const condition = children.at(-2)?.kind === "label" ? undefined : children.at(-2);
+          const before = own.temporaries;
+          this.value(own, condition);
+          if (!/\blet\b/.test(condition?.text)) own.temporaries = before;
+          if (condition) loop.ends.push(own.copy());
+        });
+      case "for_expression":
+        return this.loop(state, node, (own, loop) => {
+          const pattern = children.find((child) => /\bfor\s*$/.test(child.before));
+          this.value(own, children.find((child) => /\bin\s*$/.test(child.before)));
+          loop.ends.push(own.copy());
+          if (pattern) this.match(own, pattern, NOTHING);
+        });
+      case "loop_expression": return this.loop(state, node, () => {});
+      case "break_expression":
+      case "continue_expression": {
+        if (children.length && children.at(-1).kind !== "label") this.moved(state, children.at(-1));
+        const label = /^\w+\s+'(\w+)/.exec(node.text)?.[1];
+        const loop = label ? this.loops.findLast((one) => one.label === label) : this.loops.at(-1);
+        if (kind === "break_expression") loop?.ends.push(state.copy());
+        state.dead = true;
+        return NOTHING;
+      }
+      case "return_expression":
+        if (first) this.moved(state, first);
+        state.dead = true;
+        return NOTHING;
+      case "function_item":
+      case "impl_item":
+      case "scoped_identifier":
+      case "label":
+      case "type_arguments":
+        return NOTHING;
+      default:
+        children.forEach((child) => this.value(state, child));
+        return NOTHING;
+    }
+  }
+
+  letIn(state, node) {
+    const [pattern] = node.children.filter((child) => !/[:=]|\belse\b/.test(child.before));
+    const given = node.children.find((child) => /=\s*$/.test(child.before));
+    const otherwise = node.children.find((child) => /\belse\s*$/.test(child.before));
+    const isIgnored = /^let\s+_\s*[:=;]/.test(node.text);
+    const value = given ? this.value(state, given) : NOTHING;
+    if (otherwise) {
+      const own = state.copy();
+      own.temporaries = own.kept;
+      this.block(own, otherwise);
+    }
+    if (!isIgnored && pattern) this.match(state, pattern, value);
+    return NOTHING;
+  }
+
+  ifElse(state, node) {
+    const then = node.children.findLast((child) => child.kind === "block");
+    const otherwise = node.children.find((child) => child.kind === "else_clause");
+    const condition = node.children[0] === then ? undefined : node.children[0];
+    return this.scoped(state, () => {
+      const before = state.temporaries;
+      const isLet = /\blet\b/.test(condition?.text);
+      this.value(state, condition);
+      return this.branch(state, [
+        (own) => {
+          if (!isLet) own.temporaries = before;
+          return this.moved(own, then);
+        },
+        (own) => {
+          own.temporaries = before;
+          own.leave(this.depth - 1);
+          return this.moved(own, otherwise);
+        },
+      ]);
+    });
+  }
+
+  arms(state, node) {
+    const value = node.children.length > 1 ? this.value(state, node.children[0]) : NOTHING;
+    const arms = node.children.at(-1).children.filter((child) => child.kind === "match_arm");
+    return this.branch(state, arms.map((arm) => (own) => this.scoped(own, () => {
+      const pattern = arm.children[0];
+      const result = arm.children.length > 1 ? arm.children.at(-1) : undefined;
+      const guard = pattern.children.filter((child) => /\bif\s*$/.test(child.before));
+      const given = guard.length ? { ...pattern, children: pattern.children.filter((child) => !guard.includes(child)) } : pattern;
+      this.match(own, given, value);
+      guard.forEach((condition) => this.value(own, condition));
+      return this.moved(own, result);
+    })));
+  }
+}
+
+function inside(node, kind) {
+  for (let at = node.parent; at; at = at.parent) if (at.kind === kind) return at;
+  return null;
+}
+
+function holdersOf(tree) {
+  const found = new Map();
+  for (const item of flat(tree).filter((node) => node.kind === "function_item")) {
+    const body = item.children.at(-1);
+    if (body?.kind !== "block") continue;
+    const owner = inside(item, "impl_item")?.text ?? "";
+    const inApp = /^(?:unsafe\s+)?impl\s+(?:[\w:]+\s+for\s+)?AppCoordinator\b/.test(owner);
+    const name = item.children.find((child) => child.kind === "identifier")?.text;
+    const isAsync = /\basync\b/.test(item.text.slice(0, item.text.indexOf("fn ")));
+    const flow = new Body((at, held) => found.set(at, { fn: name, line: tree.lineOf(at), held: [...new Set(held)] }), inApp);
+    const state = new State();
+    const add = (as, owned) => flow.bind(state, as, { app: true, holds: owned || isAsync, futures: [] }, owned);
+    for (const param of item.children.find((child) => child.kind === "parameters")?.children ?? []) {
+      if (param.kind === "self_parameter" || /^(?:mut\s+)?self\s*:/.test(param.text)) {
+        if (inApp) add("self", /:\s*Arc</.test(param.text));
+        continue;
+      }
+      const type = /:\s*(&)?[^,]*?\b(?:Arc<\s*)?(?:\w+::)*AppCoordinator\s*>?\s*$/.exec(param.text);
+      if (param.kind !== "parameter" || !type || /\bWeak\s*</.test(param.text)) continue;
+      const pattern = param.children.find((child) => !child.before.includes(":"));
+      for (const as of pattern ? flow.names(pattern) : ["argument"]) add(as, !type[1]);
+    }
+    flow.moved(state, body);
+  }
+  return [...found].sort(([a], [b]) => a - b).map(([, one]) => one);
+}
+
+export function appHolders(sources) {
+  return rustTrees(sources).map((tree, at) => {
+    tree.lineOf = (offset) => sources[at].slice(0, offset).split("\n").length;
+    return holdersOf(tree);
+  });
+}
