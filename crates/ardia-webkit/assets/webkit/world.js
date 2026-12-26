@@ -253,18 +253,17 @@
       if (e.type === "play") for (const type of shadowEvents) m.addEventListener(type, heardInShadow);
       heard(e);
     };
-    let shadowProbe = null;
-    document.addEventListener("ardia:shadow-probe", (e) => (shadowProbe = e.relatedTarget), true);
-    document.addEventListener(
-      "ardia:shadow-root",
-      () => {
-        const root = shadowProbe?.getRootNode?.();
-        if (!root) return;
+    const takeProbe = (e) => {
+      const probe = e.relatedTarget;
+      e.preventDefault();
+      probe.addEventListener("ardia:shadow-root", () => {
+        const root = probe.getRootNode();
         for (const type of shadowEvents) root.addEventListener(type, heardInShadow, true);
         for (const type of ["pointerdown", "keydown"]) root.addEventListener(type, pressed, true);
-      },
-      true,
-    );
+      });
+    };
+    document.addEventListener("ardia:shadow-probe", takeProbe, { capture: true, once: true });
+    document.dispatchEvent(new Event("ardia:shadow-ask"));
     return { ask: () => ask(false), heard };
   };
   let askedPlay = null;

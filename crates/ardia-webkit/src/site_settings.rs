@@ -62,12 +62,13 @@ pub const SHADOW_ROOTS: &str = r#"(() => {
   const Told = MouseEvent;
   const doc = document;
   const probe = doc.createElement("i");
+  const handOver = () => !apply(dispatch, doc, [new Told("ardia:shadow-probe", { relatedTarget: probe, cancelable: true })]);
+  if (!handOver()) doc.addEventListener("ardia:shadow-ask", handOver, { once: true });
   Element.prototype.attachShadow = new Proxy(Element.prototype.attachShadow, {
     apply(attach, self, args) {
       const root = apply(attach, self, args);
-      apply(dispatch, doc, [new Told("ardia:shadow-probe", { relatedTarget: probe })]);
       apply(append, root, [probe]);
-      apply(dispatch, doc, [new Told("ardia:shadow-root")]);
+      apply(dispatch, probe, [new Told("ardia:shadow-root")]);
       apply(remove, probe, []);
       return root;
     },

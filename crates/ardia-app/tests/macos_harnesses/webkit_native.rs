@@ -90,6 +90,13 @@ const wav = new Uint8Array(44 + 80000).fill(128), view = new DataView(wav.buffer
 [[20, 1], [22, 1], [32, 1], [34, 8]].forEach(([at, n]) => view.setUint16(at, n, true));
 const sound = new Blob([wav], { type: "audio/wav" });
 const kind = location.hash.slice(1);
+const seen = [];
+const spy = (e) => {
+  if (e.relatedTarget) seen.push(e.relatedTarget);
+  for (const one of seen) if (one.getRootNode() instanceof ShadowRoot) document.body.dataset.leaked = 1;
+};
+for (const type of ["ardia:shadow-probe", "ardia:shadow-root"]) addEventListener(type, spy, true);
+document.dispatchEvent(new Event("ardia:shadow-ask"));
 const home = kind === "closed" ? document.body.appendChild(document.createElement("div")).attachShadow({ mode: kind }) : document.body;
 const player = new Audio();
 player.loop = true;
@@ -725,6 +732,7 @@ new MutationObserver(resume).observe(document.body, { attributeFilter: ["data-re
                     )
                 });
             let mut told = [None; 3];
+            let mut leaked = true;
             if let Some(window) = &window {
                 let resumes = kind == "#sources";
                 if !resumes {
@@ -743,7 +751,10 @@ new MutationObserver(resume).observe(document.body, { attributeFilter: ["data-re
                     &format!("document.body.dataset.{then} = 1; post('result', '1')"),
                 );
                 told[2] = settled(&tab, done);
-                eprintln!("blocked {blocked} {kind}: link, Play, {then} {told:?}");
+                leaked = is(&tab, "document.body.dataset.leaked === '1'");
+                eprintln!(
+                    "blocked {blocked} {kind}: link, Play, {then} {told:?}, closed root leaked {leaked}"
+                );
                 unsafe {
                     if let Some(view) = page::view(&tab) {
                         let _: () = msg_send![view.0.cast::<AnyObject>(), removeFromSuperview];
@@ -752,7 +763,7 @@ new MutationObserver(resume).observe(document.body, { attributeFilter: ["data-re
                 }
             }
             page::close(&tab);
-            run.check(check, loaded && told == expected);
+            run.check(check, loaded && told == expected && !leaked);
         }
         site_settings::remember_policy("native-test", base, &serde_json::json!({}));
     }

@@ -40,11 +40,16 @@ test("Ardia's own Play, Next and Previous ask for a video, and pausing with the 
 const HOME = "https://video.test/";
 const at = (id) => `${HOME}watch?v=${id}`;
 
-const page = (navigationApi) => {
+const page = (navigationApi, ruleFirst = false) => {
   let time = 0;
   const heard = {};
   const target = (heardHere = heard) => ({
-    addEventListener: (type, run) => (heardHere[type] ??= new Set()).add(run),
+    heardHere,
+    addEventListener: (type, run, options) => {
+      const all = (heardHere[type] ??= new Set());
+      const one = options?.once ? (event) => (all.delete(one), run(event)) : run;
+      all.add(one);
+    },
   });
   const emit = (type, event = {}) => (heard[type] ?? []).forEach((run) => run({ type, isTrusted: true, ...event }));
   class HTMLAnchorElement {
@@ -54,10 +59,11 @@ const page = (navigationApi) => {
   }
   class EventTarget {
     dispatchEvent(event) {
-      emit(event.type, event);
+      for (const run of [...((this.heardHere ?? heard)[event.type] ?? [])]) run(event);
+      return !event.defaultPrevented;
     }
   }
-  class Node {
+  class Node extends EventTarget {
     appendChild(child) {
       child.root = this;
     }
@@ -66,6 +72,10 @@ const page = (navigationApi) => {
     }
   }
   class Element extends Node {
+    constructor() {
+      super();
+      Object.assign(this, target({}));
+    }
     attachShadow() {
       const heardInRoot = {};
       return Object.assign(new Node(), target(heardInRoot), { heardInRoot });
@@ -78,6 +88,9 @@ const page = (navigationApi) => {
   class MouseEvent {
     constructor(type, { relatedTarget = null } = {}) {
       Object.assign(this, { type, relatedTarget });
+    }
+    preventDefault() {
+      this.defaultPrevented = true;
     }
   }
   class History {
@@ -95,9 +108,10 @@ const page = (navigationApi) => {
   if (navigationApi) window.navigation = target();
   const box = { Node, Element, MouseEvent, HTMLMediaElement, window, location, document, history, History, EventTarget, Event: class { constructor(type) { this.type = type; } }, HTMLAnchorElement, addEventListener: window.addEventListener, Date: { now: () => time } };
   if (!navigationApi) tellPushes(box);
-  tellShadowRoots(box);
+  if (!ruleFirst) tellShadowRoots(box);
   const { on, askedPlay } = theRule(box);
   on.blockAutoplay();
+  if (ruleFirst) tellShadowRoots(box);
   const { heard: hearsInDocument, ask } = askedPlay();
   const video = (src, root) => {
     const heardOnPlayer = {};
@@ -127,6 +141,7 @@ const page = (navigationApi) => {
   };
   return {
     video,
+    document,
     shadowRoot: () => new Element().attachShadow({ mode: "closed" }),
     address: () => location.href,
     askFromArdia: ask,
@@ -336,6 +351,20 @@ for (const navigationApi of [true, false]) {
     p.pressInClosedRoot(root, at(1));
     p.push(at(1));
     assert.equal(m.play(), false);
+  });
+
+  test(`whichever script runs first, shadow roots are covered and a page can't reach a closed one (${kind})`, () => {
+    for (const ruleFirst of [true, false]) {
+      const p = page(navigationApi, ruleFirst);
+      const told = [];
+      for (const type of ["ardia:shadow-probe", "ardia:shadow-root"]) p.document.addEventListener(type, (e) => told.push(e));
+      p.document.dispatchEvent({ type: "ardia:shadow-ask" });
+      const m = p.video("a", p.shadowRoot());
+      p.press(at(1));
+      p.push(at(1));
+      assert.equal(m.play(), false);
+      assert.deepEqual(told, []);
+    }
   });
 
   test(`a chosen player that gets its next video outside its shadow root waits when it comes back (${kind})`, () => {
