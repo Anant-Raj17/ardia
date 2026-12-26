@@ -30,6 +30,6 @@ test("a file the site reads from elsewhere starts the site's type checks and is 
   assert.deepEqual(outside, ["crates/ardia-web-demo/src/seed/sites.rs", "packages/core/src/ingestKeys.ts"]);
   for (const file of outside) {
     assert.ok(starts.some((glob) => globToRegExp(glob).test(file)), `${file} starts the site job`);
-    assert.ok(checkedOut.includes(`/${file}`), `${file} is checked out for the site job`);
+    assert.ok(checkedOut.some((folder) => folder && file.startsWith(`${folder}/`)), `${file} is checked out for the site job`);
   }
 });

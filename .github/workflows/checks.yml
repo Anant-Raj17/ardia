@@ -600,14 +600,11 @@ jobs:
           persist-credentials: false
           filter: blob:none
           sparse-checkout: |
-            /package.json
-            /.github/actions/tune-runner/
-            /apps/site/
-            !/apps/site/public/release-videos/
-            /crates/ardia-web-demo/src/seed/sites.rs
-            /packages/core/src/ingestKeys.ts
-            /scripts/ci/
-          sparse-checkout-cone-mode: false
+            .github/actions/tune-runner
+            apps/site
+            crates/ardia-web-demo/src/seed
+            packages/core/src
+            scripts/ci
       - uses: ./.github/actions/tune-runner
         with:
           eatmydata: "true"
