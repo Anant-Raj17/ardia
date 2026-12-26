@@ -204,6 +204,7 @@ fn a_bundled_extension_edit_restages_it_and_reloads_it_in_the_engine() {
     let hot = HotReloader::new(&manager);
     hot.track(vec![tracked(&manager, PLUGIN)]);
     assert!(hot.idle(WAIT));
+    assert!(manager.settle_extensions(WAIT));
     let before = manager.running(PLUGIN).unwrap();
     let reloaded = reloads(&engine);
 

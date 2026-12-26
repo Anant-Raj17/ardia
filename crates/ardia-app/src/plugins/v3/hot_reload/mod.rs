@@ -1,5 +1,6 @@
 pub mod apply;
 pub mod fingerprint;
+pub mod loaded;
 pub mod plan;
 pub mod settle;
 
@@ -48,6 +49,15 @@ struct Watched {
     manifest: Option<ManifestV3>,
     prints: Option<Fingerprint>,
     epoch: u64,
+}
+
+impl Watched {
+    fn plan(&self, changed: &[String]) -> Plan {
+        match &self.manifest {
+            Some(manifest) => plan::plan(manifest, changed),
+            None => plan::unparsed(changed),
+        }
+    }
 }
 
 struct State {
@@ -286,10 +296,7 @@ impl HotReloader {
             .filter(|watched| watched.epoch == epoch)?;
         let older = watched.prints.replace(fresh)?;
         let changed = watched.prints.as_ref()?.changed_since(&older);
-        let plan = match &watched.manifest {
-            Some(manifest) => plan::plan(manifest, &changed),
-            None => plan::unparsed(&changed),
-        };
+        let plan = watched.plan(&changed);
         (!plan.is_empty()).then_some((epoch, plan))
     }
 
@@ -307,16 +314,40 @@ impl HotReloader {
             watched.shown = Some(seen);
         }
         self.rewatch();
-        let prints = self.in_turn(id, dir, || (self.scanner)(dir));
-        if let Some(watched) = self
-            .state
-            .lock()
-            .watched
-            .get_mut(id)
-            .filter(|watched| watched.epoch == epoch)
-        {
+        let (prints, missed) = self.in_turn(id, dir, || {
+            let prints = (self.scanner)(dir);
+            (prints, self.missed_since_the_start(id, dir))
+        });
+        let plan = {
+            let mut state = self.state.lock();
+            let Some(watched) = state
+                .watched
+                .get_mut(id)
+                .filter(|watched| watched.epoch == epoch)
+            else {
+                return;
+            };
             watched.prints = Some(prints);
+            watched.plan(&missed)
+        };
+        if !plan.is_empty() {
+            self.dispatch(id, epoch, &plan);
         }
+    }
+
+    fn missed_since_the_start(&self, id: &str, dir: &Path) -> Vec<String> {
+        let Some(manager) = self.manager.upgrade().filter(|_| !self.stopped()) else {
+            return Vec::new();
+        };
+        let Some((loaded, found)) = manager.loaded(id) else {
+            return Vec::new();
+        };
+        if let Some(pillars) = manager.pillars(id)
+            && loaded.may_have_missed(dir, pillars.manifest())
+        {
+            pillars.schedule_sync();
+        }
+        loaded.changed_since(id, dir, found.as_ref())
     }
 
     fn in_turn<T>(&self, id: &str, dir: &Path, read: impl FnOnce() -> T) -> T {
