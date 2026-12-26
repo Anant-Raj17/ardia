@@ -137,6 +137,8 @@ fn the_waits_take_a_day_of_real_time_whatever_the_clock_does() {
             }
             if matches!(then, Then::SavesAndRestarts) {
                 live = saved.clone();
+                round(&mut live["app"], &folder);
+                saved = live.clone();
             }
             over += usize::from(is_over);
         }
