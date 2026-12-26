@@ -66,6 +66,52 @@ pub enum DownloadsChange {
     Reset,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SavedFile {
+    Named { index: u32 },
+    Alike { index: u32 },
+    Gone,
+}
+
+const CLOCK_SLACK_MS: i64 = 1000;
+
+#[must_use]
+pub fn made_during(record: &DownloadRecord, made_ms: i64) -> bool {
+    record.finished_ms.is_some_and(|finished| {
+        made_ms >= record.started_ms.saturating_sub(CLOCK_SLACK_MS)
+            && made_ms <= finished.saturating_add(CLOCK_SLACK_MS)
+    })
+}
+
+#[must_use]
+pub fn saved_file(
+    record: &DownloadRecord,
+    listed: &[DownloadRecord],
+    named_made_ms: &[i64],
+    alike_made_ms: &[i64],
+) -> SavedFile {
+    let mine = |made: &i64| made_during(record, *made);
+    let anothers = |made: &i64| {
+        listed.iter().any(|row| {
+            row.id != record.id
+                && row.state == DownloadState::Finished
+                && row.file_name == record.file_name
+                && made_during(row, *made)
+        })
+    };
+    let at = |index: Option<usize>| index.and_then(|index| u32::try_from(index).ok());
+    if let Some(index) = at(named_made_ms.iter().position(mine)) {
+        return SavedFile::Named { index };
+    }
+    if alike_made_ms.iter().filter(|made| mine(made)).count() == 1
+        && let Some(index) = at(alike_made_ms.iter().position(mine))
+    {
+        return SavedFile::Alike { index };
+    }
+    let unclaimed = named_made_ms.iter().position(|made| !anothers(made));
+    at(unclaimed).map_or(SavedFile::Gone, |index| SavedFile::Named { index })
+}
+
 fn from_row(row: &Row<'_>) -> rusqlite::Result<DownloadRecord> {
     Ok(DownloadRecord {
         id: row.get(0)?,
@@ -219,3 +265,7 @@ pub fn shorten_finished_addresses(tx: &Transaction<'_>) -> StoreResult<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "saved_file_tests.rs"]
+mod saved_file_tests;
