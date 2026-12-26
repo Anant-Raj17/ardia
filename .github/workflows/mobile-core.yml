@@ -745,7 +745,6 @@ jobs:
       - id: prebuilt
         uses: ./.github/actions/android-core
         with:
-          profile: mobile-ci
           lock_hash: ${{ needs.changes.outputs.mobile_lock_hash }}
       - id: env
         if: steps.prebuilt.outputs.cache-hit != 'true'

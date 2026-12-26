@@ -90,20 +90,21 @@ test("main's copy comes only from a push run of mobile-core.yml", bash, (t) => {
   }
 });
 
-test("the key of the finished core is spelled out once, and agent runs restore it but never save it", () => {
+test("the release's key lists the same files as the shared one, and agent runs restore the core but never save it", () => {
+  const listed = (text) => [...text.match(/mobile-core-android-prebuilt-arm64-[^\n]*-\$\{\{ hashFiles\(([^)]*)\) \}\}/)[1].matchAll(/'([^']+)'/g)].map(([, file]) => file).sort();
+  const shared = listed(read(".github/actions/android-core/action.yml"));
+  assert.ok(shared.includes("crates/ardia-mobile/**") && shared.includes("scripts/mobile/build-android-core.sh"));
+  assert.deepEqual(listed(read(".github/workflows/android-release.yml")), shared, "the release spells the key out because it can build a commit from before the shared action");
   const spelled = readdirSync(join(REPO, ".github/workflows")).filter((file) => read(`.github/workflows/${file}`).includes("mobile-core-android-prebuilt-arm64-"));
-  assert.deepEqual(spelled, [], "workflows take the key from .github/actions/android-core");
-  for (const [file, job, profile] of [["mobile-core.yml", "android", "mobile-ci"], ["android-release.yml", "release", "mobile"]]) {
-    const step = steps(file, job).find(({ id }) => id === "prebuilt");
-    assert.equal(step.uses, "./.github/actions/android-core", file);
-    assert.equal(step.with.profile, profile, file);
-    assert.equal(step.with.fallback_artifact, undefined, `${file} trusts the key, so it takes only the cache`);
-  }
+  assert.deepEqual(spelled, ["android-release.yml"], "the others take it from .github/actions/android-core");
+  const main = steps("mobile-core.yml", "android").find(({ id }) => id === "prebuilt");
+  assert.equal(main.uses, "./.github/actions/android-core");
+  assert.equal(main.with.fallback_artifact, undefined, "it trusts the key, so it takes only the cache");
   const agent = steps("agent-check.yml", "run");
   const at = (found) => agent.findIndex(found);
   const restore = at(({ id }) => id === "android-core");
   assert.equal(agent[restore].uses, "./.agent-check-tools/.github/actions/android-core", "main's copy of the action");
-  assert.equal(agent[restore].with.profile, "mobile-ci");
+  assert.equal(agent.find(({ id }) => id === "android").if, "runner.os == 'Linux' && runner.arch == 'X64'", "main builds the core's host library for x64");
   assert.equal(agent[restore + 1].run, ".agent-check-tools/scripts/ci/agent-check-android.sh verify", "nothing runs between the restore and its check");
   assert.equal(agent[restore + 1].if, agent[restore].if);
   assert.equal(agent[restore + 1]["continue-on-error"], undefined);

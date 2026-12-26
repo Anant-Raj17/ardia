@@ -5365,7 +5365,7 @@ test("Mobile core coalesces main pushes, scopes ios_native without negations, sp
   const androidRelLockIdx = androidRelease.steps.findIndex((step) => step.id === "mobile-lock");
   const androidRelPrebuiltIdx = androidRelease.steps.findIndex((step) => step.id === "prebuilt");
   assert.ok(androidRelLockIdx >= 0 && androidRelLockIdx < androidRelPrebuiltIdx);
-  assert.ok(androidRelease.steps[androidRelPrebuiltIdx].with.lock_hash.includes("steps.mobile-lock.outputs.hash"));
+  assert.ok(androidRelease.steps[androidRelPrebuiltIdx].with.key.includes("steps.mobile-lock.outputs.hash"));
   const androidRelRust = androidRelease.steps.find((step) => step.id === "rust-env");
   assert.equal(androidRelRust.with.cache_prefix, "mobile-core-android-v2");
   const androidRelGradleKey = androidRelease.steps.find((step) => step.id === "gradle-key");
