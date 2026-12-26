@@ -459,6 +459,77 @@ fn the_deferred_start_prepares_on_a_worker_and_starts_where_it_was_asked() {
 }
 
 #[test]
+fn a_due_check_waits_until_the_settings_answer_in_every_order() {
+    use super::schedule::when_settings_answer;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::sync::{Arc, Mutex};
+    type Held = Arc<Mutex<Vec<Box<dyn FnOnce() + Send>>>>;
+    thread_local! {
+        static RAN: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+    }
+    const DUE: usize = 0;
+    const ANSWER: usize = 1;
+    const REFUSED: usize = 2;
+    reset();
+    for order in 0..3usize.pow(7) {
+        let questions = Rc::new(RefCell::new(Vec::new()));
+        let (mut generation, mut due, mut expected) = (0, None, Vec::new());
+        RAN.with(|ran| ran.borrow_mut().clear());
+        let finish = [ANSWER];
+        let steps = (0..7).map(|at| order / 3usize.pow(at) % 3).chain(finish);
+        for step in steps {
+            if step == ANSWER {
+                let question: Option<Box<dyn FnOnce() + Send>> = questions.borrow_mut().pop();
+                let Some(question) = question else { continue };
+                question();
+                expected.extend(due.take());
+                continue;
+            }
+            generation += 1;
+            let asking = !questions.borrow().is_empty();
+            let asked = Rc::clone(&questions);
+            let back: Held = Arc::default();
+            let handed = Arc::clone(&back);
+            when_settings_answer(
+                generation,
+                Some(|| {}),
+                move |job| {
+                    if step == REFUSED {
+                        return Err(std::io::Error::other("no threads left"));
+                    }
+                    asked.borrow_mut().push(Box::new(move || {
+                        job();
+                        let jobs = std::mem::take(&mut *back.lock().unwrap());
+                        jobs.into_iter().for_each(|job| job());
+                    }));
+                    Ok(())
+                },
+                move |job| handed.lock().unwrap().push(job),
+                |due| RAN.with(|ran| ran.borrow_mut().push(due)),
+            );
+            if asking || step == DUE {
+                due = Some(generation);
+            }
+            assert!(questions.borrow().len() <= 1, "one question at a time");
+            RAN.with(|ran| assert_eq!(*ran.borrow(), expected, "nothing runs unanswered"));
+        }
+        assert!(questions.borrow().is_empty() && due.is_none());
+        RAN.with(|ran| assert_eq!(*ran.borrow(), expected, "order {order}"));
+    }
+
+    when_settings_answer(
+        7,
+        None,
+        |_| panic!("Linux and Windows keep these settings in a file"),
+        |_| panic!("nothing to hand back"),
+        |due| RAN.with(|ran| *ran.borrow_mut() = vec![due]),
+    );
+    RAN.with(|ran| assert_eq!(*ran.borrow(), [7]));
+    reset();
+}
+
+#[test]
 fn a_nightly_version_belongs_to_the_nightly_channel() {
     for (version, channel) in [
         ("0.2.51-nightly.2", NIGHTLY),
