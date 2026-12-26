@@ -2,7 +2,7 @@ id: folder-read-error-dropped
 language: rust
 severity: error
 message: "drops the entries of a folder that couldn't be read, so a short list passes for the whole folder"
-note: "A function that answers with a bool or a Result must say so when read_dir fails halfway: return false or the error for an Err entry, as programs/tree.rs does. flatten(), filter_map(Result::ok) and a skipped Err hide it, and a check then passes for files it never saw (#17366). It follows a list through one rename and through adapters such as filter() or peekable(). List a place where a missing entry does no harm in allow.txt."
+note: "A function that answers with a bool or a Result must say so when read_dir fails halfway: return false or the error for an Err entry, as programs/tree.rs does. flatten(), filter_map(Result::ok) and a skipped Err hide it, and a check then passes for files it never saw (#17366). It follows a list through one rename and through adapters such as filter() or peekable(). A list collected into a Result counts until ?, unwrap(), expect() or a match has dealt with the error. List a place where a missing entry does no harm in allow.txt."
 files:
   - crates/**/*.rs
 ignores:
@@ -52,7 +52,7 @@ utils:
           all:
             - has:
                 field: field
-                regex: ^(map_err|inspect_err|inspect)$
+                regex: ^(and_then|inspect|inspect_err|map|map_err|ok|or_else)$
             - has:
                 field: value
                 matches: collects-a-result
@@ -104,7 +104,7 @@ utils:
               all:
                 - has:
                     field: field
-                    regex: ^(by_ref|chain|collect|filter|fuse|inspect|into_iter|peekable|skip|skip_while|step_by|take|take_while)$
+                    regex: ^(by_ref|chain|collect|filter|fuse|inspect|into_iter|iter|peekable|skip|skip_while|step_by|take|take_while)$
                 - has:
                     field: value
                     matches: still-the-list
@@ -120,13 +120,67 @@ utils:
                   - has:
                       field: value
                       matches: still-the-list
-  adapts-the-list:
-    not:
-      matches: names-a-result
+  goes-through-the-list:
+    any:
+      - matches: still-the-list
+      - kind: call_expression
+        has:
+          field: function
+          kind: field_expression
+          all:
+            - has:
+                field: field
+                regex: ^(enumerate|filter|filter_map|flat_map|inspect|into_iter|iter|map|map_while|peekable|skip|skip_while|take|take_while|zip)$
+            - has:
+                field: value
+                matches: goes-through-the-list
+  collects-the-list:
+    kind: call_expression
     has:
-      field: value
-      kind: call_expression
-      matches: still-the-list
+      field: function
+      any:
+        - kind: generic_function
+          regex: \.collect::<(\w+::)*Result<[^.]*$
+          has:
+            kind: field_expression
+            has:
+              field: value
+              matches: goes-through-the-list
+        - kind: field_expression
+          all:
+            - has:
+                field: field
+                regex: ^(and_then|inspect|inspect_err|map|map_err|ok|or_else)$
+            - has:
+                field: value
+                matches: collects-the-list
+  keeps-the-result-of-the-list:
+    all:
+      - has:
+          field: pattern
+          regex: ^(mut\s+)?\w+$
+      - any:
+          - has:
+              field: value
+              matches: collects-the-list
+          - all:
+              - matches: names-a-result
+              - has:
+                  field: value
+                  has:
+                    field: function
+                    has:
+                      field: value
+                      matches: goes-through-the-list
+  adapts-the-list:
+    any:
+      - matches: keeps-the-result-of-the-list
+      - not:
+          matches: names-a-result
+        has:
+          field: value
+          kind: call_expression
+          matches: still-the-list
   a-condition-for-the-list:
     has:
       field: condition
@@ -145,6 +199,10 @@ utils:
         pattern: $LIST
   starts-a-new-list:
     any:
+      - inside:
+          field: value
+          kind: match_arm
+          matches: names-the-list
       - inside:
           field: consequence
           matches: a-condition-for-the-list
@@ -178,7 +236,7 @@ utils:
               all:
                 - has:
                     field: field
-                    regex: ^(by_ref|chain|collect|filter|fuse|inspect|into_iter|peekable|skip|skip_while|step_by|take|take_while)$
+                    regex: ^(by_ref|chain|collect|filter|fuse|inspect|into_iter|iter|peekable|skip|skip_while|step_by|take|take_while)$
                 - has:
                     field: value
                     matches: still-the-listing
@@ -220,6 +278,10 @@ utils:
   starts-a-new-listing:
     any:
       - inside:
+          field: value
+          kind: match_arm
+          matches: names-the-listing
+      - inside:
           field: consequence
           matches: a-condition-for-the-listing
       - inside:
@@ -246,6 +308,58 @@ utils:
             - has:
                 field: value
                 matches: opens-the-listing
+  goes-through-the-listing:
+    any:
+      - matches: opens-the-listing
+      - kind: call_expression
+        has:
+          field: function
+          kind: field_expression
+          all:
+            - has:
+                field: field
+                regex: ^(enumerate|filter|filter_map|flat_map|inspect|into_iter|iter|map|map_while|peekable|skip|skip_while|take|take_while|zip)$
+            - has:
+                field: value
+                matches: goes-through-the-listing
+  collects-the-listing:
+    kind: call_expression
+    has:
+      field: function
+      any:
+        - kind: generic_function
+          regex: \.collect::<(\w+::)*Result<[^.]*$
+          has:
+            kind: field_expression
+            has:
+              field: value
+              matches: goes-through-the-listing
+        - kind: field_expression
+          all:
+            - has:
+                field: field
+                regex: ^(and_then|inspect|inspect_err|map|map_err|ok|or_else)$
+            - has:
+                field: value
+                matches: collects-the-listing
+  keeps-the-result-of-the-listing:
+    all:
+      - has:
+          field: pattern
+          regex: ^(mut\s+)?\w+$
+      - any:
+          - has:
+              field: value
+              matches: collects-the-listing
+          - all:
+              - matches: names-a-result
+              - has:
+                  field: value
+                  has:
+                    field: function
+                    has:
+                      field: value
+                      matches: goes-through-the-listing
   after-the-listing:
     follows:
       any:
@@ -304,6 +418,9 @@ utils:
           - has:
               field: value
               matches: opens-the-listing
+          - matches: under-the-listing
+      - all:
+          - matches: keeps-the-result-of-the-listing
           - matches: under-the-listing
       - all:
           - has:
@@ -370,6 +487,15 @@ utils:
                             field: function
                             regex: read_dir\(
               - inside:
+                  field: value
+                  kind: match_arm
+                  matches: names-the-list
+                  inside:
+                    kind: match_block
+                    inside:
+                      kind: match_expression
+                      matches: holds-the-listing
+              - inside:
                   field: consequence
                   matches: a-condition-that-binds-the-list
               - inside:
@@ -399,9 +525,18 @@ rule:
                 has:
                   field: value
                   any:
-                    - pattern: $LIST
-                      kind: identifier
-                    - pattern: $LIST.into_iter()
+                    - matches: still-the-list
+                    - kind: call_expression
+                      has:
+                        field: function
+                        kind: field_expression
+                        all:
+                          - has:
+                              field: field
+                              regex: ^(into_iter|iter)$
+                          - has:
+                              field: value
+                              matches: collects-the-list
             - matches: the-list-is-the-folders
         - all:
             - matches: skips-an-error
@@ -423,8 +558,7 @@ rule:
                       - all:
                           - has:
                               field: value
-                              pattern: $LIST
-                              kind: identifier
+                              matches: still-the-list
                           - matches: the-list-is-the-folders
     - inside:
         stopBy:
