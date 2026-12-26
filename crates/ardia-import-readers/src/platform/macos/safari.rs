@@ -417,7 +417,7 @@ pub fn parse_export(mut files: Vec<(String, Vec<u8>)>) -> Result<SafariData, Str
 struct ExportFolder {
     folders: Vec<PathBuf>,
     files: Vec<(String, Vec<u8>)>,
-    unread: Vec<String>,
+    unread: Vec<(PathBuf, String)>,
     unread_bookmarks: Option<String>,
 }
 
@@ -428,7 +428,7 @@ impl ExportFolder {
         while let Some(folder) = found.folders.pop() {
             match std::fs::read_dir(&folder) {
                 Ok(entries) => found.add(&folder, entries),
-                Err(error) => found.miss(&name_of(&folder), &error),
+                Err(error) => found.miss(&folder, &error),
             }
         }
         Ok(found)
@@ -441,7 +441,7 @@ impl ExportFolder {
     ) {
         for entry in entries {
             if let Err(error) = entry.and_then(|entry| self.add_entry(&entry)) {
-                self.miss(&name_of(folder), &error);
+                self.miss(folder, &error);
             }
         }
     }
@@ -454,24 +454,30 @@ impl ExportFolder {
             let name = name_of(&path);
             match crate::pulse::read(&path) {
                 Ok(bytes) => self.files.push((name, bytes)),
-                Err(error) if in_an_export(&name) => self.miss(&name, &error),
+                Err(error) if names_bookmarks(&name) => {
+                    let problem = unread_problem(&path, &error);
+                    self.unread_bookmarks = self.unread_bookmarks.take().or(problem);
+                }
+                Err(error) if in_an_export(&name) => self.miss(&path, &error),
                 Err(_) => {}
             }
         }
         Ok(())
     }
 
-    fn miss(&mut self, name: &str, error: &std::io::Error) {
-        if name.starts_with('.') || error.kind() == std::io::ErrorKind::NotFound {
-            return;
-        }
-        let problem = format!("Couldn't read {name}: {error}");
-        if names_bookmarks(name) {
-            self.unread_bookmarks.get_or_insert(problem);
-        } else if !self.unread.contains(&problem) {
-            self.unread.push(problem);
+    fn miss(&mut self, path: &Path, error: &std::io::Error) {
+        if self.unread.iter().all(|(unread, _)| unread != path) {
+            let problem = unread_problem(path, error);
+            self.unread
+                .extend(problem.map(|problem| (path.to_path_buf(), problem)));
         }
     }
+}
+
+fn unread_problem(path: &Path, error: &std::io::Error) -> Option<String> {
+    let name = name_of(path);
+    let matters = !name.starts_with('.') && error.kind() != std::io::ErrorKind::NotFound;
+    matters.then(|| format!("Couldn't read {name}: {error}"))
 }
 
 fn name_of(path: &Path) -> String {
@@ -512,9 +518,11 @@ pub fn load_export(path: &Path) -> Result<SafariData, String> {
             found.files.push((base, archive.extract(entry)?));
         }
     }
-    let unread = found.unread_bookmarks.iter().chain(&found.unread).next();
-    let mut data = parse_export(found.files).map_err(|e| unread.cloned().unwrap_or(e))?;
-    data.warnings.append(&mut found.unread);
+    let problems = found.unread.into_iter().map(|(_, problem)| problem);
+    let mut unread: Vec<String> = problems.collect();
+    let first = found.unread_bookmarks.iter().chain(&unread).next();
+    let mut data = parse_export(found.files).map_err(|e| first.cloned().unwrap_or(e))?;
+    data.warnings.append(&mut unread);
     if let Some(problem) = found.unread_bookmarks {
         data.bookmarks = None;
         data.warnings.push(problem.clone());
@@ -674,15 +682,11 @@ mod tests {
     fn a_bookmarks_file_gone_mid_read_is_no_problem_but_an_unreadable_one_is() {
         let gone = std::io::Error::from(std::io::ErrorKind::NotFound);
         let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
-        let after = |name: &str, error: &std::io::Error| {
-            let mut found = ExportFolder::default();
-            found.miss(name, error);
-            (found.unread_bookmarks.is_some(), found.unread.len())
-        };
-        assert_eq!(after("Bookmarks.html", &gone), (false, 0));
-        assert_eq!(after("Bookmarks.html", &denied), (true, 0));
-        assert_eq!(after("Passwords.csv", &denied), (false, 1));
-        assert_eq!(after(".DS_Store", &denied), (false, 0));
+        let problem = |name: &str, error| unread_problem(Path::new(name), error);
+        assert_eq!(problem("Bookmarks.html", &gone), None);
+        assert!(problem("Bookmarks.html", &denied).is_some());
+        assert!(problem("Passwords.csv", &denied).is_some());
+        assert_eq!(problem(".DS_Store", &denied), None);
     }
 
     #[test]
@@ -697,8 +701,45 @@ mod tests {
             found.add(folder, whole().chain(failed));
             assert_eq!(found.files.len(), 1);
             assert_eq!(found.unread.len(), unread);
-            assert!(found.unread.iter().all(|p| p.contains("Safari Export")));
+            assert!(
+                found
+                    .unread
+                    .iter()
+                    .all(|(_, p)| p.contains("Safari Export"))
+            );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn each_unread_file_counts_and_a_folder_is_never_a_bookmarks_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let bookmarks = b"<!DOCTYPE NETSCAPE-Bookmark-file-1>\n<DL><p><DT><A HREF=\"https://a.example/\">A</A></DL><p>";
+        std::fs::write(dir.path().join("Bookmarks.html"), bookmarks).unwrap();
+        let histories = ["A", "B"].map(|name| dir.path().join(name).join("History.json"));
+        for file in &histories {
+            std::fs::create_dir(file.parent().unwrap()).unwrap();
+            std::fs::write(file, r#"{"history":[]}"#).unwrap();
+        }
+        let folder = dir.path().join("Old Bookmarks.html");
+        std::fs::create_dir(&folder).unwrap();
+        let mode = |path: &Path, mode| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        histories.iter().for_each(|file| mode(file, 0o000));
+        mode(&folder, 0o000);
+        if std::fs::read(&histories[0]).is_ok() {
+            eprintln!("skipped: a file stays readable with no permissions (running as root?)");
+            mode(&folder, 0o755);
+            return;
+        }
+        let data = load_export(dir.path()).unwrap();
+        mode(&folder, 0o755);
+        assert!(data.bookmarks.is_some() && data.bookmarks_problem.is_none());
+        let named = |name| data.warnings.iter().filter(|w| w.contains(name)).count();
+        assert_eq!((named("History.json"), named("Old Bookmarks.html")), (2, 1));
+        assert_eq!(data.warnings.len(), 3);
     }
 
     #[cfg(unix)]

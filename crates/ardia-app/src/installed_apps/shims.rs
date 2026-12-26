@@ -1,5 +1,5 @@
 use ardia_fs::settled_times::AskedAt;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
@@ -30,6 +30,7 @@ struct Stamps {
 
 struct Reading {
     apps: Option<Vec<ShimApp>>,
+    checked: HashSet<PathBuf>,
     problem: Option<String>,
     profiles: Option<ShimProfiles>,
     seen: Stamps,
@@ -38,6 +39,7 @@ struct Reading {
 #[derive(Default)]
 struct Scan {
     apps: Vec<ShimApp>,
+    checked: HashSet<PathBuf>,
     problem: Option<std::io::Error>,
 }
 
@@ -181,7 +183,7 @@ impl Reading {
         let problem = found.as_ref().and_then(|found| found.problem.as_ref());
         let problem = problem.map(ToString::to_string);
         let shims = shims.filter(|_| problem.is_none());
-        let apps = found.map(|found| found.apps);
+        let (apps, checked) = found.map(|found| (found.apps, found.checked)).unzip();
         let path = folder.chromium_dir.join("Local State");
         let (local_state, state_settled) = modified_at(&path, asked_at);
         let (profiles, local_state) =
@@ -199,6 +201,7 @@ impl Reading {
             };
         Self {
             apps,
+            checked: checked.unwrap_or_default(),
             problem,
             profiles,
             seen: Stamps {
@@ -213,8 +216,7 @@ impl Reading {
             return;
         };
         for app in known {
-            let read = apps.iter().any(|found| found.path == app.path);
-            if !read && !matches!(app.path.try_exists(), Ok(false)) {
+            if !self.checked.contains(&app.path) && !matches!(app.path.try_exists(), Ok(false)) {
                 apps.push(app);
             }
         }
@@ -308,9 +310,22 @@ fn scan(dir: &Path) -> Scan {
 fn scan_entries(entries: impl IntoIterator<Item = std::io::Result<std::fs::DirEntry>>) -> Scan {
     let mut scan = Scan::default();
     for entry in entries {
-        match entry.and_then(|entry| read_shim(entry.path())) {
-            Ok(app) => scan.apps.extend(app),
-            Err(problem) => scan.miss(problem),
+        let path = match entry {
+            Ok(entry) => entry.path(),
+            Err(problem) => {
+                scan.miss(problem);
+                continue;
+            }
+        };
+        let checked = match read_shim(path.clone()) {
+            Ok(app) => {
+                scan.apps.extend(app);
+                true
+            }
+            Err(problem) => !scan.miss(problem),
+        };
+        if checked {
+            scan.checked.insert(path);
         }
     }
     sort_apps(&mut scan.apps);
@@ -318,11 +333,13 @@ fn scan_entries(entries: impl IntoIterator<Item = std::io::Result<std::fs::DirEn
 }
 
 impl Scan {
-    fn miss(&mut self, problem: std::io::Error) {
+    fn miss(&mut self, problem: std::io::Error) -> bool {
         use std::io::ErrorKind::{InvalidData, NotADirectory, NotFound};
-        if !matches!(problem.kind(), NotFound | NotADirectory | InvalidData) {
+        let unread = !matches!(problem.kind(), NotFound | NotADirectory | InvalidData);
+        if unread {
             self.problem.get_or_insert(problem);
         }
+        unread
     }
 }
 
@@ -1028,6 +1045,7 @@ mod tests {
         };
         let reading = |problem: Option<&str>| Reading {
             apps: Some(short.apps.clone()),
+            checked: short.checked.clone(),
             problem: problem.map(str::to_owned),
             profiles: None,
             seen: Stamps::default(),
@@ -1043,6 +1061,34 @@ mod tests {
             ["Read"],
             "it was uninstalled"
         );
+    }
+
+    #[test]
+    fn an_app_replaced_by_something_else_is_forgotten_even_when_another_entry_cant_be_read() {
+        let scratch = tempfile::tempdir().unwrap();
+        let data_dir = web_app_dir("Default", "_crx_1");
+        for name in ["Binary", "Emptied", "Replaced"] {
+            write_shim(scratch.path(), name, "https://app.test/", &data_dir);
+        }
+        let list = || std::fs::read_dir(scratch.path()).unwrap();
+        let known = scan_entries(list()).apps;
+        assert_eq!(known.len(), 3);
+        let plist = |name: &str| scratch.path().join(name).join("Contents/Info.plist");
+        std::fs::write(plist("Binary.app"), b"bplist00\xff\xfe").unwrap();
+        std::fs::remove_file(plist("Emptied.app")).unwrap();
+        std::fs::write(plist("Replaced.app"), "<plist><dict></dict></plist>").unwrap();
+        let broken = Err(std::io::Error::other("read failed"));
+        let short = scan_entries(list().chain([broken]));
+        let mut reading = Reading {
+            apps: Some(short.apps),
+            checked: short.checked,
+            problem: short.problem.map(|problem| problem.to_string()),
+            profiles: None,
+            seen: Stamps::default(),
+        };
+        assert!(reading.problem.is_some());
+        reading.keep_what_is_still_there(known);
+        assert!(reading.apps.unwrap().is_empty());
     }
 
     #[cfg(unix)]
