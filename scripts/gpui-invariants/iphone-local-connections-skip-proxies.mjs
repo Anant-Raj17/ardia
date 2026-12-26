@@ -3,7 +3,8 @@ import { execFileSync } from "node:child_process";
 import { test } from "node:test";
 import { read, root } from "../lib/gpui-source.mjs";
 
-const connections = (code) => [...code.matchAll(/\bNWConnection\(to:[^\n]*?\busing:\s*([\w.]+)/g)].map(({ index, 1: parameters }) => {
+const connections = (code) => [...code.matchAll(/\bNWConnection\s*\(((?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\)/g)].map(({ index, 1: given }) => {
+  const parameters = given.match(/\busing:\s*([\w.]+)/)?.[1];
   const own = code.lastIndexOf(`let ${parameters} = NWParameters`, index);
   return own >= 0 && code.slice(own, index).includes(`${parameters}.preferNoProxies = true`);
 });
@@ -17,6 +18,8 @@ test("every connection the iPhone app and its tests open skips the system's prox
 
 test("the connection check rejects the test helper as it was", () => {
   assert.deepEqual(connections("let connection = NWConnection(to: endpoint, using: .tcp)"), [false]);
+  assert.deepEqual(connections("let connection = NWConnection(\n  to: endpoint,\n  using: .tcp\n)"), [false]);
+  assert.deepEqual(connections("NWConnection(to: .hostPort(host: .ipv4(.loopback), port: port), using: .tcp)"), [false]);
   assert.deepEqual(connections("let parameters = NWParameters.tcp\nlet connection = NWConnection(to: endpoint, using: parameters)"), [false]);
   assert.deepEqual(connections("let parameters = NWParameters.tcp\nparameters.preferNoProxies = true\nlet connection = NWConnection(to: endpoint, using: parameters)"), [true]);
 });
