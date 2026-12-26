@@ -41,6 +41,21 @@ utils:
       - has:
           field: value
           regex: \.collect\(\)$
+  collects-a-result:
+    kind: call_expression
+    has:
+      field: function
+      any:
+        - kind: generic_function
+          regex: \.collect::<(\w+::)*Result<[^.]*$
+        - kind: field_expression
+          all:
+            - has:
+                field: field
+                regex: ^(map_err|inspect_err|inspect)$
+            - has:
+                field: value
+                matches: collects-a-result
   holds-the-listing:
     not:
       matches: names-a-result
@@ -52,15 +67,17 @@ utils:
             regex: \.collect::<(\w+::)*Result<
   keeps-the-result:
     all:
+      - has:
+          field: value
+          regex: read_dir\(
       - any:
+          - matches: names-a-result
           - has:
               field: value
-              regex: read_dir\([\s\S]*\.collect::<(\w+::)*Result<[^();]*>\(\)(\.map_err\([^;?]*\))?\)*$
-          - all:
-              - matches: names-a-result
-              - has:
-                  field: value
-                  regex: read_dir\(
+              matches: collects-a-result
+          - has:
+              field: value
+              regex: \.and_then\(\s*\|[^|]*\|[^;]*\.collect::<(\w+::)*Result<[^();]*>\(\)\s*\)$
       - has:
           field: pattern
           regex: ^(mut\s+)?\w+$
@@ -72,6 +89,72 @@ utils:
         - has:
             stopBy: end
             pattern: $LIST
+  rebinds-the-list:
+    kind: let_declaration
+    matches: names-the-list
+  still-the-list:
+    any:
+      - pattern: $LIST
+        kind: identifier
+      - kind: call_expression
+        has:
+          field: function
+          any:
+            - kind: field_expression
+              all:
+                - has:
+                    field: field
+                    regex: ^(by_ref|chain|collect|filter|fuse|inspect|into_iter|peekable|skip|skip_while|step_by|take|take_while)$
+                - has:
+                    field: value
+                    matches: still-the-list
+            - kind: generic_function
+              not:
+                regex: \.collect::<(\w+::)*Result<[^.]*$
+              has:
+                kind: field_expression
+                all:
+                  - has:
+                      field: field
+                      regex: ^collect$
+                  - has:
+                      field: value
+                      matches: still-the-list
+  adapts-the-list:
+    not:
+      matches: names-a-result
+    has:
+      field: value
+      kind: call_expression
+      matches: still-the-list
+  a-condition-for-the-list:
+    has:
+      field: condition
+      any:
+        - kind: let_condition
+          matches: names-the-list
+        - has:
+            kind: let_condition
+            matches: names-the-list
+  takes-the-list:
+    kind: closure_expression
+    has:
+      field: parameters
+      has:
+        stopBy: end
+        pattern: $LIST
+  starts-a-new-list:
+    any:
+      - inside:
+          field: consequence
+          matches: a-condition-for-the-list
+      - inside:
+          field: body
+          any:
+            - matches: a-condition-for-the-list
+            - matches: takes-the-list
+            - kind: for_expression
+              matches: names-the-list
   names-the-listing:
     has:
       field: pattern
@@ -80,38 +163,89 @@ utils:
         - has:
             stopBy: end
             pattern: $LISTING
-  rebinds-the-list:
-    kind: let_declaration
-    matches: names-the-list
   rebinds-the-listing:
     kind: let_declaration
     matches: names-the-listing
-  adapts-the-list:
-    not:
-      matches: names-a-result
-    has:
-      field: value
-      all:
-        - regex: ^\w+(\s*\.(by_ref|chain|collect|filter|fuse|inspect|into_iter|peekable|skip|skip_while|step_by|take|take_while)(::<[^;]*>)?\([^;]*\))+$
-        - not:
-            regex: \.collect::<(\w+::)*Result<
-        - has:
-            stopBy: end
-            kind: identifier
-            pattern: $LIST
+  still-the-listing:
+    any:
+      - pattern: $LISTING
+        kind: identifier
+      - kind: call_expression
+        has:
+          field: function
+          any:
+            - kind: field_expression
+              all:
+                - has:
+                    field: field
+                    regex: ^(by_ref|chain|collect|filter|fuse|inspect|into_iter|peekable|skip|skip_while|step_by|take|take_while)$
+                - has:
+                    field: value
+                    matches: still-the-listing
+            - kind: generic_function
+              not:
+                regex: \.collect::<(\w+::)*Result<[^.]*$
+              has:
+                kind: field_expression
+                all:
+                  - has:
+                      field: field
+                      regex: ^collect$
+                  - has:
+                      field: value
+                      matches: still-the-listing
   adapts-the-listing:
     not:
       matches: names-a-result
     has:
       field: value
-      all:
-        - regex: ^\w+(\s*\.(by_ref|chain|collect|filter|fuse|inspect|into_iter|peekable|skip|skip_while|step_by|take|take_while)(::<[^;]*>)?\([^;]*\))+$
-        - not:
-            regex: \.collect::<(\w+::)*Result<
+      kind: call_expression
+      matches: still-the-listing
+  a-condition-for-the-listing:
+    has:
+      field: condition
+      any:
+        - kind: let_condition
+          matches: names-the-listing
         - has:
-            stopBy: end
-            kind: identifier
-            pattern: $LISTING
+            kind: let_condition
+            matches: names-the-listing
+  takes-the-listing:
+    kind: closure_expression
+    has:
+      field: parameters
+      has:
+        stopBy: end
+        pattern: $LISTING
+  starts-a-new-listing:
+    any:
+      - inside:
+          field: consequence
+          matches: a-condition-for-the-listing
+      - inside:
+          field: body
+          any:
+            - matches: a-condition-for-the-listing
+            - matches: takes-the-listing
+            - kind: for_expression
+              matches: names-the-listing
+  opens-the-listing:
+    any:
+      - matches: still-the-listing
+      - kind: try_expression
+        has:
+          matches: opens-the-listing
+      - kind: call_expression
+        has:
+          field: function
+          kind: field_expression
+          all:
+            - has:
+                field: field
+                regex: ^(by_ref|chain|collect|filter|fuse|inspect|into_iter|peekable|skip|skip_while|step_by|take|take_while|context|expect|map_err|ok|ok_or|ok_or_else|unwrap|unwrap_or_default|with_context)$
+            - has:
+                field: value
+                matches: opens-the-listing
   after-the-listing:
     follows:
       any:
@@ -144,6 +278,8 @@ utils:
               follows:
                 stopBy: end
                 matches: rebinds-the-listing
+          - not:
+              matches: starts-a-new-listing
           - inside:
               matches: under-the-listing
   under-the-kept-result:
@@ -154,6 +290,8 @@ utils:
               follows:
                 stopBy: end
                 matches: rebinds-the-listing
+          - not:
+              matches: starts-a-new-listing
           - inside:
               matches: under-the-kept-result
   binds-the-list:
@@ -161,19 +299,11 @@ utils:
       - matches: holds-the-listing
       - matches: keeps-the-result
       - all:
+          - not:
+              matches: names-a-result
           - has:
               field: value
-              any:
-                - pattern: $LISTING
-                  kind: identifier
-                - all:
-                    - regex: ^\w+\??(\s*\.(by_ref|chain|collect|filter|fuse|inspect|into_iter|peekable|skip|skip_while|step_by|take|take_while|context|expect|map_err|ok|ok_or|ok_or_else|unwrap|unwrap_or_default|with_context)(::<[^;]*>)?\([^;]*\)\??)*$
-                    - not:
-                        regex: \.collect::<(\w+::)*Result<
-                    - has:
-                        stopBy: end
-                        kind: identifier
-                        pattern: $LISTING
+              matches: opens-the-listing
           - matches: under-the-listing
       - all:
           - has:
@@ -196,15 +326,6 @@ utils:
                     matches: rebinds-the-list
                 - matches: adapts-the-list
             - matches: after-the-list
-  a-condition-for-the-list:
-    has:
-      field: condition
-      any:
-        - kind: let_condition
-          matches: names-the-list
-        - has:
-            kind: let_condition
-            matches: names-the-list
   a-condition-that-binds-the-list:
     has:
       field: condition
@@ -218,13 +339,6 @@ utils:
             all:
               - matches: names-the-list
               - matches: binds-the-list
-  takes-the-list:
-    kind: closure_expression
-    has:
-      field: parameters
-      has:
-        stopBy: end
-        pattern: $LIST
   the-list-is-the-folders:
     any:
       - matches: after-the-list
@@ -233,6 +347,8 @@ utils:
               follows:
                 stopBy: end
                 matches: rebinds-the-list
+                not:
+                  matches: adapts-the-list
           - any:
               - inside:
                   kind: function_item
@@ -261,17 +377,7 @@ utils:
                   matches: a-condition-that-binds-the-list
               - all:
                   - not:
-                      inside:
-                        field: consequence
-                        matches: a-condition-for-the-list
-                  - not:
-                      inside:
-                        field: body
-                        any:
-                          - matches: a-condition-for-the-list
-                          - matches: takes-the-list
-                          - kind: for_expression
-                            matches: names-the-list
+                      matches: starts-a-new-list
                   - inside:
                       not:
                         kind: function_item
