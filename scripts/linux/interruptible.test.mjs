@@ -368,6 +368,44 @@ builder()`, { stop: "SIGTERM", wakes: true });
     assert.equal(output, "");
   });
 
+const STUCK_ERRORS = {
+  "prints what its builder said and nobody reads its errors any more": ["nobody reads its output any more", "unsent"],
+  "prints what its builder said and its errors are stuck": ["its output is stuck", "unsent"],
+  "waits to print its builder's progress": ["its output is stuck", "PROGRESS"],
+};
+
+for (const [name, [stuck, line]] of Object.entries(STUCK_ERRORS))
+  test(`the signal ends the script even when it ${name}`, { skip: process.platform !== "linux" }, async (t) => {
+    await interrupted(t, `
+script = load("scripts/linux/linux_formats.py")
+script.FLATPAK_BUILDER_PROGRESS = __import__("re").compile("PROGRESS")
+interruptible.FLUSH_SECONDS = 1
+reads, writes = os.pipe()
+${STUCK_OUTPUTS[stuck].trim()}
+os.dup2(writes, 2)
+script.run_flatpak_builder(["sh", "-c", 'echo ${line}; echo $$ > "$1/$$"; exec sleep 40', "sh", str(busy)])`, { stop: "SIGTERM", wakes: true });
+  });
+
+test("the signal ends the script even when it can't say that it found nothing to stop", { skip }, async (t) => {
+  await interrupted(t, `
+interruptible.FLUSH_SECONDS = 1
+reads, writes = os.pipe()
+${STUCK_OUTPUTS["its output is stuck"].trim()}
+os.dup2(writes, 2)
+os.environ["PATH"] = str(tmp / "nothing")
+(busy / "job").touch()
+time.sleep(40)`, { stop: "SIGTERM", wakes: true });
+});
+
+for (const [error, said] of [['SystemExit("bad argument")', /^bad argument\nexiting\n$/], ['ValueError("bad value")', /ValueError: bad value\nexiting\n$/]])
+  test(`a SIGTERM while the script exits with a ${error.split("(")[0]} ends it as it would any other`, { skip }, async (t) => {
+    const { output } = await interrupted(t, `
+import atexit
+atexit.register(lambda: (print("exiting", file=sys.stderr, flush=True), signal.raise_signal(signal.SIGTERM)))
+raise ${error}`, { stop: "SIGTERM" });
+    assert.match(output, said);
+  });
+
 test("a SIGTERM after the work is done ends the script as it would any other", { skip }, async (t) => {
   const { output } = await interrupted(t, `
 import atexit
