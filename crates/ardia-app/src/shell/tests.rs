@@ -1480,3 +1480,60 @@ fn a_quit_question_comes_to_the_front_when_another_app_is_there(cx: &mut gpui::T
         assert_eq!(reply.try_recv(), Ok(Some(false)));
     }
 }
+
+#[gpui::test]
+fn a_quit_shows_the_downloads_question_in_the_window_that_asks(cx: &mut gpui::TestAppContext) {
+    use std::sync::Arc;
+
+    use crate::ShellEffect;
+    use ardia_engine::MockBrowserEngine;
+    use ardia_ui::UiHost as _;
+
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let _page = PageKeyboard::follow();
+    let app = crate::AppCoordinator::new(
+        Arc::new(crate::test_fixtures::fresh_store(
+            ardia_state::ids::IdGen::with_launch("quit-in-a-window"),
+        )),
+        Arc::new(MockBrowserEngine::started()),
+        crate::CoordinatorConfig::default(),
+    );
+    let [asks, other]: [gpui::AnyWindowHandle; 2] =
+        std::array::from_fn(|_| cx.add_window(|_, _| gpui::Empty).into());
+    let name = ardia_state::WindowId::new("asks");
+    app.register_gpui_window(name.clone(), asks);
+    let mut shell = super::Shell::new(app, super::ShellMode::Standalone);
+    let question = |quitting| ShellEffect::ConfirmCloseWithDownloads {
+        window: Some(name.clone()),
+        request: 1,
+        count: 1,
+        quitting,
+    };
+    let go_elsewhere = |cx: &mut gpui::TestAppContext| {
+        let mut native = gpui::VisualTestContext::from_window(other, cx);
+        native.update(|window, _| window.activate_window());
+        native.run_until_parked();
+        assert_eq!(cx.update(|cx| cx.active_window()), Some(other));
+    };
+    for quitting in [false, true] {
+        let shown_in = if quitting { asks } else { other };
+        go_elsewhere(cx);
+        cx.update(|cx| shell.apply(question(quitting), cx));
+        cx.run_until_parked();
+        assert_eq!(cx.update(|cx| cx.active_window()), Some(shown_in));
+        assert_eq!(shell.quit_question.upgrade().is_some(), quitting);
+        if quitting {
+            go_elsewhere(cx);
+            cx.update(|cx| shell.apply(ShellEffect::ComeForwardToAsk, cx));
+            cx.run_until_parked();
+            assert_eq!(cx.update(|cx| cx.active_window()), Some(asks));
+        }
+        cx.simulate_prompt_answer(if quitting {
+            "Cancel"
+        } else {
+            "Keep Downloading"
+        });
+        cx.run_until_parked();
+        assert!(shell.quit_question.upgrade().is_none(), "it is answered");
+    }
+}

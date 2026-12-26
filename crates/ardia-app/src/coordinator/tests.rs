@@ -1094,6 +1094,17 @@ fn a_quit_that_waits_for_an_answer_brings_its_question_forward() {
     app.take_effects();
     app.request_quit();
     assert!(!comes_forward(&app), "it was answered");
+    let window = first_engine_window(&app);
+    emit_confirm_downloads(&mock, window, 8);
+    app.pump();
+    app.take_effects();
+    app.request_quit();
+    assert!(comes_forward(&app), "another one is open");
+    mock.emit(EngineEvent::WindowClosed { window });
+    app.pump();
+    app.take_effects();
+    app.request_quit();
+    assert!(!comes_forward(&app), "it went with its window");
 }
 
 #[test]

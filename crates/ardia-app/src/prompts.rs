@@ -144,8 +144,11 @@ impl PromptBook {
         self.quitting_downloads.remove(&request)
     }
 
-    pub fn asks_about_quitting_downloads(&self) -> bool {
-        !self.quitting_downloads.is_empty()
+    pub fn quitting_downloads(&self) -> Vec<PromptKey> {
+        let asked = self.quitting_downloads.iter();
+        asked
+            .map(|request| PromptKey::CloseWithDownloads(*request))
+            .collect()
     }
 
     pub fn note_downloads_answered(&mut self, request: u64) {

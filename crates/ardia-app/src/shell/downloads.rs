@@ -6,6 +6,7 @@ pub struct DownloadsQuestion {
     pub detail: String,
     pub leave: String,
     pub keep: String,
+    pub quitting: bool,
 }
 
 impl DownloadsQuestion {
@@ -23,6 +24,7 @@ impl DownloadsQuestion {
             detail,
             leave: "Close".to_owned(),
             keep: "Keep Downloading".to_owned(),
+            quitting,
         }
     }
 
@@ -42,6 +44,7 @@ impl DownloadsQuestion {
             detail,
             leave: leave.to_owned(),
             keep: "Cancel".to_owned(),
+            quitting: true,
         }
     }
 
@@ -98,15 +101,23 @@ impl Shell {
             .find(|window| window.window_id() == id)
     }
 
+    pub(super) fn quit_asks_in(
+        &mut self,
+        window: Option<AnyWindowHandle>,
+    ) -> Option<std::rc::Rc<AnyWindowHandle>> {
+        let asking = window.map(std::rc::Rc::new);
+        self.quit_question = asking
+            .as_ref()
+            .map_or_else(Default::default, std::rc::Rc::downgrade);
+        asking
+    }
+
     pub(super) fn come_forward_to_ask(&self, named: Option<&WindowId>, cx: &mut App) {
         let app = &self.coordinator;
-        let asking = self.app_question.get();
-        let front = ardia_ui::keybindings::page_keyboard::window_with_keyboard(cx);
-        let in_front = !Self::QUIT_QUESTIONS_ARE_APP_WIDE
-            && front.is_some_and(|front| asking.is_none_or(|asking| asking.window_id() == front));
-        if app.config().background || in_front {
+        if app.config().background {
             return;
         }
+        let asking = self.quit_question.upgrade().map(|asking| *asking);
         let window = asking
             .or_else(|| named.and_then(|window| app.gpui_window(window)))
             .or_else(|| {
@@ -114,9 +125,12 @@ impl Shell {
                     .then(|| Self::window_to_ask(app, None, cx))
                     .flatten()
             });
-        match window {
-            Some(window) => Self::focus_window(window, None, cx),
-            None => Self::activate_app(cx),
+        let Some(window) = window else {
+            return Self::activate_app(cx);
+        };
+        let front = ardia_ui::keybindings::page_keyboard::window_with_keyboard(cx);
+        if Self::QUIT_QUESTIONS_ARE_APP_WIDE || front != Some(window.window_id()) {
+            Self::focus_window(window, None, cx);
         }
     }
 
@@ -135,21 +149,15 @@ impl Shell {
                 .ok()
         });
         let carried = crate::counted::carried();
-        let app_question = self.app_question.clone();
-        let app_wide = window.is_none();
         match prompt {
             Some(prompt) => {
-                if app_wide {
-                    app_question.set(shown);
-                }
+                let asking = question.quitting.then(|| self.quit_asks_in(shown));
                 cx.spawn(async move |_| {
                     let choice = match prompt.await {
                         Ok(choice) => DownloadsChoice::chosen(choice == 0),
                         Err(_) => DownloadsChoice::unchosen(false),
                     };
-                    if app_wide {
-                        app_question.set(None);
-                    }
+                    drop(asking);
                     let _counting = carried.enter();
                     answer(choice)
                 })

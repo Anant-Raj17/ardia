@@ -115,7 +115,9 @@ impl AppCoordinator {
             return;
         };
         let open = if attempt.handed_to_engine {
-            self.bridge.lock().prompts.asks_about_quitting_downloads()
+            let asked = self.bridge.lock().prompts.quitting_downloads();
+            self.engine()
+                .is_some_and(|engine| asked.iter().any(|key| engine.events().has_open_prompt(key)))
         } else {
             attempt.update_hold_until.is_none()
         };

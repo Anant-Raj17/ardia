@@ -481,7 +481,7 @@ impl Shell {
 }
 
 impl Shell {
-    fn ask_confirm(&self, request: crate::webkit::tabs::ConfirmRequest, cx: &mut App) {
+    fn ask_confirm(&mut self, request: crate::webkit::tabs::ConfirmRequest, cx: &mut App) {
         let id = request.id;
         let coordinator = self.coordinator.clone();
         if !coordinator.confirm_wanted(id) {
@@ -513,17 +513,12 @@ impl Shell {
         let Some((handle, prompt, drawn)) = prompt else {
             return coordinator.unanswered_confirm(id);
         };
-        let app_question = named.is_none().then(|| self.app_question.clone());
-        if let Some(question) = &app_question {
-            question.set(Some(handle));
-        }
+        let asking = named.is_none().then(|| self.quit_asks_in(Some(handle)));
         let carried = crate::counted::carried();
         cx.spawn(async move |cx| {
             let unwanted = coordinator.confirm_unwanted(id);
             let answered = select(prompt, unwanted).await;
-            if let Some(question) = app_question {
-                question.set(None);
-            }
+            drop(asking);
             let _counting = carried.enter();
             match answered {
                 Either::Left((Ok(choice), _)) => coordinator.answer_confirm(id, choice == 0),
