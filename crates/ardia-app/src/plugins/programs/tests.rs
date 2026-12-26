@@ -1387,7 +1387,9 @@ fn a_copy_whose_folder_cant_be_read_to_the_end_never_passes() {
     let s = scratch();
     let copy = s.root.join("copy");
     crate::test_folders::create_dir_all(&copy).unwrap();
-    std::fs::write(copy.join("kit"), b"kit").unwrap();
+    let program = copy.join("kit");
+    std::fs::write(&program, b"kit").unwrap();
+    crate::fs_modes::set_mode(&program, 0o644).unwrap();
     let whole = || std::fs::read_dir(&copy).unwrap();
     let cut_short = || whole().chain([Err(std::io::Error::other("read failed"))]);
     assert_eq!(tree::sorted_names(whole()).unwrap(), ["kit"]);
