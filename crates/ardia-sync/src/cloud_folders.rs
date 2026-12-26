@@ -9,7 +9,7 @@ const MAX_CANDIDATE_PATH_BYTES: usize = 4096;
 
 pub(crate) fn pick_default_sync_folder<F>(roots: &[PathBuf], has_sync_data: F) -> Option<PathBuf>
 where
-    F: Fn(&Path) -> bool,
+    F: Fn(&Path) -> std::io::Result<bool>,
 {
     let mut existing_folder: Option<PathBuf> = None;
     let mut fallback: Option<PathBuf> = None;
@@ -23,12 +23,18 @@ where
         if !seen.insert(dedup) {
             continue;
         }
-        if vault::is_dir(&target) && has_sync_data(&target) {
+        if vault::is_dir(&target) && matches!(has_sync_data(&target), Ok(true)) {
             return Some(target);
         }
         let legacy = root.join(vault::LEGACY_FOLDER_NAME);
-        if !target.exists() && vault::is_dir(&legacy) && has_sync_data(&legacy) {
-            return Some(legacy);
+        if !target.exists() && vault::is_dir(&legacy) {
+            match has_sync_data(&legacy) {
+                Ok(true) => return Some(legacy),
+                Ok(false) => {}
+                Err(_) => {
+                    existing_folder.get_or_insert(legacy);
+                }
+            }
         }
         if existing_folder.is_none() && vault::is_dir(&target) {
             existing_folder = Some(target.clone());
@@ -288,6 +294,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_old_sync_folder_that_cant_be_read_is_kept_unless_another_one_holds_data() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (first, second) = (tmp.path().join("OneDrive"), tmp.path().join("Dropbox"));
+        let unread = first.join(vault::LEGACY_FOLDER_NAME);
+        let synced = second.join(vault::FOLDER_NAME);
+        std::fs::create_dir_all(&unread).unwrap();
+        std::fs::create_dir_all(&synced).unwrap();
+        let roots = [first, second];
+        let pick = |second_holds_data: bool| {
+            pick_default_sync_folder(&roots, |folder| {
+                if folder == unread {
+                    Err(std::io::Error::other("read failed"))
+                } else {
+                    Ok(second_holds_data)
+                }
+            })
+        };
+        assert_eq!(pick(false), Some(unread.clone()));
+        assert_eq!(pick(true), Some(synced));
+    }
+
+    #[test]
     fn dropbox_info_parser_bounds_size_and_rejects_traversal_and_control_bytes() {
         let tmp = tempfile::tempdir().unwrap();
         let (onedrive, icloud, missing) = (
@@ -299,11 +327,11 @@ mod tests {
         std::fs::create_dir_all(icloud.join(vault::FOLDER_NAME)).unwrap();
         let expected = icloud.join(vault::FOLDER_NAME);
         assert_eq!(
-            pick_default_sync_folder(&[missing, onedrive.clone(), icloud], |p| p == expected),
+            pick_default_sync_folder(&[missing, onedrive.clone(), icloud], |p| Ok(p == expected)),
             Some(expected)
         );
         assert_eq!(
-            pick_default_sync_folder(std::slice::from_ref(&onedrive), |_| false),
+            pick_default_sync_folder(std::slice::from_ref(&onedrive), |_| Ok(false)),
             Some(onedrive.join(vault::FOLDER_NAME))
         );
 
