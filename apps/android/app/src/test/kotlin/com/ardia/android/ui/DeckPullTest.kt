@@ -128,4 +128,104 @@ class DeckPullTest {
         transition.finish(requireNotNull(transition.active).serial)
         assertFalse(transition.keepDeckVisible)
     }
+
+    private enum class Happens { TOUCHES, MOVES_FAR, MOVES_BACK, LETS_GO, IS_INTERRUPTED, FIRST_PICTURE, LAST_PICTURE, IS_DRAWN, ANIMATION_ENDS, OTHER_PAGE, BACK_FROM_TABS }
+
+    private inner class Phone {
+        val transition = DeckTransitionController().apply { placeOfPulledPage = { place } }
+        val waiting = mutableListOf<Pair<Int, () -> Unit>>()
+        var inTabs = false
+        var touching = false
+        var far = false
+        var swipe = 0
+        val pull = DeckPull(transition, density = 2f, haptics, preparePicture = { waiting += swipe to it }, openDeck = { assertTrue("the tabs open only past the point", far); inTabs = true })
+
+        fun can(what: Happens): Boolean = when (what) {
+            Happens.TOUCHES -> !touching && !inTabs && waiting.size < 2
+            Happens.MOVES_FAR -> touching && !far
+            Happens.MOVES_BACK -> touching && far
+            Happens.LETS_GO, Happens.IS_INTERRUPTED -> touching
+            Happens.FIRST_PICTURE -> waiting.isNotEmpty()
+            Happens.LAST_PICTURE -> waiting.size > 1
+            Happens.IS_DRAWN -> inTabs && transition.isPulled
+            Happens.ANIMATION_ENDS -> transition.active?.phase.let { it == DeckTransitionPhase.ReturningToPage || it == DeckTransitionPhase.EnteringDeck }
+            Happens.OTHER_PAGE -> !touching && !inTabs && transition.active != null
+            Happens.BACK_FROM_TABS -> inTabs && !transition.isPulled
+        }
+
+        fun does(what: Happens) {
+            when (what) {
+                Happens.TOUCHES -> {
+                    swipe += 1
+                    touching = true
+                    far = false
+                    pull.begin()
+                }
+                Happens.MOVES_FAR -> { pull.by(200f); far = true }
+                Happens.MOVES_BACK -> { pull.by(-200f); far = false }
+                Happens.LETS_GO -> { touching = false; pull.end() }
+                Happens.IS_INTERRUPTED -> { touching = false; pull.cancel() }
+                Happens.FIRST_PICTURE -> waiting.removeAt(0).second()
+                Happens.LAST_PICTURE -> waiting.removeAt(waiting.lastIndex).second()
+                Happens.IS_DRAWN -> transition.prepareEnterDeck(place.tab, place.pageFrame, place.cardFrame, place.cardCornerDp, place.cardElevationDp)
+                Happens.ANIMATION_ENDS -> transition.finish(requireNotNull(transition.active).serial)
+                Happens.OTHER_PAGE -> transition.cancel()
+                Happens.BACK_FROM_TABS -> { inTabs = false; transition.cancel() }
+            }
+        }
+
+        fun looks() = listOf(inTabs, touching, far, transition.active?.phase, waiting.map { it.first == swipe })
+    }
+
+    private fun after(path: List<Happens>) = Phone().also { phone -> path.forEach(phone::does) }
+
+    @Test
+    fun noOrderOfEventsLeavesThePageHalfway() {
+        val seen = mutableMapOf(Phone().looks() to emptyList<Happens>())
+        val next = ArrayDeque(listOf(emptyList<Happens>()))
+        val phases = mutableSetOf<DeckTransitionPhase?>()
+        while (next.isNotEmpty()) {
+            val path = next.removeFirst()
+            for (what in Happens.entries) {
+                val phone = after(path)
+                if (!phone.can(what)) continue
+                val had = phone.transition.active?.phase
+                val itsPicture = when (what) {
+                    Happens.FIRST_PICTURE -> phone.waiting.first().first == phone.swipe
+                    Happens.LAST_PICTURE -> phone.waiting.last().first == phone.swipe
+                    else -> false
+                }
+                phone.does(what)
+                val now = phone.transition.active?.phase
+                val case = "${path + what}"
+                phases += now
+                if (!phone.touching && !phone.inTabs) assertFalse("$case leaves the page in the finger's place", now == DeckTransitionPhase.PullingDeck)
+                if (what == Happens.LETS_GO) assertEquals(case, phone.far, phone.inTabs)
+                if (now == DeckTransitionPhase.PullingDeck && had != now) assertTrue("$case moves the page without a picture", what == Happens.FIRST_PICTURE || what == Happens.LAST_PICTURE)
+                if (phone.touching && itsPicture) assertEquals("$case ignores the swipe", DeckTransitionPhase.PullingDeck, now)
+                if (seen.putIfAbsent(phone.looks(), path + what) == null) next += path + what
+            }
+        }
+        for (path in seen.values) {
+            val phone = after(path)
+            if (phone.touching) phone.does(Happens.IS_INTERRUPTED)
+            while (phone.waiting.isNotEmpty()) phone.does(Happens.FIRST_PICTURE)
+            if (phone.can(Happens.IS_DRAWN)) phone.does(Happens.IS_DRAWN)
+            if (phone.can(Happens.ANIMATION_ENDS)) phone.does(Happens.ANIMATION_ENDS)
+            assertNull("$path never comes to rest", phone.transition.active)
+        }
+        assertEquals(setOf(null, DeckTransitionPhase.PullingDeck, DeckTransitionPhase.ReturningToPage, DeckTransitionPhase.EnteringDeck), phases)
+        assertTrue("only ${seen.size} states", seen.size >= 30)
+    }
+
+    @Test
+    fun aNewSwipeTakesThePageBackIntoTheHandWhileItReturns() {
+        pull.begin()
+        pictureIsReady()
+        pull.by(300f)
+        pull.cancel()
+        pull.begin()
+        pictureIsReady()
+        assertEquals(DeckTransitionPhase.PullingDeck, transition.active?.phase)
+    }
 }

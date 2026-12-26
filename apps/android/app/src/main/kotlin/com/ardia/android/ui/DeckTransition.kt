@@ -171,8 +171,10 @@ class DeckTransitionController {
     }
 
     fun beginPull() {
-        if (active != null) return
         val place = placeOfPulledPage() ?: return
+        val returning = active?.phase == DeckTransitionPhase.ReturningToPage && active?.tab?.id == place.tab.id
+        if (active != null && !returning) return
+        val from = currentProgress().coerceIn(0f, 1f)
         serial += 1L
         active = ActiveDeckTransition(
             serial = serial,
@@ -180,7 +182,7 @@ class DeckTransitionController {
             tab = place.tab,
             pose = DeckTransitionPose(pageFrame = place.pageFrame, cardFrame = place.cardFrame, cardCornerDp = place.cardCornerDp),
             cardElevationDp = place.cardElevationDp,
-            initialProgress = 0f,
+            initialProgress = from,
         )
     }
 
