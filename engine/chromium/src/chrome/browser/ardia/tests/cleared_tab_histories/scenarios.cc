@@ -1,0 +1,213 @@
+#include "chrome/browser/ardia/ac_tab_history_files.h"
+#include "fake_base.h"
+
+using namespace ardia;
+
+struct Runner {
+  template <typename Task, typename Reply>
+  void PostTaskAndReplyWithResult(int, Task task, Reply reply) {
+    reply(task());
+  }
+};
+Runner* TabHistoryFiles() {
+  static Runner runner;
+  return &runner;
+}
+CLEAR_TAB_HISTORY
+
+namespace {
+
+const base::FilePath kProfile = {"profile"};
+const std::string kFolder = "profile/Ardia Tab History";
+const std::string kFirst = kFolder + "/first";
+const std::string kSecond = kFolder + "/second";
+const std::string kMarker = "profile/Ardia Tab History Cleared";
+const std::string kNote = "profile/Ardia Tab History Uncleared";
+
+struct World {
+  World() {
+    base::g_disk = {};
+    Restart();
+  }
+
+  std::string Generation() const { return TabHistoryGenerations()[kProfile]; }
+
+  void Restart() {
+    auto note = base::g_disk.files.find(kNote);
+    const bool noted = note != base::g_disk.files.end() && note->second.starts_with(Generation() + " ");
+    left_without_a_note |= !noted && OldFileLeft(false);
+    Later().clear();
+    TabHistoryGenerations().clear();
+    TabHistoryGenerations()[kProfile] = StartTabHistory(TabHistoryPaths(kProfile));
+    retries_itself = false;
+  }
+
+  void Clear() {
+    kept.clear();
+    left_without_a_note = false;
+    cleared_at = ++clock;
+    TabHistoryGenerations()[kProfile] = "g" + std::to_string(clock);
+    retries_itself = true;
+    unrecorded = base::Held(kMarker) && base::Held(kNote);
+    ClearTabHistory(kProfile, Generation(), base::TimeDelta());
+  }
+
+  void Save() {
+    ++clock;
+    for (const std::string& path : {kFirst, kSecond}) {
+      const std::string data = Generation() + "|" + std::to_string(clock);
+      if (WriteTabHistory({path}, data)) {
+        kept[path] = data;
+      }
+    }
+  }
+
+  void Retry() {
+    for (auto& [wait, task] : std::exchange(Later(), {})) {
+      task();
+    }
+    if (!base::Held(kMarker) || !base::Held(kNote)) {
+      unrecorded = false;
+    }
+  }
+
+  bool OldFileLeft(bool readable) const {
+    return std::ranges::any_of(base::FilesIn({kFolder}), [&](const base::FilePath& path) {
+      const std::string& data = base::g_disk.files.at(path.path);
+      const size_t end = data.find('|');
+      return std::stoi(data.substr(end + 1)) < cleared_at && (!readable || data.substr(0, end) == Generation());
+    });
+  }
+
+  void Check(const std::string& steps) const {
+    for (const auto& [path, data] : kept) {
+      auto found = base::g_disk.files.find(path);
+      if (found == base::g_disk.files.end() || found->second != data || !data.starts_with(Generation() + "|")) {
+        std::fprintf(stderr, "a new file was lost: %s\n", steps.c_str());
+        assert(false);
+      }
+    }
+    if (OldFileLeft(true)) {
+      std::fprintf(stderr, "a cleared file still counts: %s\n", steps.c_str());
+      assert(false);
+    }
+  }
+
+  void CheckAllGone(const std::string& steps) const {
+    Check(steps);
+    if (left_without_a_note) {
+      return;
+    }
+    if (OldFileLeft(false) || base::g_disk.files.contains(kNote) || !Later().empty()) {
+      std::fprintf(stderr, "a cleared file is still there: %s\n", steps.c_str());
+      assert(false);
+    }
+  }
+
+  static std::vector<std::pair<int, std::function<void()>>>& Later() { return base::SequencedTaskRunner::GetCurrentDefault()->delayed; }
+
+  std::map<std::string, std::string> kept;
+  int clock = 0;
+  int cleared_at = 0;
+  bool retries_itself = false;
+  bool unrecorded = false;
+  bool left_without_a_note = false;
+};
+
+void Toggle(std::set<std::string>& held, const std::string& path) {
+  if (!held.erase(path)) {
+    held.insert(path);
+  }
+}
+
+void EveryOrderOfSavesClearsRestartsAndFailures() {
+  constexpr int kLength = 5;
+  const std::string kSteps = "scrtdlmn";
+  size_t orders = 1;
+  for (int i = 0; i < kLength; ++i) {
+    orders *= kSteps.size();
+  }
+  for (size_t order = 0; order < orders; ++order) {
+    World world;
+    std::string steps;
+    bool forgotten = false;
+    size_t rest = order;
+    for (int i = 0; i < kLength && !forgotten; ++i, rest /= kSteps.size()) {
+      const char step = kSteps[rest % kSteps.size()];
+      steps += step;
+      switch (step) {
+        case 's': world.Save(); break;
+        case 'c': world.Clear(); break;
+        case 'r': forgotten = world.unrecorded; world.Restart(); break;
+        case 't': world.Retry(); break;
+        case 'd': Toggle(base::g_disk.stuck, kFirst); break;
+        case 'l': Toggle(base::g_disk.locked, kFirst); break;
+        case 'm': Toggle(base::g_disk.stuck, kMarker); break;
+        case 'n': Toggle(base::g_disk.stuck, kNote); break;
+      }
+      if (!forgotten) {
+        world.Check(steps);
+      }
+    }
+    if (forgotten) {
+      continue;
+    }
+    base::g_disk.stuck.clear();
+    base::g_disk.locked.clear();
+    if (world.retries_itself) {
+      world.Retry();
+      world.CheckAllGone(steps + " freed, tried again");
+    }
+    world.Restart();
+    world.CheckAllGone(steps + " freed, restarted");
+  }
+}
+
+void AFileThatStayedGoesWithTheNextTryOrTheNextStart() {
+  for (bool restart : {false, true}) {
+    World world;
+    world.Save();
+    base::g_disk.stuck.insert(kFirst);
+    world.Clear();
+    assert(base::g_disk.files.contains(kFirst) && base::g_disk.files.contains(kNote));
+    base::g_disk.stuck.clear();
+    restart ? world.Restart() : world.Retry();
+    assert(!base::g_disk.files.contains(kFirst) && !base::g_disk.files.contains(kNote));
+  }
+}
+
+void ItWaitsLongerEachTimeAndANewerClearTakesOver() {
+  World world;
+  world.Save();
+  base::g_disk.stuck.insert(kFirst);
+  world.Clear();
+  for (int wait : {1, 2, 4, 8}) {
+    assert(World::Later().size() == 1 && World::Later()[0].first == wait);
+    world.Retry();
+  }
+  world.Clear();
+  assert(World::Later().size() == 2);
+  world.Retry();
+  assert(World::Later().size() == 1 && World::Later()[0].first == 2);
+}
+
+void ADeletedProfileIsNotBroughtBack() {
+  World world;
+  world.Save();
+  base::g_disk.stuck.insert(kFirst);
+  world.Clear();
+  base::g_disk = {};
+  base::g_disk.profile_exists = false;
+  world.Retry();
+  assert(!base::g_disk.profile_exists && base::g_disk.files.empty() && World::Later().empty());
+}
+
+}
+
+int main() {
+  EveryOrderOfSavesClearsRestartsAndFailures();
+  AFileThatStayedGoesWithTheNextTryOrTheNextStart();
+  ItWaitsLongerEachTimeAndANewerClearTakesOver();
+  ADeletedProfileIsNotBroughtBack();
+  std::puts("cleared tab histories scenarios passed");
+}
