@@ -60,7 +60,8 @@ pub struct Extras {
     pub setup_result: Option<Result<Vec<String>, &'static str>>,
     pub how_to_add: bool,
     pub official_failures: HashMap<String, String>,
-    pub relinking: Vec<String>,
+    pub relinking: HashMap<String, u64>,
+    pub relinks: u64,
     pub removal_notes: HashMap<String, RemovalNote>,
     pub official_busy: Vec<String>,
     pub removing: Vec<String>,
@@ -99,7 +100,8 @@ impl Extras {
             setup_result: None,
             how_to_add: false,
             official_failures: HashMap::new(),
-            relinking: Vec::new(),
+            relinking: HashMap::new(),
+            relinks: 0,
             removal_notes: HashMap::new(),
             official_busy: Vec::new(),
             removing: Vec::new(),
@@ -1926,15 +1928,17 @@ fn relink_official(
         return;
     };
     let retried = view.extras.official_failures.get(&name).cloned();
-    view.extras.relinking.push(name.clone());
+    view.extras.relinks += 1;
+    let relink = view.extras.relinks;
+    view.extras.relinking.insert(name.clone(), relink);
     cx.spawn(async move |this, cx| {
         let linked = matches!(reply.await, Ok(Ok(())));
         let _ = this.update(cx, |view, cx| {
-            let before = view.extras.relinking.len();
-            view.extras.relinking.retain(|relinking| *relinking != name);
-            let undisturbed = view.extras.relinking.len() < before;
-            if linked && undisturbed && view.extras.official_failures.get(&name) == retried.as_ref()
-            {
+            if view.extras.relinking.get(&name) != Some(&relink) {
+                return;
+            }
+            view.extras.relinking.remove(&name);
+            if linked && view.extras.official_failures.get(&name) == retried.as_ref() {
                 view.extras.official_failures.remove(&name);
             }
             cx.notify();

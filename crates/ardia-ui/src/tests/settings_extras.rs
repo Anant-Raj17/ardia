@@ -943,6 +943,17 @@ fn linking_an_official_plugins_commands_again_keeps_the_failure_until_it_worked(
             "the newer failure stays"
         );
     }
+
+    let earlier = host.hold_program_relink();
+    send(cx, handle, "settings:extras:again:cli");
+    let later = host.hold_program_relink();
+    send(cx, handle, "settings:extras:again:cli");
+    let _ = earlier.send(Err("Still locked.".to_owned()));
+    cx.run_until_parked();
+    assert!(failure(cx).is_some());
+    later.send(Ok(())).expect("Settings waits for the answer");
+    cx.run_until_parked();
+    assert_eq!(failure(cx), None, "the later press's answer counts");
 }
 
 #[gpui::test]
