@@ -189,7 +189,7 @@ fn rescan(
             let mut before = before.lock();
             let seen = Seen::at(&root);
             let whole = seen.whole();
-            (before.update(seen, watched::is_gone), whole)
+            (before.update(seen, watched::stamp), whole)
         };
         for (path, kind) in changed {
             emit(path, kind);
@@ -232,7 +232,7 @@ fn watch_path(
 #[derive(Default)]
 struct Watches {
     next: AtomicU64,
-    live: Mutex<BTreeMap<u64, FolderWatcher>>,
+    live: Mutex<BTreeMap<u64, (FolderWatcher, Arc<()>)>>,
 }
 
 fn watch(ctx: &Arc<PluginCtx>, watches: &Arc<Watches>, path: PathBuf) -> Result<Value, String> {
@@ -245,16 +245,19 @@ fn watch(ctx: &Arc<PluginCtx>, watches: &Arc<Watches>, path: PathBuf) -> Result<
     }
     let id = watches.next.fetch_add(1, Ordering::Relaxed) + 1;
     let ctx = Arc::downgrade(ctx);
+    let wanted = Arc::new(());
+    let still_wanted = Arc::downgrade(&wanted);
     let watcher = watch_path(path, move |changed, kind| {
         if let Some(ctx) = ctx.upgrade() {
-            ctx.emit(
+            ctx.emit_waiting(
                 MODULE,
                 "changed",
                 &json!({ "id": id, "path": changed.to_string_lossy(), "kind": kind }),
+                &|| still_wanted.strong_count() > 0,
             );
         }
     })?;
-    live.insert(id, watcher);
+    live.insert(id, (watcher, wanted));
     Ok(json!(id))
 }
 
@@ -378,7 +381,8 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
         let watches = Arc::clone(&watches);
         ctx.teardown.on_close(Box::new(move || {
             let live = std::mem::take(&mut *watches.live.lock());
-            for watcher in live.into_values() {
+            for (watcher, wanted) in live.into_values() {
+                drop(wanted);
                 watcher.stop();
             }
         }));
@@ -568,7 +572,8 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
             Signature::new().param("id", "number").returns("boolean"),
             move |args| {
                 let id = number_arg(&args, 0, "id")?;
-                let watcher = unwatch_set.live.lock().remove(&id);
+                let watch = unwatch_set.live.lock().remove(&id);
+                let watcher = watch.map(|(watcher, _)| watcher);
                 if let Some(watcher) = &watcher {
                     watcher.stop();
                 }
