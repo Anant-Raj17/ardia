@@ -121,7 +121,7 @@ const page = (navigationApi, ruleFirst = false) => {
   const { heard: hearsInDocument, ask } = askedPlay();
   const video = (src, root) => {
     const heardOnPlayer = {};
-    const m = Object.assign(new HTMLMediaElement(), target(heardOnPlayer), { currentSrc: src, paused: true, home: root });
+    const m = Object.assign(new HTMLMediaElement(), target(heardOnPlayer), { currentSrc: src, paused: true, home: root, ownerDocument: document });
     const hears = root ? (event) => [m.home?.heardInRoot, heardOnPlayer].forEach((heardHere) => heardHere?.[event.type]?.forEach((run) => run(event))) : hearsInDocument;
     m.pause = () => {
       if (m.paused) return;
@@ -162,7 +162,7 @@ const page = (navigationApi, ruleFirst = false) => {
       let path = [{}];
       const event = { type: "pointerdown", isTrusted: true, composedPath: () => path };
       heard.pointerdown.forEach((run) => run(event));
-      onTheWay();
+      onTheWay(event);
       path = [href ? new HTMLAnchorElement(href) : {}, root];
       root.heardInRoot.pointerdown.forEach((run) => run(event));
     },
@@ -391,6 +391,43 @@ for (const navigationApi of [true, false]) {
       assert.equal(p.video("b", root).play(), false);
       p.pressInClosedRoot(root);
       assert.equal(p.video("c").play(), true);
+    }
+  });
+
+  test(`a page sending a click on again can't turn Ardia's own Play into a link (${kind})`, () => {
+    for (const again of [{ isTrusted: false }, { isTrusted: true }]) {
+      const p = page(navigationApi);
+      p.pressInClosedRoot(p.shadowRoot(), at(1), (event) => {
+        p.askFromArdia();
+        Object.assign(event, again);
+      });
+      p.push(at(1));
+      assert.equal(p.video("a").play(), true);
+    }
+    const p = page(navigationApi);
+    p.pressInClosedRoot(p.shadowRoot(), at(1), (event) => (event.isTrusted = false));
+    p.push(at(1));
+    assert.equal(p.video("a").play(), true, "only a real click says it was a link");
+  });
+
+  test(`a video that moved into a frame is left to the frame, and waits again once it is back (${kind})`, () => {
+    for (const inRoot of [true, false]) {
+      const p = page(navigationApi);
+      const root = p.shadowRoot();
+      const m = p.video("a", inRoot ? root : undefined);
+      p.press();
+      assert.equal(m.play(), true);
+      m.ownerDocument = {};
+      m.pause();
+      p.pressInFrame(root);
+      p.push(at(1));
+      p.push(at(2));
+      assert.equal(m.play(), true, "Play in the frame starts it");
+      p.push(at(3));
+      assert.equal(m.paused, false);
+      m.pause();
+      m.ownerDocument = p.document;
+      assert.equal(m.play(), false);
     }
   });
 
