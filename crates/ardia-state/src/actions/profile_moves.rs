@@ -1,4 +1,5 @@
 use super::*;
+use crate::downloads::engine_profile_of_folder;
 
 type Arrivals = HashMap<(WindowId, u8), TabId>;
 
@@ -495,14 +496,16 @@ impl Tx<'_> {
         if id == with {
             return Ok(());
         }
+        let before = self.s.engine_profile(id);
         let profiles = Arc::make_mut(&mut self.s.profiles);
         let profile = profiles
             .get_mut(id)
             .map(Arc::make_mut)
             .ok_or_else(|| ActionError::NoProfile(id.to_string()))?;
-        let previous = profile.data_id.replace(data_id.clone());
+        profile.data_id = Some(data_id);
+        let after = self.s.engine_profile(id);
 
-        if previous.as_deref().unwrap_or(id.as_str()) != data_id {
+        if engine_profile_of_folder(&before) != engine_profile_of_folder(&after) {
             Arc::make_mut(&mut self.s.settings)
                 .extension_search_engines
                 .retain(|e| e.profile != id.as_str());

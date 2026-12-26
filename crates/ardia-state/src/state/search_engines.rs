@@ -41,6 +41,13 @@ impl BrowserState {
         let controlling = self
             .controlling_search_extension(profile)
             .map(|e| extension_engine_id(&e.extension_id));
+        match controlling {
+            Some(id) => engine_by_id(&engines, &id),
+            None => self.chosen_search_engine(&engines),
+        }
+    }
+
+    pub fn chosen_search_engine(&self, engines: &[SearchEngine]) -> SearchEngine {
         let saved = &self.settings.search_engine;
         let missing = is_extension_engine_id(saved) && !engines.iter().any(|e| &e.id == saved);
         let chosen = self
@@ -50,6 +57,6 @@ impl BrowserState {
             .filter(|_| missing)
             .unwrap_or(saved);
 
-        engine_by_id(&engines, controlling.as_ref().unwrap_or(chosen))
+        engine_by_id(engines, chosen)
     }
 }

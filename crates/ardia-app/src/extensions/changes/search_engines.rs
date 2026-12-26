@@ -1,3 +1,5 @@
+mod reads;
+
 use std::time::Duration;
 
 use ardia_engine::Services;
@@ -9,6 +11,8 @@ use serde_json::{Value, json};
 
 use crate::coordinator::AppCoordinator;
 use crate::reconcile::canonical_profile_folder;
+use reads::Read;
+pub(crate) use reads::Reads;
 
 const AFTER_CHANGE: Duration = Duration::from_millis(400);
 const AFTER_LAUNCH: Duration = Duration::from_secs(3);
@@ -32,39 +36,47 @@ impl AppCoordinator {
     }
 
     fn read_search_engines_after(&self, profile: &ProfileId, delay: Duration) {
-        if profile.is_incognito() || self.bridge.lock().profiles.engine_of(profile).is_none() {
-            return;
-        }
+        let read = {
+            let mut bridge = self.bridge.lock();
+            if profile.is_incognito() || bridge.profiles.engine_of(profile).is_none() {
+                return;
+            }
+            let reads = bridge.search_engine_reads.entry(profile.clone());
+            reads.or_default().ask()
+        };
+        self.read_later(profile, read, delay);
+    }
+
+    fn read_later(&self, profile: &ProfileId, read: Read, delay: Duration) {
         let target = profile.clone();
 
         if !self.later_under(
             "ardia-extension-search-engines",
             crate::counted::token(),
             delay,
-            move |me| me.read_search_engines(&target),
+            move |me| me.read_search_engines(&target, read),
         ) {
-            self.read_search_engines(profile);
+            self.read_search_engines(profile, read);
         }
     }
 
-    fn read_search_engines(&self, profile: &ProfileId) {
-        if self.bridge.lock().profiles.engine_of(profile).is_none() {
+    fn is_latest_read(&self, profile: &ProfileId, read: Read) -> bool {
+        let bridge = self.bridge.lock();
+        let reads = bridge.search_engine_reads.get(profile);
+        reads.is_some_and(|reads| reads.is_latest(read))
+    }
+
+    fn read_search_engines(&self, profile: &ProfileId, read: Read) {
+        if !self.is_latest_read(profile, read)
+            || self.bridge.lock().profiles.engine_of(profile).is_none()
+        {
             return;
         }
         let (Some(engine), Some(dir)) = (self.engine(), self.service_profile_dir(profile)) else {
             return;
         };
         let expected_folder = canonical_profile_folder(&self.store().snapshot(), profile);
-        let (expected_generation, read) = {
-            let mut bridge = self.bridge.lock();
-            let latest = bridge
-                .search_engine_reads
-                .entry(profile.clone())
-                .or_default();
-            *latest += 1;
-            let read = *latest;
-            (bridge.profile_generation(profile), read)
-        };
+        let expected_generation = self.bridge.lock().profile_generation(profile);
         let reply = Services::new(engine.as_ref(), &dir).search().engines();
         let me = self.weak();
         let profile = profile.clone();
@@ -75,9 +87,8 @@ impl AppCoordinator {
                 return;
             };
             let state = me.store().snapshot();
-            let latest = me.bridge.lock().search_engine_reads.get(&profile).copied();
 
-            if latest != Some(read)
+            if !me.is_latest_read(&profile, read)
                 || !state.profiles.contains_key(&profile)
                 || canonical_profile_folder(&state, &profile) != expected_folder
                 || me.bridge.lock().profile_generation(&profile) != expected_generation
@@ -86,11 +97,18 @@ impl AppCoordinator {
             }
 
             match listed.map(|value| extension_engines(&profile, &value)) {
-                Ok(Some(engines)) => me.save_search_engines(&profile, engines),
+                Ok(Some(engines)) => return me.save_search_engines(&profile, engines),
                 Ok(None) => log::warn!("the search engines of {profile} came back unreadable"),
                 Err(problem) => {
                     log::warn!("the search engines of {profile} didn't load: {problem}");
                 }
+            }
+            let mut bridge = me.bridge.lock();
+            let reads = bridge.search_engine_reads.get_mut(&profile);
+            let wait = reads.and_then(|reads| reads.failed(read));
+            drop(bridge);
+            if let Some(wait) = wait {
+                me.read_later(&profile, read, wait);
             }
         });
     }

@@ -15,6 +15,7 @@ use crate::content::toolbar::is_new_tab_page;
 use crate::msg::Msg;
 use crate::omnibox::enter_keys::own_ctrl_enter_command;
 use crate::omnibox::frame::Variant;
+use crate::omnibox::provider_queries::{window_profile, window_search_engine};
 use crate::omnibox::view::field_style;
 use crate::omnibox::{CommandPanel, Disposition, Outcome, PanelKey, PanelMsg};
 use crate::primitives::text_input::{InputEvent, SubmitKind};
@@ -136,8 +137,7 @@ impl BrowserWindowView {
         cx: &mut Context<Self>,
     ) {
         let state = std::sync::Arc::clone(&self.state);
-        let engine =
-            crate::omnibox::provider_queries::window_search_engine(&state, &self.window_id);
+        let engine = window_search_engine(&state, &self.window_id);
         if matches!(event, InputEvent::Changed { .. } | InputEvent::Tab)
             && self.panel.is_hero()
             && let Some(tab) = self.panel.hero_tab.clone()
@@ -221,8 +221,7 @@ impl BrowserWindowView {
             return;
         }
         let state = std::sync::Arc::clone(&self.state);
-        let engine =
-            crate::omnibox::provider_queries::window_search_engine(&state, &self.window_id);
+        let engine = window_search_engine(&state, &self.window_id);
         let submitted = self.submit_began(submit_watch::submits(&msg), window, cx);
         if self.queue_panel_key(&msg, submitted, window) {
             return;
@@ -347,8 +346,7 @@ impl BrowserWindowView {
     }
 
     fn request_providers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let profile =
-            crate::omnibox::provider_queries::window_profile(&self.state, &self.window_id);
+        let profile = window_profile(&self.state, &self.window_id);
         let host = std::sync::Arc::clone(&self.host);
         crate::omnibox::provider_queries::query_providers(
             &host,
@@ -488,10 +486,7 @@ impl BrowserWindowView {
             }
             Disposition::NewWindow => {
                 self.dismiss_bar(window, cx);
-                let engine = crate::omnibox::provider_queries::window_search_engine(
-                    &self.state,
-                    &self.window_id,
-                );
+                let engine = window_search_engine(&self.state, &self.window_id);
                 let resolved = resolve_input(&url, &engine.url);
                 if self.open_native_app_url(&url, &resolved, window, cx) {
                     return;
@@ -521,10 +516,7 @@ impl BrowserWindowView {
             }
             Disposition::Split => {
                 self.dismiss_bar(window, cx);
-                let engine = crate::omnibox::provider_queries::window_search_engine(
-                    &self.state,
-                    &self.window_id,
-                );
+                let engine = window_search_engine(&self.state, &self.window_id);
                 let resolved = resolve_input(&url, &engine.url);
                 if self.open_native_app_url(&url, &resolved, window, cx) {
                     return;
@@ -589,7 +581,7 @@ impl BrowserWindowView {
             Destination::NewTab | Destination::NewTabCommand | Destination::Group(_) => None,
         };
         let profile = target.as_ref().map_or_else(
-            || crate::omnibox::provider_queries::window_profile(&self.state, &self.window_id),
+            || window_profile(&self.state, &self.window_id),
             |tab| self.state.tab_profile(tab),
         );
         let url = resolve_input(&input, &self.state.default_search_engine(&profile).url);

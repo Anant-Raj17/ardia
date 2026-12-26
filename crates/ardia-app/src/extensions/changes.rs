@@ -1,4 +1,4 @@
-mod search_engines;
+pub(crate) mod search_engines;
 
 use ardia_state::downloads::engine_profile_of_folder;
 use serde_json::Value;

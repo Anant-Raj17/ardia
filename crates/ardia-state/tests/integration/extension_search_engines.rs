@@ -121,3 +121,36 @@ fn picking_an_extensions_engine_keeps_other_profiles_on_their_last_choice() {
     w.set_setting("searchEngine", json!("kagi"));
     assert_eq!(w.state.default_search_engine(&personal).id, "kagi");
 }
+
+#[test]
+fn a_profile_that_names_its_own_folder_another_way_keeps_its_extensions_engines() {
+    let (mut w, work) = world_with_finder_in_work();
+    let other = w.create_profile("Other");
+    let mut prefixed = (*w.state.profiles[&other]).clone();
+    prefixed.data_id = Some(format!("Profile {}", work.as_str()));
+    std::sync::Arc::make_mut(&mut w.state.profiles)
+        .insert(other.clone(), std::sync::Arc::new(prefixed));
+
+    w.act(Action::ShareProfileData {
+        profile: work.clone(),
+        with: other,
+    });
+
+    assert_eq!(w.state.default_search_engine(&work).name, "Finder");
+}
+
+#[test]
+fn losing_a_picked_extension_engine_brings_the_earlier_choice_back() {
+    let (mut w, work) = world_with_finder_in_work();
+    let mut finder = w.state.settings.extension_search_engines.clone();
+    finder[0].is_default = false;
+    w.set_setting("extensionSearchEngines", json!(finder));
+    w.set_setting("searchEngine", json!("duckduckgo"));
+    w.set_setting("searchEngine", json!("extension:aaa"));
+    assert_eq!(w.state.default_search_engine(&work).name, "Finder");
+
+    w.set_setting("extensionSearchEngines", json!([]));
+    assert_eq!(w.state.default_search_engine(&work).id, "duckduckgo");
+    let everywhere = w.state.search_engines(&work);
+    assert_eq!(w.state.chosen_search_engine(&everywhere).id, "duckduckgo");
+}

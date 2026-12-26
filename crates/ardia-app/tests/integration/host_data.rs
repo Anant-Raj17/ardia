@@ -2531,3 +2531,49 @@ fn a_late_search_engine_reply_never_replaces_a_newer_one() {
 
     assert!(profiles_with_extension_engines(&h.app).is_empty());
 }
+
+#[test]
+fn a_reply_from_before_an_extension_was_removed_is_never_saved_after_it() {
+    let listing = Arc::new(Mutex::new(json!({ "engines": [] })));
+    let answer = listing.clone();
+    let h = Harness::new(CoordinatorConfig::default(), move |engine| {
+        engine.set_service_handler("ac_search_engines_list", move |_, _| {
+            Ok(answer.lock().clone())
+        });
+    });
+    let reads = || h.service_calls("ac_search_engines_list").len();
+    h.pump_until(|_| reads() == 1);
+    h.app.pump();
+    h.engine.gate().hold_services(&["ac_search_engines_list"]);
+    *listing.lock() = finder_listing();
+    h.emit_service("extensions.changed", json!({}));
+    h.pump_until(|_| h.engine.gate().held().len() == 1);
+
+    *listing.lock() = json!({ "engines": [] });
+    h.emit_service("extensions.changed", json!({}));
+    let before_the_removal = h.engine.gate().held()[0].id;
+    assert!(h.engine.gate().release(before_the_removal));
+    for _ in 0..8 {
+        h.app.poll_parked();
+        h.app.pump();
+        assert!(profiles_with_extension_engines(&h.app).is_empty());
+    }
+}
+
+#[test]
+fn a_failed_read_is_tried_again_without_another_extension_change() {
+    let failures = Arc::new(Mutex::new(0));
+    let failed = failures.clone();
+    let h = Harness::new(CoordinatorConfig::default(), move |engine| {
+        engine.set_service_handler("ac_search_engines_list", move |_, _| {
+            let mut failed = failed.lock();
+            *failed += 1;
+            if *failed == 1 {
+                return Err(ardia_engine::EngineError::MissingService("engines".into()));
+            }
+            Ok(finder_listing())
+        });
+    });
+    h.pump_until(|app| profiles_with_extension_engines(app).len() == 1);
+    assert_eq!(*failures.lock(), 2);
+}
