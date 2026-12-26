@@ -33,6 +33,83 @@ utils:
       - has:
           field: alternative
           regex: ^\{\s*continue;?\s*\}$
+  from-the-folder:
+    all:
+      - has:
+          field: value
+          regex: read_dir\(
+      - not:
+          has:
+            field: value
+            regex: \.collect::<(\w+::)*Result<
+  names-the-list:
+    has:
+      field: pattern
+      any:
+        - pattern: $LIST
+        - has:
+            stopBy: end
+            pattern: $LIST
+  names-the-listing:
+    has:
+      field: pattern
+      any:
+        - pattern: $LISTING
+        - has:
+            stopBy: end
+            pattern: $LISTING
+  the-list-is-the-folders:
+    inside:
+      stopBy: end
+      any:
+        - kind: block
+          has:
+            stopBy: end
+            any:
+              - kind: let_declaration
+              - kind: let_condition
+            all:
+              - matches: names-the-list
+              - any:
+                  - matches: from-the-folder
+                  - all:
+                      - has:
+                          field: value
+                          any:
+                            - pattern: $LISTING
+                              kind: identifier
+                            - pattern: $LISTING?
+                      - inside:
+                          stopBy: end
+                          kind: block
+                          has:
+                            stopBy: end
+                            kind: let_declaration
+                            all:
+                              - matches: names-the-listing
+                              - matches: from-the-folder
+        - kind: function_item
+          has:
+            field: parameters
+            has:
+              kind: parameter
+              all:
+                - regex: DirEntry>
+                - matches: names-the-list
+        - kind: closure_expression
+          all:
+            - has:
+                field: parameters
+                has:
+                  stopBy: end
+                  pattern: $LIST
+            - inside:
+                kind: arguments
+                inside:
+                  kind: call_expression
+                  has:
+                    field: function
+                    regex: read_dir\(
 rule:
   all:
     - any:
@@ -53,50 +130,7 @@ rule:
                     - pattern: $LIST
                       kind: identifier
                     - pattern: $LIST.into_iter()
-            - inside:
-                stopBy: end
-                any:
-                  - kind: block
-                    has:
-                      stopBy: end
-                      any:
-                        - kind: let_declaration
-                        - kind: let_condition
-                      all:
-                        - has:
-                            field: value
-                            regex: read_dir\(
-                        - has:
-                            field: pattern
-                            any:
-                              - pattern: $LIST
-                              - has:
-                                  stopBy: end
-                                  pattern: $LIST
-                  - kind: function_item
-                    has:
-                      field: parameters
-                      has:
-                        kind: parameter
-                        all:
-                          - regex: DirEntry>
-                          - has:
-                              field: pattern
-                              pattern: $LIST
-                  - kind: closure_expression
-                    all:
-                      - has:
-                          field: parameters
-                          has:
-                            stopBy: end
-                            pattern: $LIST
-                      - inside:
-                          kind: arguments
-                          inside:
-                            kind: call_expression
-                            has:
-                              field: function
-                              regex: read_dir\(
+            - matches: the-list-is-the-folders
         - all:
             - matches: skips-an-error
             - has:
@@ -117,38 +151,9 @@ rule:
                       - all:
                           - has:
                               field: value
-                              pattern: $SOURCE
+                              pattern: $LIST
                               kind: identifier
-                          - inside:
-                              stopBy: end
-                              any:
-                                - kind: block
-                                  has:
-                                    stopBy: end
-                                    any:
-                                      - kind: let_declaration
-                                      - kind: let_condition
-                                    all:
-                                      - has:
-                                          field: value
-                                          regex: read_dir\(
-                                      - has:
-                                          field: pattern
-                                          any:
-                                            - pattern: $SOURCE
-                                            - has:
-                                                stopBy: end
-                                                pattern: $SOURCE
-                                - kind: function_item
-                                  has:
-                                    field: parameters
-                                    has:
-                                      kind: parameter
-                                      all:
-                                        - regex: DirEntry>
-                                        - has:
-                                            field: pattern
-                                            pattern: $SOURCE
+                          - matches: the-list-is-the-folders
     - inside:
         stopBy:
           kind: function_item
