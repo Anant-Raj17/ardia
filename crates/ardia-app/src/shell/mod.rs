@@ -182,6 +182,7 @@ pub struct Shell {
     opened_browser: bool,
     onboarding_waits: Option<UtilityWindowKind>,
     pending_focus: Option<(WindowId, Option<String>)>,
+    app_question: std::rc::Rc<std::cell::Cell<Option<AnyWindowHandle>>>,
     interface_scale: f32,
     health_refreshed: Option<std::time::Instant>,
 }
@@ -208,6 +209,7 @@ impl Shell {
             opened_browser: false,
             onboarding_waits: None,
             pending_focus: None,
+            app_question: std::rc::Rc::default(),
             interface_scale: ardia_ui::scale::current(),
             health_refreshed: None,
         }

@@ -144,6 +144,10 @@ impl PromptBook {
         self.quitting_downloads.remove(&request)
     }
 
+    pub fn asks_about_quitting_downloads(&self) -> bool {
+        !self.quitting_downloads.is_empty()
+    }
+
     pub fn note_downloads_answered(&mut self, request: u64) {
         self.answered_downloads.push(request);
     }

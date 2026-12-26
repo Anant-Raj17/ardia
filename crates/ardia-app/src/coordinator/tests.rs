@@ -1052,6 +1052,60 @@ fn user_and_system_quit_download_prompts_and_plugin_shutdown() {
     assert_eq!(download_questions(&app), [(2, true)]);
 }
 
+fn comes_forward(app: &AppCoordinator) -> Vec<Option<WindowId>> {
+    app.take_effects()
+        .into_iter()
+        .filter_map(|effect| match effect {
+            ShellEffect::ComeForwardToAsk { window } => Some(window),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_quit_that_waits_for_an_answer_brings_its_question_forward() {
+    let (app, mock) = plain_app();
+    let window = open_window(&app, WindowKind::Main, None, None);
+    app.pump();
+    app.dispatch_action(Action::UpdateSettings {
+        patch: SettingsPatch::new().set("warnBeforeQuitting", true),
+        from_sync: false,
+    })
+    .unwrap();
+    app.take_effects();
+    for later in [
+        AppCoordinator::request_quit_from_user,
+        AppCoordinator::request_quit,
+        AppCoordinator::request_quit_to_relaunch,
+    ] {
+        app.request_quit_from_user();
+        assert_eq!(comes_forward(&app), [None], "the question itself");
+        later(&app);
+        assert_eq!(comes_forward(&app), [None], "a later quit shows it again");
+        app.end_quit_attempt(current_attempt(&app));
+        app.take_effects();
+    }
+
+    app.request_quit();
+    assert_eq!(comes_forward(&app), [], "nothing asks");
+    app.request_quit();
+    assert_eq!(comes_forward(&app), [], "an ending app stays where it is");
+    emit_confirm_downloads(&mock, first_engine_window(&app), 7);
+    app.pump();
+    app.take_effects();
+    app.request_quit();
+    assert_eq!(comes_forward(&app), [None], "the engine's question is open");
+    app.answer_downloads_question(7, true, true);
+    app.take_effects();
+    app.request_quit();
+    assert_eq!(comes_forward(&app), [], "it was answered");
+    let tab = background_tab(&app, &window, "https://asks.test/");
+    app.bridge.lock().asking_tab = Some(tab);
+    app.take_effects();
+    app.request_quit();
+    assert_eq!(comes_forward(&app), [Some(window)], "a page is asking");
+}
+
 #[test]
 fn a_relaunch_belongs_to_the_quit_that_asked_for_it() {
     let (app, _) = plain_app();

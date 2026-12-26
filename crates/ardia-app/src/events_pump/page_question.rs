@@ -22,6 +22,9 @@ impl AppCoordinator {
             self.bridge.lock().asking_tab = Some(tab);
             self.touch(window.clone());
             self.mark_dirty();
+            self.effect(ShellEffect::ComeForwardToAsk {
+                window: Some(window.clone()),
+            });
         }
         self.effect(ShellEffect::InterruptHoverCards { window });
     }

@@ -89,10 +89,35 @@ impl Shell {
         if let Some(window) = named {
             return app.gpui_window(window).or_else(|| cx.active_window());
         }
-        let id = ardia_ui::keybindings::page_keyboard::window_with_keyboard(cx)?;
+        let Some(id) = ardia_ui::keybindings::page_keyboard::window_with_keyboard(cx) else {
+            let last = app.focused_window().filter(|_| !app.config().background)?;
+            return app.gpui_window(&last);
+        };
         cx.windows()
             .into_iter()
             .find(|window| window.window_id() == id)
+    }
+
+    pub(super) fn come_forward_to_ask(&self, named: Option<&WindowId>, cx: &mut App) {
+        let app = &self.coordinator;
+        let asking = self.app_question.get();
+        let front = ardia_ui::keybindings::page_keyboard::window_with_keyboard(cx);
+        let in_front = !Self::QUIT_QUESTIONS_ARE_APP_WIDE
+            && front.is_some_and(|front| asking.is_none_or(|asking| asking.window_id() == front));
+        if app.config().background || in_front {
+            return;
+        }
+        let window = asking
+            .or_else(|| named.and_then(|window| app.gpui_window(window)))
+            .or_else(|| {
+                (!Self::QUIT_QUESTIONS_ARE_APP_WIDE)
+                    .then(|| Self::window_to_ask(app, None, cx))
+                    .flatten()
+            });
+        match window {
+            Some(window) => Self::focus_window(window, None, cx),
+            None => Self::activate_app(cx),
+        }
     }
 
     pub(super) fn ask_about_downloads(
@@ -110,17 +135,26 @@ impl Shell {
                 .ok()
         });
         let carried = crate::counted::carried();
+        let app_question = self.app_question.clone();
+        let app_wide = window.is_none();
         match prompt {
-            Some(prompt) => cx
-                .spawn(async move |_| {
+            Some(prompt) => {
+                if app_wide {
+                    app_question.set(shown);
+                }
+                cx.spawn(async move |_| {
                     let choice = match prompt.await {
                         Ok(choice) => DownloadsChoice::chosen(choice == 0),
                         Err(_) => DownloadsChoice::unchosen(false),
                     };
+                    if app_wide {
+                        app_question.set(None);
+                    }
                     let _counting = carried.enter();
                     answer(choice)
                 })
-                .detach(),
+                .detach()
+            }
             None => Self::ask_without_a_window(&self.coordinator, question, unanswerable, answer),
         }
     }

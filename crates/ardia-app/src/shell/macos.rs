@@ -30,6 +30,7 @@ impl ShellBackend for Shell {
     const QUIT_WORDS: (&str, &str) = ("Quit", "quit");
     const SHOW_ONBOARDING_INTRO: bool = true;
     const NEW_WINDOWS_ASK_FOR_THE_FRONT: bool = false;
+    const QUIT_QUESTIONS_ARE_APP_WIDE: bool = true;
 
     fn install_identity(_: &mut App) {}
 
