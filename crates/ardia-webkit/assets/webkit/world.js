@@ -228,8 +228,13 @@
       const link = e.composedPath().find((el) => el instanceof HTMLAnchorElement && el.href);
       return !!link && /^https?:/.test(link.href) && addressOf(link.href) !== addressOf(location.href);
     };
+    let lastPress = null;
     const pressed = (e) => {
-      if (e.isTrusted && !(e.type === "keydown" && (e.key === "Escape" || e.metaKey))) ask(leadsAway(e));
+      if (!e.isTrusted || (e.type === "keydown" && (e.key === "Escape" || e.metaKey))) return;
+      const link = leadsAway(e);
+      if (e !== lastPress) ask(link);
+      else if (link) press.link = true;
+      lastPress = e;
     };
     for (const type of ["pointerdown", "keydown"]) addEventListener(type, pressed, true);
     if (told) told.addEventListener("currententrychange", (e) => moved(e.navigationType === "replace"));

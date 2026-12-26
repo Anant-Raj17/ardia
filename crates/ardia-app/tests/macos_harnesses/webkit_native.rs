@@ -97,7 +97,7 @@ const watcher = new MutationObserver(() => {});
 watcher.observe(watched.shadowRoot, { childList: true });
 watched.attachShadow({ mode: "open" });
 for (const { addedNodes } of watcher.takeRecords()) for (const one of addedNodes) for (const type of ["ardia:shadow-probe", "ardia:shadow-root"]) one.addEventListener(type, leaks);
-const home = kind === "closed" ? document.body.appendChild(document.createElement("div")).attachShadow({ mode: kind }) : document.body;
+const home = kind === "closed" || kind === "hurried" ? document.body.appendChild(document.createElement("div")).attachShadow({ mode: "closed" }) : document.body;
 const player = new Audio();
 player.loop = true;
 player.onplay = player.onplaying = player.onpause = () => (document.body.dataset.playing = !player.paused);
@@ -106,7 +106,8 @@ if (kind === "sources") {
   for (const src of ["/missing.wav", URL.createObjectURL(sound)]) player.append(Object.assign(document.createElement("source"), { src, type: "audio/wav" }));
 }
 home.append(player);
-const opener = link;
+const opener = kind === "hurried" ? document.createElement("div") : link;
+if (kind === "hurried") addEventListener("pointerdown", () => { for (const id of [8, 9]) history.pushState(null, "", "/videos?v=" + id); }, { capture: true, once: true });
 opener.style.cssText = "position:absolute;top:0;left:0;height:200px;width:200px";
 home.append(opener);
 const resume = () => {
@@ -707,6 +708,12 @@ new MutationObserver(resume).observe(document.body, { attributeFilter: ["data-re
                 "#closed",
                 waits,
                 "on a blocked site a video in a closed shadow root waits like one in the page",
+            ),
+            (
+                true,
+                "#hurried",
+                waits,
+                "on a blocked site a press the page used up before it reached a closed shadow root doesn't start a video",
             ),
             (
                 true,

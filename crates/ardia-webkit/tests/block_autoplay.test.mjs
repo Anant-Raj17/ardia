@@ -154,10 +154,13 @@ const page = (navigationApi, ruleFirst = false) => {
     goAround: (url) => (location.href = url),
     wait: (ms) => (time += ms),
     press: (href, type = "pointerdown", key) => emit(type, { key, composedPath: () => (href ? [{}, new HTMLAnchorElement(href)] : [{}]) }),
-    pressInClosedRoot: (root, href) => {
-      const event = { type: "pointerdown", isTrusted: true };
-      emit("pointerdown", { composedPath: () => [{}] });
-      root.heardInRoot.pointerdown.forEach((run) => run({ ...event, composedPath: () => [new HTMLAnchorElement(href), root] }));
+    pressInClosedRoot: (root, href, onTheWay = () => {}) => {
+      let path = [{}];
+      const event = { type: "pointerdown", isTrusted: true, composedPath: () => path };
+      heard.pointerdown.forEach((run) => run(event));
+      onTheWay();
+      path = [href ? new HTMLAnchorElement(href) : {}, root];
+      root.heardInRoot.pointerdown.forEach((run) => run(event));
     },
     push: (url) => {
       history.pushState(null, "", url);
@@ -375,6 +378,18 @@ for (const navigationApi of [true, false]) {
     }
   });
 
+  test(`a press the page used up before it reached a shadow root doesn't count again there (${kind})`, () => {
+    for (const href of [null, at(3)]) {
+      const p = page(navigationApi);
+      const root = p.shadowRoot();
+      p.pressInClosedRoot(root, href, () => [1, 2].forEach((id) => p.push(at(id))));
+      assert.equal(p.video("a").play(), false);
+      assert.equal(p.video("b", root).play(), false);
+      p.pressInClosedRoot(root);
+      assert.equal(p.video("c").play(), true);
+    }
+  });
+
   test(`a chosen player that gets its next video outside its shadow root waits when it comes back (${kind})`, () => {
     const p = page(navigationApi);
     const root = p.shadowRoot();
@@ -481,8 +496,14 @@ const moves = (state) => {
   }
 };
 const STEPS = {
-  press: (p, state) => (p.press(), Object.assign(state, { asked: true, link: false, moved: false, pressed: 0, choice: null })),
-  link: (p, state) => (p.press(`${HOME}other`), Object.assign(state, { asked: true, link: true, moved: false, pressed: 0, choice: null })),
+  press: (p, state) => (p.pressing(), Object.assign(state, { asked: true, link: false, moved: false, pressed: 0, choice: null })),
+  link: (p, state) => (p.pressing(`${HOME}other`), Object.assign(state, { asked: true, link: true, moved: false, pressed: 0, choice: null })),
+  "press used up on its way to the root": (p, state) => {
+    p.pressInClosedRoot(p.root, null, () => [0, 1].forEach(() => p.push(at(p.count()))));
+    Object.assign(state, { asked: true, link: false, moved: false, pressed: 0, choice: null });
+    moves(state);
+    moves(state);
+  },
   push: (p, state) => (p.push(at(p.count())), moves(state)),
   back: (p, state) => (p.back(at(p.count())), moves(state)),
   "replace page": (p, state) => (p.replace(`${HOME}clip/${p.count()}`), moves(state)),
@@ -527,19 +548,21 @@ test("without the Navigation API, another video's address counts even when the p
   assert.equal(p.video("a").play(), false);
 });
 
-test("every reachable state with a player in the page and one in a shadow root follows the rule, with and without the Navigation API", () => {
+test("every reachable state with a player in the page and one in a shadow root follows the rule, with and without the Navigation API, pressed on the page and in the root", () => {
   const seen = new Map([[settled(start()), { state: start(), path: [] }]]);
   for (const { state, path } of seen.values()) {
     for (const step of Object.keys(STEPS)) {
       const next = clone(state);
-      for (const navigationApi of [true, false]) {
+      for (const [navigationApi, inRoot] of [[true, false], [false, false], [true, true], [false, true]]) {
         const p = page(navigationApi);
         let count = 0;
         p.count = () => ++count;
-        p.players = [p.video("0-0"), p.video("1-0", p.shadowRoot())];
+        p.root = p.shadowRoot();
+        p.pressing = (href) => (inRoot ? p.pressInClosedRoot(p.root, href) : p.press(href));
+        p.players = [p.video("0-0"), p.video("1-0", p.root)];
         for (const earlier of path) STEPS[earlier](p, clone(start()));
-        STEPS[step](p, navigationApi ? next : clone(state));
-        assert.deepEqual(p.players.map((m) => !m.paused), next.players.map((one) => one.playing), `${[...path, step].join(", ")} (${navigationApi})`);
+        STEPS[step](p, navigationApi && !inRoot ? next : clone(state));
+        assert.deepEqual(p.players.map((m) => !m.paused), next.players.map((one) => one.playing), `${[...path, step].join(", ")} (${navigationApi}, ${inRoot})`);
       }
       const key = settled(next);
       if (!seen.has(key)) seen.set(key, { state: next, path: [...path, step] });
