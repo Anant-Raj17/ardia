@@ -67,6 +67,13 @@ impl Manager {
         true
     }
 
+    #[cfg(all(test, unix))]
+    pub fn official_install_cancelled(&self, name: &str) -> bool {
+        let installs = self.official_installs.lock();
+        let cancel = installs.get(name).expect("an install is running");
+        cancel.load(Ordering::Acquire)
+    }
+
     pub fn installing_official(&self, name: &str) -> bool {
         self.official_installs.lock().contains_key(name)
     }
@@ -344,6 +351,9 @@ impl Manager {
         name: &str,
         confirmed: &RemovalIdentity,
     ) -> PluginRemoval {
+        if self.removal_identity(name).as_ref() == Some(confirmed) {
+            self.cancel_official_install(name);
+        }
         let turn = self.folders().replace();
         let _serial = self.removal_turn();
         if self.removal_identity(name).as_ref() != Some(confirmed) {

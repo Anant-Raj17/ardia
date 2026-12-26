@@ -19,6 +19,7 @@ use super::programs_tests::{
 use super::safe_mode::SafeModeReason;
 use super::settings_route::Route;
 use super::test_support::{NoBrowser, Quiet};
+use crate::plugins::official::CANCELLED;
 use crate::plugins::programs::tests::{program_file, write_script};
 use crate::plugins::programs::{self, Bin, Places, owned_launchers, remove_still_held};
 
@@ -564,6 +565,49 @@ fn no_order_of_a_folder_read_and_an_update_or_a_removal_holds_up_safe_mode() {
             .filter(|order| paused_in_this_order(order, removes));
         assert!(waited.count() >= 4, "too few orders made the change wait");
     }
+}
+
+#[test]
+fn a_removal_cancels_an_update_that_waits_for_the_same_folder() {
+    let bench = bench();
+    install_cli(&bench);
+    bench.manager.settle_shown();
+    let newer = archive("1.1.0", "");
+    let package = saved(&bench, &newer);
+    let manager = &bench.manager;
+    manager.set_official_catalog(vec![entry(&newer, None)]);
+    let identity = manager.removal_identity("cli").unwrap();
+    let mut outdated = identity.clone();
+    outdated.folder_id.push('x');
+    let folders = manager.folders();
+    let waiting = |many: usize| {
+        let started = std::time::Instant::now();
+        while folders.waited() < many {
+            assert!(started.elapsed().as_secs() < 20, "{many} never waited");
+            std::thread::yield_now();
+        }
+    };
+    let before = folders.waited();
+    std::thread::scope(|scope| {
+        let (update, refused, removal) = folders.read(|| {
+            let update = scope.spawn(|| manager.install_official_archive("cli", &package));
+            waiting(before + 1);
+            let refused = scope.spawn(|| manager.remove_confirmed_official("cli", &outdated));
+            waiting(before + 2);
+            assert!(!manager.official_install_cancelled("cli"));
+            let removal = scope.spawn(|| manager.remove_confirmed_official("cli", &identity));
+            waiting(before + 3);
+            assert!(manager.official_install_cancelled("cli"));
+            (update, refused, removal)
+        });
+        assert_eq!(update.join().unwrap().unwrap_err(), CANCELLED);
+        assert!(!refused.join().unwrap().removed);
+        let removal = removal.join().unwrap();
+        assert!(removal.removed, "{removal:?}");
+    });
+    assert!(read_receipts(&bench.data).is_empty());
+    assert!(!manager.official_root().join("cli").exists());
+    manager.shutdown();
 }
 
 #[test]
