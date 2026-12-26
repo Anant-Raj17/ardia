@@ -9,13 +9,14 @@ use ardia_ui::chrome_slots::SlotId;
 use ardia_ui::plugins::disclosure::{AccessDisclosure, AccessToggle, ToggleState};
 use serde_json::json;
 
+use crate::quit_stops::Stops;
+
 use super::super::discovery;
 use super::super::grants;
 use super::super::host::{self, PluginCtx, ThemeInfo};
 use super::super::manifest::valid_id;
 use super::super::pillars::Pillars;
 use super::super::ui::{DockMount, ShortcutBind, SlotMount, UiOp, ViewMount};
-use super::work::Stops;
 use super::{
     Manager, PushedPalette, Running, SHUTDOWN_BUDGET, STALE_REVIEW, STOP_TIMEOUT, WorkGuard,
 };
@@ -184,19 +185,19 @@ impl Manager {
         self.shutdown_by(Instant::now() + SHUTDOWN_BUDGET).plugins
     }
 
-    pub fn shutdown_by(&self, quit_by: Instant) -> Closed {
+    pub fn shutdown_by(&self, deadline: Instant) -> Closed {
         self.stopped.store(true, Ordering::Release);
-        let deadline = quit_by.min(Instant::now() + SHUTDOWN_BUDGET);
         let mut stops = Stops::new();
         self.stop_hot_reload(&mut stops);
         let _ = self.journal_watch.lock().take();
-        self.journal.finish_by(deadline);
-        self.clear_launches_by(deadline);
+        let mut saved = self.journal.finish_by(deadline);
+        saved &= self.clear_launches_by(deadline);
         let watcher = self.folder_watch.lock().take();
         if let Some(watcher) = watcher {
             let watcher = ManuallyDrop::new(watcher);
             stops.stop_on_a_thread("ardia-plugins-v3-unwatch", move || {
                 ManuallyDrop::into_inner(watcher).stop();
+                true
             });
         }
         let serial = self.lifecycle.try_lock_until(deadline);
@@ -216,7 +217,7 @@ impl Manager {
                 ctx.teardown.close();
                 ui.send(UiOp::Release { owner: ctx.owner() });
                 ctx.detach();
-                runtime.shutdown(STOP_TIMEOUT);
+                runtime.shutdown(STOP_TIMEOUT)
             });
         }
         let stopped = stops.ended_by(deadline);
@@ -225,9 +226,10 @@ impl Manager {
             #[cfg(test)]
             self.work.gave_up_waiting.store(true, Ordering::Release);
         }
-        let ended = stopped && serial.is_some();
+        let nothing_starts = serial.is_some();
         drop(serial);
-        self.pillar_shared.stop();
+        let copied = self.pillar_shared.stop();
+        let ended = saved && stopped && nothing_starts && copied;
         if count > 0 {
             telemetry::note_many(Event::ShutDown, count as u64);
         }

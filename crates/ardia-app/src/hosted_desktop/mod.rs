@@ -350,10 +350,10 @@ fn let_go_then(
     step("detached its windows", &mut || {
         coordinator.detach_app_windows()
     });
-    let mut everything_ended = true;
+    let (mut extras_ended, mut services_ended) = (false, false);
     step("shut the coordinator down", &mut || {
         coordinator.hold_for_quit();
-        everything_ended &= coordinator.stop_extras_by(deadline);
+        extras_ended = coordinator.stop_extras_by(deadline);
     });
     let mut app = app;
     step("closed its windows", &mut || {
@@ -369,15 +369,17 @@ fn let_go_then(
     });
     let (mut kept, mut stops) = (kept, stops);
     step("stopped its services", &mut || {
+        let mut ended = true;
         for stop in stops.drain(..) {
-            everything_ended &= stop(deadline);
+            ended &= stop(deadline);
         }
         kept.clear();
         crate::profiling::stop();
+        services_ended = ended;
     });
     let settings_ended = settings_ended && std::time::Instant::now() < deadline;
     next.start_if_saved(drained);
-    if settings_ended && everything_ended && ardia_telemetry::writes_ended() {
+    if settings_ended && extras_ended && services_ended && ardia_telemetry::writes_ended() {
         drop(instance);
     } else {
         log::warn!(

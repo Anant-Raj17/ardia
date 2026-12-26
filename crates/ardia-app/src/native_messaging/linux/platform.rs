@@ -49,10 +49,7 @@ impl LinuxHostWatch {
         };
         *active = false;
         drop(active);
-        if let Some(watcher) = watcher {
-            watcher.stop_by(deadline);
-        }
-        true
+        watcher.is_none_or(|watcher| watcher.stop_by(deadline))
     }
 }
 

@@ -7006,7 +7006,7 @@ test("every desktop launch starts profiling and attached loops report their turn
     ? read(path).replace("crate::instance::claim(", "crate::instance::peek(")
     : read(path)), assert.AssertionError);
   assert.throws(() => checkProfiledLaunches((path) => path === `${app}/boot/shutdown.rs`
-    ? read(path).replace(/(\s*crate::profiling::stop\(\);)([\s\S]*?stop_extras\(\);)/, "$2$1")
+    ? read(path).replace(/(\s*crate::profiling::stop\(\);)([\s\S]*?stop_extras_here\(deadline\);)/, "$2$1")
     : read(path)), assert.AssertionError);
   assert.throws(() => checkProfiledLaunches((path) => path === "third_party/gpui/gpui_windows/src/events.rs"
     ? read(path).replace("gpui::main_loop::modal_loop_entered();", "gpui::main_loop::main_loop_waiting();")

@@ -5,6 +5,8 @@ use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 
+use crate::quit_stops::Stops;
+
 use super::super::crash_guard::{self, UnsavedLaunch};
 use super::super::host::PluginCtx;
 use super::super::hot_reload::Tracked;
@@ -12,7 +14,6 @@ use super::super::manifest::ManifestV3;
 use super::super::safe_mode::{SafeModeReason, SafeModeWish};
 use super::super::ui::UiOp;
 use super::Manager;
-use super::work::Stops;
 
 #[derive(Default)]
 pub(super) struct LaunchGate {
@@ -71,15 +72,16 @@ impl Manager {
         launch.mark_healthy();
     }
 
-    pub(super) fn clear_launches_by(&self, deadline: Instant) {
+    pub(super) fn clear_launches_by(&self, deadline: Instant) -> bool {
         let Some(_serial) = self.launch.file.try_lock_until(deadline) else {
             log::warn!(target: "ardia_app::plugins::v3", "the crash guard was still saving when Ardia closed");
-            return;
+            return false;
         };
         crash_guard::mark_healthy(
             &crash_guard::path(&self.config.data_dir),
             ardia_shell::diagnostics::now_ms(),
         );
+        true
     }
 
     #[cfg(test)]
@@ -304,6 +306,7 @@ impl Manager {
             let hot = ManuallyDrop::new(hot);
             stops.stop_on_a_thread("ardia-plugins-v3-hot-stop", move || {
                 ManuallyDrop::into_inner(hot).stop();
+                true
             });
         }
     }
