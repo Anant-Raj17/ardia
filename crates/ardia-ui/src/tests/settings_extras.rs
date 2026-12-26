@@ -913,6 +913,36 @@ fn linking_an_official_plugins_commands_again_keeps_the_failure_until_it_worked(
     }
     assert!(host.program_relinks().iter().all(|plugin| plugin == "cli"));
     assert_eq!(host.program_relinks().len(), 4);
+
+    host.set_confirm_answer(true);
+    for reason in ["It failed before.", "It couldn't be removed."] {
+        handle.with_view(cx, |view, _, _| {
+            let failures = &mut view.extras.official_failures;
+            failures.insert("cli".into(), "It failed before.".into());
+        });
+        host.set_plugin_programs(programs(failed()));
+        let tell = host.hold_program_relink();
+        send(cx, handle, "settings:extras:again:cli");
+        let finish = host.hold_plugin_removal();
+        send(cx, handle, "settings:extras:remove:cli");
+        cx.run_until_parked();
+        let refused = PluginRemoval {
+            reason: Some(reason.into()),
+            ..PluginRemoval::default()
+        };
+        assert!(
+            finish.send(refused).is_ok(),
+            "Settings waits for the removal"
+        );
+        cx.run_until_parked();
+        tell.send(Ok(())).expect("Settings waits for the answer");
+        cx.run_until_parked();
+        assert_eq!(
+            failure(cx).as_deref(),
+            Some(reason),
+            "the newer failure stays"
+        );
+    }
 }
 
 #[gpui::test]

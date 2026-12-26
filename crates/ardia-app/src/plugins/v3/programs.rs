@@ -52,8 +52,23 @@ struct Book {
 }
 
 pub struct Relink {
+    book: Arc<Mutex<Book>>,
+    id: String,
     generation: u64,
     before: Option<(u64, LinkState)>,
+}
+
+impl Drop for Relink {
+    fn drop(&mut self) {
+        let mut book = self.book.lock();
+        if book.states.get(&self.id).map(|(at, _)| *at) != Some(self.generation) {
+            return;
+        }
+        match self.before.take() {
+            Some(before) => book.states.insert(self.id.clone(), before),
+            None => book.states.remove(&self.id),
+        };
+    }
 }
 
 pub struct Linker {
@@ -409,18 +424,12 @@ impl Linker {
         let generation = book.generation;
         book.states
             .insert(id.to_owned(), (generation, LinkState::Linking));
-        Some(Relink { generation, before })
-    }
-
-    pub fn undo_relink(&self, id: &str, relink: Relink) {
-        let mut book = self.book.lock();
-        if book.states.get(id).map(|(at, _)| *at) != Some(relink.generation) {
-            return;
-        }
-        match relink.before {
-            Some(before) => book.states.insert(id.to_owned(), before),
-            None => book.states.remove(id),
-        };
+        Some(Relink {
+            book: Arc::clone(&self.book),
+            id: id.to_owned(),
+            generation,
+            before,
+        })
     }
 
     pub fn relink(&self, id: &str) -> Result<LinkState, String> {
@@ -534,3 +543,7 @@ impl Linker {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "programs_states_tests.rs"]
+mod states_tests;

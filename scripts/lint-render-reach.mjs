@@ -25,6 +25,7 @@ const reachConfig = join(root, "tools/lint-rules/reach-sgconfig.yml");
 const allowPath = "tools/lint-rules/reach-allow.txt";
 const rootName = /^(render|render_root|open_(\w+_)?window(_\w+)?)$/;
 const uiParameter = /^&\s*(?:'\w+\s+)?(?:mut\s+)?(?:gpui::)?(?:App|Window|Context<.*>)$/s;
+const keepsReceiver = /\.\s*(?:filter|inspect|take_if)\s*$/;
 const hostImplementation = "crates/ardia-app/src/coordinator/ui_host.rs";
 const mainThreadType = "crates/ardia-app#AppCoordinator";
 const sharedHelpers =
@@ -663,7 +664,9 @@ class Workspace {
       let at = matched + 6;
       while (at < open && !/[;{}]/.test(text[at])) {
         at = skipLiteral(text, at);
-        at = (closers[text[at]] ? closeOf(text, at) : at) + 1;
+        const end = closers[text[at]] ? closeOf(text, at) : at;
+        if (/[;{}]/.test(text.slice(at, end)) && !keepsReceiver.test(text.slice(matched, at))) break;
+        at = end + 1;
       }
       if (at === open) return [matched + 6, open];
     }

@@ -338,7 +338,7 @@ fn linking_again_says_why_it_failed_and_needs_a_plugin_that_is_on() {
     let linked = linker.state("tool");
     let relink = linker.begin_relink("tool").unwrap();
     assert_eq!(linker.state("tool"), Some(LinkState::Linking));
-    linker.undo_relink("tool", relink);
+    drop(relink);
     assert_eq!(linker.state("tool"), linked);
     written(&format!("{},{}", tool("tool"), tool("extra")));
     let reply = bench.manager.relink_programs_in_background("tool").unwrap();
@@ -354,6 +354,33 @@ fn linking_again_says_why_it_failed_and_needs_a_plugin_that_is_on() {
             .is_none()
     );
     assert_eq!(linker.state("tool"), None);
+}
+
+#[test]
+fn linking_again_changes_nothing_once_ardia_is_closing() {
+    let bench = bench();
+    let dir = bench.data.join("Plugins").join("tool");
+    write_plugin(
+        &dir,
+        &programs_manifest("tool", "1.0.0", &tool("tool"), ""),
+        &["tool"],
+    );
+    enable(&bench.manager, "tool");
+    let entry = launcher(&bench.scratch, "tool");
+    std::fs::remove_file(&entry).unwrap();
+    let linked = bench.manager.programs().state("tool");
+    let manager = Arc::clone(&bench.manager);
+    let pressed = bench.manager.while_a_plugin_starts(|| {
+        let reply = manager.relink_programs_in_background("tool").unwrap();
+        manager.start_closing();
+        futures::executor::block_on(reply)
+    });
+    assert_eq!(pressed, Ok(Err(super::manager::CLOSING.into())));
+    assert_eq!(bench.manager.programs().state("tool"), linked);
+    assert!(
+        std::fs::symlink_metadata(&entry).is_err(),
+        "nothing was put back on PATH"
+    );
 }
 
 #[test]

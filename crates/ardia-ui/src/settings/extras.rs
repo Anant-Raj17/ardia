@@ -60,6 +60,7 @@ pub struct Extras {
     pub setup_result: Option<Result<Vec<String>, &'static str>>,
     pub how_to_add: bool,
     pub official_failures: HashMap<String, String>,
+    pub relinking: Vec<String>,
     pub removal_notes: HashMap<String, RemovalNote>,
     pub official_busy: Vec<String>,
     pub removing: Vec<String>,
@@ -98,6 +99,7 @@ impl Extras {
             setup_result: None,
             how_to_add: false,
             official_failures: HashMap::new(),
+            relinking: Vec::new(),
             removal_notes: HashMap::new(),
             official_busy: Vec::new(),
             removing: Vec::new(),
@@ -1923,12 +1925,18 @@ fn relink_official(
     let Some(reply) = view.host.relink_programs(&name) else {
         return;
     };
+    let retried = view.extras.official_failures.get(&name).cloned();
+    view.extras.relinking.push(name.clone());
     cx.spawn(async move |this, cx| {
-        if !matches!(reply.await, Ok(Ok(()))) {
-            return;
-        }
+        let linked = matches!(reply.await, Ok(Ok(())));
         let _ = this.update(cx, |view, cx| {
-            view.extras.official_failures.remove(&name);
+            let before = view.extras.relinking.len();
+            view.extras.relinking.retain(|relinking| *relinking != name);
+            let undisturbed = view.extras.relinking.len() < before;
+            if linked && undisturbed && view.extras.official_failures.get(&name) == retried.as_ref()
+            {
+                view.extras.official_failures.remove(&name);
+            }
             cx.notify();
         });
     })

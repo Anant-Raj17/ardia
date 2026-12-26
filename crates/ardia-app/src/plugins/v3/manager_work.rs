@@ -135,10 +135,14 @@ impl Manager {
             move || {
                 let guard = guard;
                 let worker = &guard.0;
-                let outcome = match worker.programs.relink(&plugin) {
-                    Ok(LinkState::Failed(reason)) | Err(reason) => Err(reason),
-                    Ok(_) => Ok(()),
+                let outcome = match worker.turn_unless_closing() {
+                    None => Err(super::CLOSING.to_owned()),
+                    Some(_turn) => match worker.programs.relink(&plugin) {
+                        Ok(LinkState::Failed(reason)) | Err(reason) => Err(reason),
+                        Ok(_) => Ok(()),
+                    },
                 };
+                drop(relink);
                 if let Err(problem) = &outcome {
                     log::debug!("programs for {plugin} weren't relinked: {problem}");
                 }
@@ -147,7 +151,6 @@ impl Manager {
             },
         );
         if spawned.is_err() {
-            self.programs.undo_relink(id, relink);
             log::warn!(target: "ardia_app::plugins::v3", "couldn't start linking a plugin's programs again");
             return None;
         }
@@ -176,6 +179,15 @@ impl Manager {
         let hot = self.hot.lock().as_ref().and_then(|hot| hot.watcher());
         let watchers = [self.folder_watcher(), hot].into_iter().flatten();
         watchers.map(|watcher| watcher.open_watches()).collect()
+    }
+
+    pub(in super::super) fn while_a_plugin_starts<T>(&self, run: impl FnOnce() -> T) -> T {
+        let _turn = self.lifecycle.lock();
+        run()
+    }
+
+    pub(in super::super) fn start_closing(&self) {
+        self.stopped.store(true, Ordering::Release);
     }
 
     pub(in super::super) fn before_waiting(&self, step: impl FnOnce() + Send + 'static) {
