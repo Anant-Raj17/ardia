@@ -1379,7 +1379,9 @@ test("on windows-arm the Agent check workflow closes Windows' setup screen befor
   const script = readFileSync(join(here, "..", "ci", "clear-windows-desktop.ps1"), "utf8");
   assert.match(script, /-Name DisablePrivacyExperience -Value 1/, "the screen doesn't come back");
   assert.match(script, /for \(\$look = 0; \$look -lt 60 /, "it gives up in half a minute");
-  assert.match(script, /\n\$front = Get-FrontProgram\nif \(\$quiet -ge \$quietLooks -and \$front -eq "explorer"\) \{\n/, "it looks once more before it says the desktop is clear");
+  assert.match(script, /\n\$front = \(Get-FrontProcess\)\.ProcessName\nif \(\$quiet -ge \$quietLooks -and \$front -eq "explorer"\) \{\n/, "it looks once more before it says the desktop is clear");
+  assert.deepEqual(script.match(/Stop-Process[^\n]*/g), ["Stop-Process -Id $front.Id -Force -ErrorAction SilentlyContinue"], "it ends only the process that owns the window in front");
+  assert.doesNotMatch(script, /-Name \$|Get-Process -Name/, "it never picks a process by name");
   const film = readFileSync(join(here, "..", "..", ".github", "workflows", "film-windows.yml"), "utf8");
   assert.match(film, /^            \/scripts\/ci\/clear-windows-desktop\.ps1$/m, "the film workflow has the script, as the guide for Arm64 films needs");
 });
