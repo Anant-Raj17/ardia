@@ -8,6 +8,7 @@ pub struct NativeKey {
     pub code: u32,
     pub modifiers: Modifiers,
     pub layout: u8,
+    pub repeat: bool,
 }
 
 thread_local! {
@@ -43,6 +44,7 @@ mod tests {
             code,
             modifiers: Modifiers::control_shift(),
             layout: 0,
+            repeat: false,
         };
         assert_eq!(native_key(), None);
         with_native_key(key(1), || {

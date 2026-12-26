@@ -416,8 +416,8 @@ impl UiHost for AppCoordinator {
         self.run_extension_command(command);
     }
 
-    fn run_extension_shortcut(&self, tab: &TabId, key: gpui::NativeKey, held: bool) -> bool {
-        self.offer_key_to_extensions(tab, key, held)
+    fn run_extension_shortcut(&self, tab: &TabId, key: gpui::NativeKey) -> bool {
+        self.offer_key_to_extensions(tab, key)
     }
 
     fn open_little_ardia_in_main(&self, window_id: WindowId) {

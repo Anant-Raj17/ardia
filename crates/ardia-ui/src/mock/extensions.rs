@@ -11,13 +11,8 @@ pub(super) type PopupRecord = (
 );
 
 impl MockUiHost {
-    pub(super) fn record_extension_shortcut(
-        &self,
-        tab: &TabId,
-        key: gpui::NativeKey,
-        held: bool,
-    ) -> bool {
-        self.record(HostCall::ExtensionShortcut(tab.clone(), key, held));
+    pub(super) fn record_extension_shortcut(&self, tab: &TabId, key: gpui::NativeKey) -> bool {
+        self.record(HostCall::ExtensionShortcut(tab.clone(), key));
         true
     }
 

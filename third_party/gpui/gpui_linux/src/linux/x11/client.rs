@@ -1634,6 +1634,7 @@ impl X11Client {
                     code: event.detail.into(),
                     modifiers,
                     layout: ((u16::from(event.state) >> 13) & 3) as u8,
+                    repeat: repeat != gpui::NativeRepeat::No,
                 };
                 gpui::with_native_key(key, || {
                     gpui::dispatch_native_key(repeat, names, || {
