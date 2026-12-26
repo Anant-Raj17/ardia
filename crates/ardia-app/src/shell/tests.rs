@@ -1431,11 +1431,22 @@ fn a_quit_question_comes_to_the_front_when_another_app_is_there(cx: &mut gpui::T
         assert_eq!(cx.update(|cx| cx.active_window()), None);
         app.take_effects();
         let activated = cx.app_activations().len();
-        cx.update(|cx| shell.apply(ShellEffect::ComeForwardToAsk { window: None }, cx));
+        let named = background.then(|| last.0.clone());
+        cx.update(|cx| {
+            shell.apply(ShellEffect::ComeForwardToAsk { window: None }, cx);
+            shell.apply(ShellEffect::ComeForwardToAsk { window: named }, cx);
+        });
         cx.run_until_parked();
         if <super::Shell as super::ShellBackend>::QUIT_QUESTIONS_ARE_APP_WIDE {
             let asked = &cx.app_activations()[activated..];
-            assert_eq!(asked, if background { &[][..] } else { &[true][..] });
+            assert_eq!(
+                asked,
+                if background {
+                    &[][..]
+                } else {
+                    &[true, true][..]
+                }
+            );
             continue;
         }
         let expected = (!background).then_some(last.1);
