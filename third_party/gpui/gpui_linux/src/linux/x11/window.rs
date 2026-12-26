@@ -1513,6 +1513,7 @@ impl X11WindowStatePtr {
             }
 
             let gpu_size = gpu_size?;
+            log::info!("Q25 bounds {:?} counter={}", state.bounds.size, state.last_sync_counter.is_some());
             if let Some(renderer) = &mut state.renderer {
                 renderer.update_drawable_size(gpu_size);
             }
@@ -1638,6 +1639,7 @@ impl X11Window {
             .shape_window(renderer.viewport_size(), scene.client_corner_radii);
         renderer.set_window_shaped(self.0.native_views.shapes_native_window());
         let drew = renderer.draw(scene);
+        log::info!("Q25 drew={drew} {:?}", renderer.viewport_size());
 
         if renderer.needs_redraw() {
             inner.redraw_requested = true;

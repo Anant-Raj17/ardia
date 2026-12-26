@@ -1209,6 +1209,7 @@ impl X11Client {
 
                 let mut state = self.0.borrow_mut();
                 if atom == state.atoms._NET_WM_SYNC_REQUEST {
+                    log::info!("Q25 sync request");
                     window.state.borrow_mut().last_sync_counter =
                         Some(x11rb::protocol::sync::Int64 {
                             lo: arg2,
