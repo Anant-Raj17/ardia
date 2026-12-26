@@ -1,5 +1,6 @@
 pub(crate) mod active_switch;
 mod agent_mark;
+pub mod app_shortcuts;
 pub mod backdrop;
 pub mod backdrop_fallback;
 pub mod browser_window;
@@ -12,6 +13,7 @@ pub mod chrome_look;
 pub mod client_frame;
 pub mod close_question;
 pub mod command_home;
+mod command_panels;
 pub mod commands;
 mod control_pill_hide;
 pub mod dock_motion;

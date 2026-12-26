@@ -53,6 +53,14 @@ impl MockUiHost {
         self.signal.emit(HostTopics::EXTENSIONS);
     }
 
+    pub(super) fn extension_new_tab_page_of(&self, tab_id: &TabId) -> Option<String> {
+        let recorded = self.recorded.lock();
+        recorded
+            .extension_new_tab_page
+            .as_ref()
+            .and_then(|_| recorded.extension_new_tab_tabs.get(tab_id).cloned())
+    }
+
     pub fn open_extension_new_tab_page_in(&self, tab: TabId) {
         let mut recorded = self.recorded.lock();
         if let Some(page) = recorded.extension_new_tab_page.clone() {

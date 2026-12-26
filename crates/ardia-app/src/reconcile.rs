@@ -711,8 +711,17 @@ impl AppCoordinator {
                     self.apply_stray_rewrite(stray, Some(&placeholder));
                 }
                 (Ok(Adoption::Adopted), None) => self.apply_stray_rewrite(stray, None),
-                _ => {
+                (_, placeholder) => {
                     self.forget_stray_rewrite(stray);
+                    if let Some(tab) = placeholder {
+                        self.dispatch_quietly(Action::UpdatePage {
+                            tab,
+                            update: PageUpdate {
+                                opened_by_page: Some(false),
+                                ..PageUpdate::default()
+                            },
+                        });
+                    }
                     log::info!(
                         "a private page couldn't move to its private window, so it reloads there"
                     );
@@ -786,21 +795,19 @@ impl AppCoordinator {
         let capturing = (self.bridge.lock().tab_runtime.get(tab)).is_some_and(|r| r.capturing());
         let view = self.held_page_view(engine_tab).map(|view| view.token());
         self.unbind_tab(tab);
-        let confirmed = {
+        let leave = {
             let mut bridge = self.bridge.lock();
             bridge.closing_tabs.insert(engine_tab);
             bridge.open_questions.remove(&engine_tab);
-            if bridge.leave_states.get(&engine_tab)
-                == Some(&crate::coordinator::LeaveState::Confirmed)
-            {
+            let leave = bridge.leave_states.get(&engine_tab).copied();
+            let leave = leave.filter(|state| state.may_close());
+            if leave.is_some() {
                 bridge.leave_states.remove(&engine_tab);
-                true
-            } else {
-                false
             }
+            leave
         };
         let view = view.filter(|_| !capturing);
-        self.leave_chromium_page(tab, view, engine_tab, confirmed, engine);
+        self.leave_chromium_page(tab, view, engine_tab, leave, engine);
     }
 
     fn refresh_profile_bindings(&self, state: &BrowserState) {
@@ -4963,7 +4970,7 @@ mod little_frame_tests {
             futures::task::LocalSpawnExt::spawn_local(&spawner, task).unwrap()
         });
         let mut answer = app.clear_browsing_data_for(home, request);
-        assert_eq!(closed(), 0, "the entries go when clearing starts");
+        assert_eq!(closed(), 1, "the entries stay until the engine cleared");
         assert_eq!(answer.try_recv(), Ok(None), "the engine is still clearing");
         app.store().edit(|state| {
             let mut next = state.clone();
@@ -4975,7 +4982,7 @@ mod little_frame_tests {
             Some((next, ()))
         });
         close(during);
-        assert_eq!(closed(), 1);
+        assert_eq!(closed(), 2);
         for _ in 0..12 {
             pool.run_until_stalled();
             pump_settled(&app);
@@ -8581,6 +8588,21 @@ mod tests {
         assert_eq!(shows[1]["width"], json!(700.0));
         h.slots(vec![menu]);
         assert_eq!(h.show_calls().len(), 2);
+        let closed = || h.app.page_holes_closed(&h.window);
+        assert!(closed(), "every hole the page has is wanted");
+        let page = || vec![(h.tab.clone(), h.frame)];
+        let calls_before = h.transport.calls.lock().len();
+        h.app.page_slots(h.window.clone(), page(), Vec::new());
+        assert!(!closed(), "the engine still has the closed menu's hole");
+        h.pump_all();
+        assert!(closed(), "the engine gave the page back its shape");
+        h.slots(vec![menu]);
+        h.fail_next_show("the page kept its hole");
+        h.slots(Vec::new());
+        assert!(!closed(), "a failed update leaves the hole open");
+        h.wait_until(|_| closed());
+        h.slots(vec![menu]);
+        h.transport.calls.lock().truncate(calls_before);
 
         h.fail_next_show("hole update failed");
         h.slots(vec![moved]);
