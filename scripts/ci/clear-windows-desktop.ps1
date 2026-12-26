@@ -37,8 +37,9 @@ for ($look = 0; $look -lt 60 -and $quiet -lt $quietLooks; $look++) {
 }
 
 $names = if ($closed.Count) { ($closed | Sort-Object -Unique) -join ", " } else { "nothing" }
-if ($quiet -lt $quietLooks) {
-  Write-Host "::warning::Something still covers the desktop after closing $names; $(Get-FrontProgram) is in front"
+$front = Get-FrontProgram
+if ($quiet -ge $quietLooks -and $front -eq "explorer") {
+  Write-Host "The desktop is clear after closing $names; $front is in front"
 } else {
-  Write-Host "The desktop is clear after closing $names; $(Get-FrontProgram) is in front"
+  Write-Host "::warning::Something still covers the desktop after closing $names; $front is in front"
 }
