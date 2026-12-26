@@ -65,7 +65,6 @@ pub struct Work {
     pub due: IndexMap<String, IndexMap<String, bool>>,
     pub removals: IndexMap<String, Vec<String>>,
     pub(crate) removing: HashMap<String, HashSet<String>>,
-    pub(crate) titles: HashMap<String, TitleRest>,
 }
 
 impl Work {
@@ -82,6 +81,7 @@ impl Work {
 }
 
 pub type Shared = Arc<Mutex<Work>>;
+pub type Titles = Arc<Mutex<HashMap<String, TitleRest>>>;
 
 pub fn last_visit_of(value: Option<&Value>) -> f64 {
     let Some(times) = value
@@ -184,7 +184,7 @@ pub struct DeviceTabsAdapter {
     retiring: bool,
     old: Arc<HashSet<String>>,
     scope: String,
-    work: Shared,
+    titles: Titles,
 }
 
 impl DeviceTabsAdapter {
@@ -193,7 +193,7 @@ impl DeviceTabsAdapter {
         tabs: Option<Vec<LocalTab>>,
         retiring: bool,
         ghosts: &[String],
-        (scope, work): (&str, &Shared),
+        (scope, titles): (&str, &Titles),
     ) -> DeviceTabsAdapter {
         DeviceTabsAdapter {
             key: format!("tabs:{device}"),
@@ -202,7 +202,7 @@ impl DeviceTabsAdapter {
             retiring,
             old: Arc::new(ghost_keys("tabs:", ghosts)),
             scope: scope.to_owned(),
-            work: Arc::clone(work),
+            titles: Arc::clone(titles),
         }
     }
 }
@@ -235,11 +235,11 @@ impl Adapter for DeviceTabsAdapter {
             .collect();
         let mut list = json!({ "n": self.name, "k": "phone", "tabs": list });
         let (told, now) = (cx.base(&self.key), cx.now);
-        let (work, scope) = (Arc::clone(&self.work), self.scope.clone());
-        let sends = {
-            let mut work = work.lock();
-            let titles = work.titles.entry(scope.clone()).or_default();
-            titles.hold(&mut list, told.as_ref(), now)
+        let (rests, scope) = (Arc::clone(&self.titles), self.scope.clone());
+        let titles = {
+            let mut rests = rests.lock();
+            let rest = rests.entry(scope.clone()).or_default();
+            rest.hold(&mut list, told.as_ref(), now)
         };
         let (values, mine) = (
             IndexMap::from_iter([(self.key.clone(), list)]),
@@ -250,8 +250,7 @@ impl Adapter for DeviceTabsAdapter {
                 .ignoring(ignore)
                 .on_published(move |keys| {
                     if keys.contains(&mine) {
-                        let mut work = work.lock();
-                        work.titles.entry(scope).or_default().sent(sends, now);
+                        rests.lock().entry(scope).or_default().sent(titles, now);
                     }
                 }),
         )

@@ -66,13 +66,14 @@ impl Computer {
         let mut list = here.clone();
         let sends = self.rest.hold(&mut list, self.told.as_ref(), self.now);
         let shown = |list: &Value, url: &str| {
-            let mut tabs = tabs_of(list).filter(|(open, _)| *open == url);
-            tabs.next().and_then(|(_, title)| title.cloned())
+            let mut tabs = list["tabs"].as_array().into_iter().flatten();
+            tabs.find(|tab| tab["u"] == url).map(|tab| tab["t"].clone())
         };
         let urls = [format!("a{}", self.page), "b".to_owned()];
         let told = self.told.clone().unwrap_or_default();
         let order = |list: &Value| -> Vec<String> {
-            tabs_of(list).map(|(url, _)| url.to_owned()).collect()
+            let tabs = list["tabs"].as_array().into_iter().flatten();
+            tabs.map(|tab| tab["u"].to_string()).collect()
         };
         let same_pages = order(&told) == order(&here);
         let new = [0, 1].map(|n| same_pages && shown(&told, &urls[n]) != shown(&here, &urls[n]));
@@ -131,7 +132,7 @@ fn a_page_whose_title_keeps_changing_does_not_hold_back_the_title_of_another() {
     };
     let mut rest = TitleRest::default();
     let sent = rest.hold(&mut list(1, ""), Some(&list(0, "")), 0);
-    assert_eq!(sent, ["a"]);
+    assert_eq!(sent, [("a".to_owned(), 1)]);
     rest.sent(sent, 0);
     let mut here = list(2, "");
     rest.hold(&mut here, Some(&list(1, "")), 1);
@@ -139,14 +140,42 @@ fn a_page_whose_title_keeps_changing_does_not_hold_back_the_title_of_another() {
     let mut here = list(3, "Loaded");
     let sent = rest.hold(&mut here, Some(&list(1, "")), 2);
     assert_eq!((here, rest.waits()), (list(3, "Loaded"), false));
-    assert_eq!(sent, ["a", "b"]);
+    assert_eq!(sent, ["a", "b"].map(|url| (url.to_owned(), 1)));
+}
+
+#[test]
+fn two_tabs_with_one_page_each_have_their_own_wait() {
+    let list = |first: &str, second: &str| {
+        let tabs = json!([{ "u": "a", "t": first }, { "u": "a", "t": second }]);
+        json!({ "n": "Mac", "tabs": tabs })
+    };
+    let mut rest = TitleRest::default();
+    let mut look = |mut here: Value, told: &Value, now: Millis| {
+        let titles = rest.hold(&mut here, Some(told), now);
+        if here != *told {
+            rest.sent(titles, now);
+        }
+        here
+    };
+    let told = look(list("1", "x"), &list("0", "x"), 0);
+    assert_eq!(told, list("1", "x"));
+    let told = look(list("2", "x"), &told, 1);
+    assert_eq!(told, list("1", "x"), "the first tab's title rests");
+    let told = look(list("2", "y"), &told, 2);
+    assert_eq!(
+        told,
+        list("2", "y"),
+        "the second one's never went out alone"
+    );
+    let told = look(list("3", "z"), &told, 3);
+    assert_eq!(told, list("2", "y"), "now both rest");
 }
 
 #[test]
 fn a_new_name_of_the_computer_goes_out_at_once() {
     let list = |name: &str, title: &str| json!({ "n": name, "tabs": [{ "u": "a", "t": title }] });
     let mut rest = TitleRest::default();
-    rest.sent(vec!["a".to_owned()], 0);
+    rest.sent(vec![("a".to_owned(), 1)], 0);
     let mut here = list("New", "2");
     assert!(rest.hold(&mut here, Some(&list("Old", "1")), 1).is_empty());
     assert_eq!(here, list("New", "2"));

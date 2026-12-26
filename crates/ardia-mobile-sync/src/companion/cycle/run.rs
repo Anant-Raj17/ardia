@@ -219,7 +219,7 @@ pub(super) fn scopes_run(
                     Some(Vec::new()),
                     true,
                     &ghosts,
-                    (&scope, work),
+                    (&scope, &c.titles),
                 )),
                 Box::new(LoginsAdapter {
                     scope: scope.clone(),
@@ -294,7 +294,7 @@ pub(super) fn scopes_run(
                 tabs,
                 false,
                 &ghosts,
-                (&scope, work),
+                (&scope, &c.titles),
             )),
             Box::new(SendsAdapter {
                 scope: scope.clone(),

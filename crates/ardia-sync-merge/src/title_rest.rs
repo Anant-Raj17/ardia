@@ -4,35 +4,39 @@ use std::collections::HashMap;
 
 pub const TITLE_REST_MS: Millis = 10 * 60_000;
 
+type Page = (String, usize);
+
 #[derive(Clone, Debug, Default)]
 pub struct TitleRest {
-    titled_at: HashMap<String, Millis>,
+    titled_at: HashMap<Page, Millis>,
     waits: bool,
 }
 
-fn tabs_of(list: &Value) -> impl Iterator<Item = (&str, Option<&Value>)> {
+fn tabs_of(list: &Value) -> Vec<(Page, Option<&Value>)> {
+    let mut copies: HashMap<&str, usize> = HashMap::new();
     let tabs = list.get("tabs").and_then(Value::as_array);
-    tabs.into_iter().flatten().map(|tab| {
-        let url = tab.get("u").and_then(Value::as_str);
-        (url.unwrap_or_default(), tab.get("t"))
-    })
+    tabs.into_iter()
+        .flatten()
+        .map(|tab| {
+            let url = tab.get("u").and_then(Value::as_str).unwrap_or_default();
+            let copy = copies.entry(url).or_default();
+            *copy += 1;
+            ((url.to_owned(), *copy), tab.get("t"))
+        })
+        .collect()
 }
 
-fn new_titles(list: &Value, told: &Value) -> Option<Vec<String>> {
-    let named = |list: &Value| (list.get("n").cloned(), tabs_of(list).count());
-    if named(list) != named(told) {
+fn new_titles(list: &Value, told: &Value) -> Option<Vec<Page>> {
+    let (tabs, told_tabs) = (tabs_of(list), tabs_of(told));
+    let pages = |tabs: &[(Page, Option<&Value>)]| -> Vec<Page> {
+        tabs.iter().map(|(page, _)| page.clone()).collect()
+    };
+    if list.get("n") != told.get("n") || pages(&tabs) != pages(&told_tabs) {
         return None;
     }
-    let mut changed = Vec::new();
-    for ((url, title), (told_url, told_title)) in tabs_of(list).zip(tabs_of(told)) {
-        if url != told_url {
-            return None;
-        }
-        if title != told_title {
-            changed.push(url.to_owned());
-        }
-    }
-    Some(changed)
+    let titles = tabs.into_iter().zip(told_tabs);
+    let changed = titles.filter(|((_, title), (_, told_title))| title != told_title);
+    Some(changed.map(|((page, _), _)| page).collect())
 }
 
 impl TitleRest {
@@ -40,16 +44,17 @@ impl TitleRest {
         self.waits
     }
 
-    pub fn hold(&mut self, list: &mut Value, told: Option<&Value>, now: Millis) -> Vec<String> {
+    pub fn hold(&mut self, list: &mut Value, told: Option<&Value>, now: Millis) -> Vec<Page> {
+        let open = tabs_of(list);
         self.titled_at
-            .retain(|url, _| tabs_of(list).any(|(open, _)| open == url));
+            .retain(|page, _| open.iter().any(|(here, _)| here == page));
         self.waits = false;
         let Some((told, titles)) = told.and_then(|told| Some((told, new_titles(list, told)?)))
         else {
             return Vec::new();
         };
-        let rests = |url: &String| {
-            let at = self.titled_at.get(url).copied();
+        let rests = |page: &Page| {
+            let at = self.titled_at.get(page).copied();
             at.is_some_and(|at| (at..at.saturating_add(TITLE_REST_MS)).contains(&now))
         };
         if !titles.is_empty() && titles.iter().all(rests) {
@@ -59,9 +64,9 @@ impl TitleRest {
         titles
     }
 
-    pub fn sent(&mut self, titles: Vec<String>, now: Millis) {
+    pub fn sent(&mut self, titles: Vec<Page>, now: Millis) {
         self.titled_at
-            .extend(titles.into_iter().map(|url| (url, now)));
+            .extend(titles.into_iter().map(|page| (page, now)));
     }
 }
 

@@ -134,7 +134,6 @@ fn take_work(c: &mut CompanionState) -> Shared {
         visited: std::mem::take(&mut c.visited),
         due: std::mem::take(&mut c.due),
         removals: std::mem::take(&mut c.removals),
-        titles: std::mem::take(&mut c.titles),
         ..Work::default()
     }))
 }
@@ -149,7 +148,6 @@ fn put_work(c: &mut CompanionState, work: &Shared) {
     c.visited = std::mem::take(&mut w.visited);
     c.due = std::mem::take(&mut w.due);
     c.removals = std::mem::take(&mut w.removals);
-    c.titles = std::mem::take(&mut w.titles);
 }
 
 fn received_of(c: &mut CompanionState) -> Vec<Received> {
