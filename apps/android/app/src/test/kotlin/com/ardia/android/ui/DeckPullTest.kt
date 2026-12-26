@@ -4,6 +4,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import com.ardia.mobile.Tab
 import com.ardia.mobile.TabOrigin
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -112,7 +113,7 @@ class DeckPullTest {
     fun withReduceMotionNothingMovesAndTheTabsStillOpen() {
         transition.placeOfPulledPage = { null }
         pull.begin()
-        pictureIsReady()
+        assertEquals("no picture is taken that nothing shows", 0, pictures.size)
         pull.by(80f)
         assertNull(transition.active)
         assertEquals(listOf(HapticFeedbackType.GestureThresholdActivate), felt)
@@ -227,6 +228,36 @@ class DeckPullTest {
         }
         assertEquals(setOf(null, DeckTransitionPhase.PullingDeck, DeckTransitionPhase.ReturningToPage, DeckTransitionPhase.EnteringDeck), phases)
         assertTrue("only ${seen.size} states", seen.size >= 30)
+    }
+
+    @Test
+    fun aCaughtPageStaysWhereItIsUntilTheFingerMoves() {
+        pull.begin()
+        pictureIsReady()
+        pull.by(400f)
+        runBlocking {
+            transition.syncTo(requireNotNull(transition.active))
+            transition.progress.snapTo(0.5f)
+        }
+        pull.cancel()
+        pull.begin()
+        assertEquals("a finger that rests holds the page", 0.5f, transition.pullProgress, 0.001f)
+        assertEquals(0.5f, transition.currentProgress(), 0.001f)
+        pull.by(68f)
+        assertEquals("up is towards the tabs", 0.6f, transition.pullProgress, 0.001f)
+        pull.by(-136f)
+        assertEquals(0.4f, transition.pullProgress, 0.001f)
+        pull.by(68f)
+        pull.end()
+        assertEquals("only this swipe's own way counts", 0, opened)
+        pull.begin()
+        pull.by(80f)
+        pull.end()
+        assertEquals(1, opened)
+        transition.cancel()
+        pull.begin()
+        pictureIsReady()
+        assertEquals("a fresh swipe starts at the page", 0f, transition.pullProgress, 0f)
     }
 
     @Test

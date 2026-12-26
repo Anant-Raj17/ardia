@@ -21,12 +21,12 @@ class PulledPictureTest {
 
     @Test
     fun theNewestSwipesPictureStaysWhicheverIsReadyFirst() {
-        for (olderFirst in listOf(true, false)) {
+        for ((olderFirst, newest) in listOf(true to 20, false to 40)) {
             val older = pictures.willShow("t1")
             val newer = pictures.willShow("t1")
-            val ready = listOf(1 to older, 2 to newer)
+            val ready = listOf(newest - 1 to older, newest to newer)
             for ((width, showing) in if (olderFirst) ready else ready.reversed()) pictures.show("t1", picture(width), showing)
-            assertEquals("the older one first: $olderFirst", 2, shownWidth())
+            assertEquals("the older one first: $olderFirst", newest, shownWidth())
         }
     }
 

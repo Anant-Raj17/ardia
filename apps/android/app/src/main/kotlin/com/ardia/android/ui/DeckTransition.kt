@@ -167,9 +167,9 @@ class DeckTransitionController {
             (isPulled || current.phase == DeckTransitionPhase.OpeningTab || current.phase == DeckTransitionPhase.SettlingTab)
     }
 
-    fun pullTo(travelPx: Float) {
+    fun pullTo(travelPx: Float, from: Float) {
         val height = active?.pose?.pageFrame?.height ?: placeOfPulledPage()?.pageFrame?.height ?: 0f
-        pullProgress = DeckPullPhysics.progress(travelPx, height)
+        pullProgress = DeckPullPhysics.progress(travelPx, height, from)
     }
 
     private fun pulledPose(tab: Tab, pageFrame: DeckRect): DeckTransitionPose? =

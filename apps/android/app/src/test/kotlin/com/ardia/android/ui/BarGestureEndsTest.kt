@@ -73,6 +73,7 @@ class BarGestureEndsTest {
             Ends.ANOTHER_PULL_TAKES_OVER -> {
                 pull = newPull()
                 idle()
+                pull.begin()
                 touch(MotionEvent.ACTION_CANCEL, 96L, 160f + dx, 300f + dy)
             }
             Ends.FINGER_LIFTS -> touch(MotionEvent.ACTION_UP, 96L, 160f + dx, 300f + dy)
@@ -93,7 +94,12 @@ class BarGestureEndsTest {
     fun aSwipeUpGivesThePageBackWhenTheSystemTakesTheTouch() = aSwipeUpGivesThePageBack(Ends.SYSTEM_TAKES_THE_TOUCH)
 
     @Test
-    fun aSwipeUpGivesThePageBackWhenAnotherPullTakesOver() = aSwipeUpGivesThePageBack(Ends.ANOTHER_PULL_TAKES_OVER)
+    fun aSwipeUpGivesThePageBackWhenAnotherPullTakesOver() {
+        aSwipeUpGivesThePageBack(Ends.ANOTHER_PULL_TAKES_OVER)
+        pull.by(100f)
+        pull.end()
+        assertEquals("the other pull goes on", 1, opened)
+    }
 
     @Test
     fun aSwipeUpStillOpensTheTabsWhenTheFingerLifts() {

@@ -24,8 +24,8 @@ internal object DeckPullPhysics {
 
     fun opens(travelDp: Float): Boolean = travelDp > OPENS_AT_DP
 
-    fun progress(travelPx: Float, heightPx: Float): Float =
-        if (heightPx > 0f && travelPx.isFinite()) (travelPx / (heightPx * TRAVEL_SHARE)).coerceIn(0f, 1f) else 0f
+    fun progress(travelPx: Float, heightPx: Float, from: Float): Float =
+        if (heightPx > 0f && travelPx.isFinite()) (from + travelPx / (heightPx * TRAVEL_SHARE)).coerceIn(0f, 1f) else from
 }
 
 @Stable
@@ -40,6 +40,7 @@ internal class DeckPull(
     private var pulling = false
     private var travel = 0f
     private var armed = false
+    private var caughtAt = 0f
 
     fun begin() {
         cancel()
@@ -47,10 +48,11 @@ internal class DeckPull(
         pulling = true
         travel = 0f
         armed = false
-        transition.pullTo(0f)
+        caughtAt = if (transition.isReturning) transition.currentProgress().coerceIn(0f, 1f) else 0f
+        transition.pullTo(0f, caughtAt)
         if (transition.isReturning) {
             transition.beginPull()
-        } else {
+        } else if (transition.placeOfPulledPage() != null) {
             preparePicture { if (pulling && gesture == mine) transition.beginPull() }
         }
     }
@@ -58,7 +60,7 @@ internal class DeckPull(
     fun by(up: Float) {
         if (!pulling) return
         travel += up
-        transition.pullTo(travel)
+        transition.pullTo(travel, caughtAt)
         val opens = DeckPullPhysics.opens(travel / density)
         if (opens == armed) return
         armed = opens

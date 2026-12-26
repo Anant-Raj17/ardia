@@ -109,6 +109,35 @@ class PulledDeckTest {
         assertTrue(transition.isReturning)
     }
 
+    private fun fingers(action: Int, at: Long, vararg ys: Float) {
+        val ids = Array(ys.size) { MotionEvent.PointerProperties().apply { id = it; toolType = MotionEvent.TOOL_TYPE_FINGER } }
+        val spots = Array(ys.size) { MotionEvent.PointerCoords().apply { x = 100f + it * 80f; y = ys[it] } }
+        val event = MotionEvent.obtain(0L, at, action, ys.size, ids, spots, 0, 0, 1f, 1f, 0, 0, 0, 0)
+        activity.window.decorView.dispatchTouchEvent(event)
+        event.recycle()
+    }
+
+    @Test
+    fun theFirstFingerKeepsThePageWhileASecondOneMoves() {
+        showTheLayerOverTheTabs()
+        returning()
+        val bar = height - 20f
+        val second = 1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT
+        fingers(MotionEvent.ACTION_DOWN, 0L, bar)
+        fingers(MotionEvent.ACTION_MOVE, 16L, bar - 20f)
+        val held = transition.pullProgress
+        assertTrue(held > 0f)
+        fingers(MotionEvent.ACTION_POINTER_DOWN or second, 32L, bar - 20f, bar)
+        fingers(MotionEvent.ACTION_MOVE, 48L, bar - 20f, bar - 200f)
+        fingers(MotionEvent.ACTION_POINTER_UP or second, 64L, bar - 20f, bar - 200f)
+        assertEquals(held, transition.pullProgress, 0f)
+        assertEquals(DeckTransitionPhase.PullingDeck, transition.active?.phase)
+        assertEquals(0, opened)
+        fingers(MotionEvent.ACTION_MOVE, 80L, bar - 80f)
+        fingers(MotionEvent.ACTION_UP, 96L, bar - 80f)
+        assertEquals(1, opened)
+    }
+
     @Test
     fun aSecondFingerNeverTakesThePageFromTheFirst() {
         showTheLayerOverTheTabs()
