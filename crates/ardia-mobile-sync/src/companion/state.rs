@@ -1,13 +1,14 @@
 use crate::clock;
 use crate::host::Host;
 use crate::js;
+use ardia_sync_merge::title_rest::TitleRest;
 use ardia_sync_merge::{
     IndexMap, LogFile, Millis, ScopeState, canonical, js_json, restore_journal,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Num(pub f64);
@@ -97,6 +98,7 @@ pub struct CompanionState {
     pub ghosts: Vec<Ghost>,
     pub sent: Stamps,
     pub published_sends: Stamps,
+    pub(crate) titles: HashMap<String, TitleRest>,
     pub other: Map<String, Value>,
 }
 
@@ -189,6 +191,7 @@ impl CompanionState {
             ghosts: field(&mut fields, "ghosts")?,
             sent: field(&mut fields, "sent")?,
             published_sends: field(&mut fields, "publishedSends")?,
+            titles: HashMap::new(),
             other: fields,
         })
     }

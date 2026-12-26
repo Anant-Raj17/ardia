@@ -24,7 +24,7 @@ use parking_lot::Mutex;
 use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 
 const MAC: &str = "macaaaaaaaaaaaaaaaaaaaaaaa";
 
@@ -1280,4 +1280,45 @@ fn a_trimmed_send_batch_is_journaled_before_it_goes_out_and_only_its_sends_count
         engine.send_state(trimmed, Some(&profile)).unwrap(),
         ardia_mobile_sync::companion::SendState::Published
     );
+}
+
+#[test]
+fn a_page_that_keeps_changing_its_title_does_not_make_every_phone_sync_write() {
+    let (folder, entropy) = mac_world(41);
+    let store = Arc::new(MemoryStore::new());
+    let clock = Arc::new(AtomicI64::new(START));
+    let at = Arc::clone(&clock);
+    SyncEngine::prepare_fresh(store.as_ref(), "titlesaaaaaaaaaaaaaaaaaaaa", &[]).unwrap();
+    let mut engine = SyncEngine::new(
+        "titlesaaaaaaaaaaaaaaaaaaaa",
+        &entropy,
+        folder,
+        "file:///sync/",
+        store,
+        EngineOptions {
+            now: Arc::new(move || at.load(Ordering::SeqCst)),
+            file_ids: counter_ids('t'),
+            ..EngineOptions::default()
+        },
+    )
+    .unwrap();
+    let mut published = |seconds: i64, page: &str, title: &str| {
+        clock.store(START + seconds * 1000, Ordering::SeqCst);
+        let mut local = browsing("Phone");
+        let tabs = local.tabs.as_mut().unwrap();
+        tabs[0].url = format!("https://example.com/{page}");
+        title.clone_into(&mut tabs[0].title);
+        engine.cycle(&local, false, None).unwrap().published
+    };
+    assert!(published(0, "a", "0 new") > 0);
+    for n in 1..40 {
+        let expected = u64::from(n == 1);
+        let written = published(n * 15, "a", &format!("{n} new"));
+        assert_eq!(written, expected, "sync {n}");
+    }
+    assert_eq!(published(614, "a", "39 new"), 0);
+    assert_eq!(published(615, "a", "39 new"), 1, "nothing else changed");
+    assert_eq!(published(616, "a", "resting"), 0);
+    assert_eq!(published(617, "b", "Loading"), 1, "a page goes at once");
+    assert_eq!(published(618, "b", "B"), 1, "and so does its title");
 }
