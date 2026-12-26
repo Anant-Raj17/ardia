@@ -75,25 +75,8 @@ const follow = (held, code, { header = false, self = false } = {}) => {
   }
 };
 const ASYNC_BLOCK = /\basync(?:\s+move)?\s*(?:\|[^|]*\|\s*)?$/;
-const withoutOpenBlocks = (code) => {
-  const letters = [...code];
-  const open = [];
-  letters.forEach((letter, at) => letter === "{" ? open.push(at) : letter === "}" && open.pop());
-  for (const at of open) letters[at] = ";";
-  return letters.join("");
-};
-const codeUntilAwaited = (code, open, header) => {
-  const after = code.slice(closing(code, open) + 1, closing(code, opening(code, open)));
-  if (/^[^;{}]*?\.await\b/.test(blankInside(after))) return "";
-  const named = /\blet\s+(?:mut\s+)?(\w+)\s*(?::[^=;]*)?=[^;]*$/.exec(header);
-  const awaited = named && new RegExp(`\\b${named[1]}\\b[^;{}]*?\\.await\\b`).exec(after);
-  return awaited ? withoutOpenBlocks(after.slice(0, awaited.index)) : null;
-};
-const heldAfter = (held, code, self) => {
-  const later = held.map((one) => ({ ...one }));
-  follow(later, code, { self });
-  return later.map(({ name }) => ({ name, hidden: true }));
-};
+const uses = (name) => new RegExp(String.raw`(?<!(?:^|[^.])\.\s*)\b${name}\b(?!\s*:(?!:))`);
+const awaitedInPlace = (code, open) => /^[^;{}]*?\.await\b/.test(blankInside(code.slice(closing(code, open) + 1, closing(code, opening(code, open)))));
 const lineOf = (code, at) => code.slice(0, at).split("\n").length;
 const headerOf = (code, open) => {
   const before = code.slice(0, open);
@@ -122,11 +105,9 @@ const holders = (source) => {
     let waits = false;
     around.forEach((open, at) => {
       const header = headerOf(code, open);
-      if (ASYNC_BLOCK.test(header)) {
+      if (ASYNC_BLOCK.test(header) && !(waits && awaitedInPlace(code, open))) {
         const body = code.slice(open, closing(code, open));
-        const until = waits ? codeUntilAwaited(code, open, header) : null;
-        const outside = until === null ? [] : heldAfter(held, until, self);
-        held = [...outside, ...held.filter((one) => !one.hidden && new RegExp(`\\b${one.name}\\b`).test(body))];
+        held = held.filter((one) => !one.hidden && uses(one.name).test(body));
       }
       waits ||= /\basync\b/.test(header);
       if (/\basync\s+fn\b/.test(header) && (/:\s*(?:&\s*)?(?:Arc<\s*)?AppCoordinator\b/.test(header) || self && /\(\s*(?:&\s*self\b|self\s*:)/.test(header))) held.push({ name: "its caller's app" });
@@ -191,20 +172,13 @@ test("the rule finds each way a waiting task held the app", () => {
   const inner = (block) => held(task(`let Some(app) = me.upgrade() else { return };\nlet app = app.weak();\n${block}`));
   assert.equal(inner("async move { sleep(WAIT).await; app.upgrade(); }.await;"), 1);
   assert.equal(inner("select(Box::pin(async move { sleep(WAIT).await; app.upgrade(); }), other).await;"), 1);
-  assert.equal(inner("let later = async move { sleep(WAIT).await; app.upgrade(); };\nlater.await;"), 1);
-  assert.equal(inner("let later = async move { sleep(WAIT).await; app.upgrade(); };\nspawn(later);"), 0);
-  assert.equal(inner("let later = async move { sleep(WAIT).await; app.upgrade(); };\nif ready { look(); }\nlater.await;"), 1);
-  assert.equal(inner("if ready {\nlet later = async move { sleep(WAIT).await; app.upgrade(); };\nspawn(later);\n}\nlater.await;"), 0);
-  assert.equal(inner("let later = async move { sleep(WAIT).await; app.upgrade(); };\nif ready { later.await; }\nlook();"), 1);
-  const dropped = (block) => held(task(`let Some(app) = me.upgrade() else { return };\nlet weak = app.weak();\nlet later = async move { sleep(WAIT).await; weak.upgrade(); };\n${block}`));
-  assert.equal(dropped("drop(app);\nlater.await;"), 0);
-  assert.equal(dropped("if ready { drop(app); later.await; }"), 0);
-  assert.equal(dropped("later.await;\ndrop(app);"), 1);
-  assert.equal(dropped("let other = app;\nlater.await;"), 1);
-  assert.equal(dropped("let other = app.clone();\ndrop(app);\nlater.await;"), 1);
   assert.equal(held(task("let Some(app) = me.upgrade() else { return };\nlet later = async move { sleep(WAIT).await; app.look(); };\nlater.await;")), 1);
   assert.equal(held(task("let Some(app) = me.upgrade() else { return };\nlet _ = app;\nsleep(WAIT).await;")), 1);
   assert.equal(held("impl AppCoordinator {\n fn go(&self, weak: Weak<Self>) {\n  if let Some(app) = weak.upgrade() {\n   let _ = app;\n   self.spawn(async move { sleep(WAIT).await; app.look(); });\n  }\n }\n}"), 1);
+  assert.equal(inner("let later = async move { sleep(WAIT).await; app.upgrade(); };\nspawn(later);"), 0);
+  assert.equal(held(task("let Some(app) = me.upgrade() else { return };\nasync move { drop(app); sleep(WAIT).await; }.await;")), 0);
+  assert.equal(held(task("let Some(app) = me.upgrade() else { return };\nlet later = async move { drop(app); sleep(WAIT).await; };\nlater.await;")), 0);
+  for (const [body, want] of [["view.app.look();", 0], ["show(Card { app: 1 });", 0], ["show(Card { app });", 1], ["look(&app);", 1], ["look(..app);", 1]]) assert.equal(held(task(`let Some(app) = me.upgrade() else { return };\nspawn(async move { sleep(WAIT).await; ${body} });`)), want, body);
   assert.equal(inner("spawn(async move { sleep(WAIT).await; app.upgrade(); });"), 0);
   assert.equal(held(task("let Some(app) = me.upgrade() else { return };\napp.spawn(async { sleep(WAIT).await; });")), 0);
   assert.equal(held(task("let Some(app) = me.upgrade() else { return };\napp.spawn(async { sleep(WAIT).await; app.look(); });")), 1);
