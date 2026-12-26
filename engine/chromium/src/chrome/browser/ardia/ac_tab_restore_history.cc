@@ -180,6 +180,14 @@ void DeleteTabHistory(base::FilePath path) {
   base::DeleteFile(path);
 }
 
+bool DeleteTabHistories(std::vector<base::FilePath> paths) {
+  bool deleted = true;
+  for (const base::FilePath& path : paths) {
+    deleted = base::DeleteFile(path) && deleted;
+  }
+  return deleted;
+}
+
 void ClearTabHistory(base::FilePath dir,
                      base::FilePath marker,
                      std::string generation) {
@@ -505,19 +513,22 @@ class TabHistoryCleaner : public history::HistoryServiceObserver,
 namespace tab_restore_internal {
 
 void ForgetTabHistories(Profile* profile,
-                        const base::flat_set<std::string>& keys) {
+                        const base::flat_set<std::string>& keys,
+                        base::OnceCallback<void(bool deleted)> then) {
+  std::vector<base::FilePath> paths;
   for (const std::string& key : keys) {
     const bool open = std::ranges::any_of(
         LiveBindings(), [&](const TabKeyBinding* binding) {
           return binding->key() == key && binding->profile() == profile;
         });
     if (!open) {
-      TabHistoryFiles()->PostTask(
-          FROM_HERE,
-          base::BindOnce(&DeleteTabHistory, TabHistoryDir(profile).AppendASCII(
-                                                base::HexEncode(key))));
+      paths.push_back(
+          TabHistoryDir(profile).AppendASCII(base::HexEncode(key)));
     }
   }
+  TabHistoryFiles()->PostTaskAndReplyWithResult(
+      FROM_HERE, base::BindOnce(&DeleteTabHistories, std::move(paths)),
+      std::move(then));
 }
 
 }
