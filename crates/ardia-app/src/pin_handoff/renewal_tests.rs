@@ -376,3 +376,61 @@ fn a_picture_that_fails_leaves_the_old_one_and_is_not_repeated() {
     assert_eq!(world.shots(), 3);
     assert!(!Arc::ptr_eq(&old, &world.picture()));
 }
+
+#[test]
+fn a_page_that_starts_and_ends_loads_is_pictured_once_per_wait() {
+    for (first_loads, load, rest) in [
+        (false, HALF, HALF),
+        (true, HALF, HALF),
+        (false, SECOND, HALF),
+        (true, SECOND, HALF),
+    ] {
+        let world = World::new();
+        if first_loads {
+            world.loads(true);
+            world.act(Action::SelectTabAt {
+                window: world.first.clone(),
+                index: Some(0),
+            });
+            assert!(world.app.frozen_picture(&world.second).is_some());
+        }
+        let before = world.shots();
+        for _ in 0..20_000 / (load + rest).as_millis() {
+            world.loads(true);
+            world.passes(load);
+            world.loads(false);
+            world.passes(rest);
+        }
+        let busy = world.shots() - before;
+        world.passes(RENEWAL_WAIT * 4);
+        let quiet = world.shots() - before - busy;
+        println!("LOADS first {first_loads}, {load:?}: {busy} in 20 s, {quiet} afterwards");
+        let most = 4 + usize::from(first_loads);
+        assert!(busy <= most, "{first_loads}: {busy}");
+        assert!(quiet <= 2, "{first_loads}: {quiet} afterwards");
+    }
+}
+
+#[test]
+fn a_renewal_whose_timer_does_not_start_is_tried_again() {
+    let mut woken = Vec::new();
+    for refused in [false, true] {
+        let world = World::new();
+        let wakes = crate::test_fixtures::count_wakes_on_this_thread(&world.app);
+        if refused {
+            world.clock.refuse_next();
+        }
+        world.goes_to("https://mail.example/next");
+        world.goes_to("https://mail.example/later");
+        world.passes(RENEWAL_WAIT * 4);
+        assert!(world.shots() > 1, "refused {refused}: a new picture");
+        world.goes_to("https://mail.example/last");
+        let before = world.shots();
+        world.passes(RENEWAL_WAIT);
+        assert_eq!(world.shots(), before + 1, "refused {refused}");
+        world.passes(RENEWAL_WAIT * 4);
+        woken.push(wakes.load(std::sync::atomic::Ordering::SeqCst));
+    }
+    println!("WAKES with a timer {}, refused once {}", woken[0], woken[1]);
+    assert!(woken[1] <= woken[0], "it doesn't wake the app itself");
+}

@@ -283,15 +283,25 @@ impl AppCoordinator {
         }
         let waits = self.bridge.lock().pin_handoffs.new_waits(&state);
         for wait in waits {
-            let over = move |me: &AppCoordinator| me.renew_picture(&wait);
-            #[cfg(test)]
-            if crate::held_clock_tests::holds() {
-                crate::held_clock_tests::hold_for(self.weak(), RENEWAL_WAIT, over);
-                continue;
+            let due = wait.clone();
+            if !self.after_renewal_wait(move |me| me.renew_picture(&due)) {
+                self.bridge.lock().pin_handoffs.drop_wait(&wait);
             }
-            let token = crate::counted::token();
-            self.later_under("ardia-pin-renewal", token, RENEWAL_WAIT, over);
         }
+    }
+
+    fn after_renewal_wait(&self, over: impl FnOnce(&AppCoordinator) + Send + 'static) -> bool {
+        #[cfg(test)]
+        if crate::held_clock_tests::holds() {
+            let me = self.weak();
+            return crate::held_clock_tests::hold_unless_refused(RENEWAL_WAIT, move || {
+                if let Some(me) = me.upgrade() {
+                    over(&me);
+                }
+            });
+        }
+        let token = crate::counted::token();
+        self.later_under("ardia-pin-renewal", token, RENEWAL_WAIT, over)
     }
 
     fn renew_picture(&self, wait: &(TabId, u64)) {

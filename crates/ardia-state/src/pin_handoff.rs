@@ -330,9 +330,12 @@ impl<P: Clone> PinHandoffs<P> {
         new
     }
 
+    pub fn drop_wait(&mut self, wait: &(TabId, u64)) -> bool {
+        self.waits.get(&wait.0) == Some(&wait.1) && self.waits.remove(&wait.0).is_some()
+    }
+
     pub fn wait_over(&mut self, s: &BrowserState, wait: &(TabId, u64)) -> Option<PictureRequest> {
-        (self.waits.get(&wait.0) == Some(&wait.1)).then_some(())?;
-        self.waits.remove(&wait.0);
+        self.drop_wait(wait).then_some(())?;
         let mut request = self.renewal(s, &wait.0)?;
         request.good_up_to = Some(request.turn.max(wait.1));
         Some(self.ask_picture(request))
@@ -399,11 +402,9 @@ impl<P: Clone> PinHandoffs<P> {
         let still_there = s.tabs.get(&request.copy).is_some_and(|copy| {
             holder_of_page(Some(copy)) == Some(&request.holder) && Place::of(copy) == request.place
         });
-        let newer_shown = self
-            .frames
-            .get(&request.copy)
-            .is_some_and(|frame| frame.turn > request.turn);
-        if !still_there || newer_shown || !renews && self.has_frame_for(request) {
+        let shown = self.frames.get(&request.copy).map(|frame| frame.turn);
+        let replaces = renews || !request.loading && shown < Some(request.turn);
+        if !still_there || shown > Some(request.turn) || !replaces && self.has_frame_for(request) {
             return false;
         }
         self.frames.insert(
@@ -1202,6 +1203,67 @@ mod tests {
     }
 
     #[test]
+    fn a_page_that_finishes_while_its_new_picture_is_taken_is_shown_whole() {
+        let copy = TabId::new("b");
+        let mut wrong = Vec::new();
+        for case in 0..8 {
+            let [first_loads, answered_before, newest_first] = [1, 2, 4].map(|bit| case & bit > 0);
+            let mut s = given_up();
+            edit(&mut s, "a", |t| t.live.loading = first_loads);
+            let mut handoffs = pictured(&s);
+            edit(&mut s, "a", |t| t.live.loading = true);
+            change(&mut handoffs);
+            let half = renew(&mut handoffs, &s);
+            let mut asked = vec![(half, 1)];
+            if answered_before {
+                let (half, picture) = asked.remove(0);
+                assert!(handoffs.picture_answered(&s, &half, picture));
+            }
+            edit(&mut s, "a", |t| t.live.loading = false);
+            change(&mut handoffs);
+            let mut more = 0;
+            for _ in 0..5 {
+                for request in handoffs.missing_pictures(&s) {
+                    asked.push((handoffs.ask_picture(request), 2));
+                    more += 1;
+                }
+                if newest_first {
+                    asked.reverse();
+                }
+                for (request, picture) in asked.drain(..) {
+                    handoffs.picture_answered(&s, &request, picture);
+                }
+                for wait in handoffs.new_waits(&s) {
+                    let request = handoffs.wait_over(&s, &wait).unwrap();
+                    asked.push((request, 2));
+                    more += 1;
+                }
+            }
+            let shown = handoffs.picture_of(&s, &copy);
+            if shown != Some(2) || more > 2 || !asked.is_empty() {
+                let why = format!("first picture while loading: {first_loads}");
+                let how = format!("answered before the end: {answered_before}");
+                let order = format!("newest answer first: {newest_first}");
+                wrong.push(format!("{why}, {how}, {order}: {shown:?}, {more} more"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[test]
+    fn a_wait_without_a_timer_is_given_back_and_a_newer_one_stays() {
+        let s = given_up();
+        let mut handoffs = pictured(&s);
+        change(&mut handoffs);
+        let first = wait(&mut handoffs, &s);
+        assert!(handoffs.drop_wait(&first));
+        let second = wait(&mut handoffs, &s);
+        assert!(!handoffs.drop_wait(&first), "the older one is gone");
+        assert!(handoffs.new_waits(&s).is_empty(), "the newer one stays");
+        assert!(handoffs.wait_over(&s, &second).is_some());
+    }
+
+    #[test]
     fn a_page_behind_another_tab_is_only_pictured_once_it_is_in_front() {
         let mut s = given_up();
         let mut handoffs = pictured(&s);
@@ -1289,9 +1351,11 @@ mod tests {
         let holder = TabId::new("a");
         let copies = ["b", "d"].map(TabId::new);
         let mut checked = 0;
-        for start in 0..7usize.pow(6) {
-            let mut order = start;
+        for start in 0..2 * 7usize.pow(6) {
+            let mut order = start % 7usize.pow(6);
+            let first_loads = order != start;
             let mut s = in_three_windows();
+            edit(&mut s, "a", |t| t.live.loading = first_loads);
             let mut handoffs = PinHandoffs::<(u32, bool)>::default();
             for request in handoffs.missing_pictures(&s) {
                 let request = handoffs.ask_picture(request);
@@ -1338,7 +1402,11 @@ mod tests {
                     asked.push((request, (version, since == version)));
                     last += u32::from(done >= 7);
                 }
-                assert!(handoffs.missing_pictures(&s).is_empty(), "{start}: no wait");
+                let missing = handoffs.missing_pictures(&s);
+                assert!(first_loads || missing.is_empty(), "{start}: no wait");
+                for request in missing {
+                    asked.push((handoffs.ask_picture(request), (version, true)));
+                }
                 let new = handoffs.new_waits(&s);
                 waits.extend(new.into_iter().map(|wait| (wait, version)));
                 assert!(waits.len() < 3, "{start}: two at a time");
@@ -1354,7 +1422,7 @@ mod tests {
             assert!(asked.is_empty() && waits.is_empty(), "{start}: still busy");
             checked += 1;
         }
-        assert_eq!(checked, 117_649);
+        assert_eq!(checked, 235_298);
     }
 
     #[test]
