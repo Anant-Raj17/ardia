@@ -7,14 +7,19 @@ import { requirePackage } from "../lib/packages.cjs";
 
 const { changes, site } = requirePackage("yaml").parse(readFileSync(".github/workflows/checks.yml", "utf8")).jobs;
 const starts = JSON.parse(changes.steps.find((step) => step.id === "filter").env.FILTERS).site;
-const NAMED = /(?:\bfrom\s+|\bimport\s*\(?\s*|\bnew URL\(\s*)["'](\.[^"']+)["']/g;
+const NAMED = /(?:\b(from|import)\s*\(?\s*|\bnew URL\(\s*)["'](\.[^"']+)["']/g;
+const ENDINGS = ["", ".ts", ".tsx", ".mjs", ".js", "/index.ts"];
 const isFile = (path) => statSync(path, { throwIfNoEntry: false })?.isFile() ?? false;
 
 const readFromOutside = () => [...new Set(globSync("apps/site/{astro.config.mjs,{src,scripts}/**/*.{ts,mjs,js,astro}}").flatMap((file) =>
   [...readFileSync(file, "utf8").matchAll(NAMED)]
-    .map(([, path]) => normalize(join(dirname(file), path)).replaceAll("\\", "/"))
-    .filter((path) => !path.startsWith("apps/site/"))
-    .map((path) => [path, `${path}.ts`].find(isFile))
+    .map(([, imports, path]) => ({ imports, path: normalize(join(dirname(file), path)).replaceAll("\\", "/") }))
+    .filter(({ path }) => !path.startsWith("apps/site/"))
+    .map(({ imports, path }) => {
+      const found = ENDINGS.map((ending) => path + ending).find(isFile);
+      assert.ok(found || !imports, `${file} imports ${path}, which no file on disk matches`);
+      return found;
+    })
     .filter(Boolean)))].sort();
 
 test("a site change runs both of the site's type checks", () => {

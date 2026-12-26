@@ -112,7 +112,9 @@ test("Checks scopes a local merge and push without a PR files API or a second ch
   check("push", { before: vault }, ["repo", "vault", "translate"], merge);
   check("push", { before: vault }, all, "");
   check("push", { before: vault, forced: true }, all, merge);
+  const last = git("rev-parse", "HEAD");
   const shared = commit("packages/core/src/other.ts");
+  check("push", { before: last }, ["code", "repo"]);
   commit("apps/site/src/page.astro");
   check("push", { before: shared }, ["repo", "site"]);
   const page = git("rev-parse", "HEAD");
