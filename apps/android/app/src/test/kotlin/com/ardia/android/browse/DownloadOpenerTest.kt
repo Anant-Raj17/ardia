@@ -268,9 +268,15 @@ class DownloadOpenerTest {
         assertEquals(listOf("This file isn\u2019t in Downloads anymore"), notices)
         stored("report (1).pdf", 21, addedSeconds = 101)
         assertEquals("its own file wins", "21", opensAs(old, listOf(new, old)))
-        media.files -= "report (1).pdf"
+        val next = downloaded("report (1).pdf", 98, 105)
+        assertNull("the file of another row", opensAs(old, listOf(new, next, old)))
         stored("report.pdf", 20, addedSeconds = 9_000)
-        assertEquals("a file whose time changed still opens", "20", opensAs(old, listOf(new, old)))
+        assertEquals("a file whose time changed still opens", "20", opensAs(old, listOf(new, next, old)))
+        val right = downloaded("report.pdf", 111, 115)
+        stored("report.pdf", 22, addedSeconds = 110)
+        assertEquals("22", opensAs(right, listOf(right, old)))
+        media.files -= "report (1).pdf"
+        assertNull("one right after the other", opensAs(old, listOf(right, old)))
     }
 
     @Test

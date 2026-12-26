@@ -66,20 +66,18 @@ pub enum DownloadsChange {
     Reset,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SavedFile {
-    Named { index: u32 },
-    Alike { index: u32 },
-    Gone,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredFile {
+    pub name: String,
+    pub made_ms: i64,
 }
 
 const CLOCK_SLACK_MS: i64 = 1000;
 
-#[must_use]
-pub fn made_during(record: &DownloadRecord, made_ms: i64) -> bool {
-    record.finished_ms.is_some_and(|finished| {
-        made_ms >= record.started_ms.saturating_sub(CLOCK_SLACK_MS)
-            && made_ms <= finished.saturating_add(CLOCK_SLACK_MS)
+fn made_during(row: &DownloadRecord, file: &StoredFile) -> bool {
+    row.finished_ms.is_some_and(|finished| {
+        file.made_ms >= row.started_ms.saturating_sub(CLOCK_SLACK_MS)
+            && file.made_ms <= finished.saturating_add(CLOCK_SLACK_MS)
     })
 }
 
@@ -87,29 +85,36 @@ pub fn made_during(record: &DownloadRecord, made_ms: i64) -> bool {
 pub fn saved_file(
     record: &DownloadRecord,
     listed: &[DownloadRecord],
-    named_made_ms: &[i64],
-    alike_made_ms: &[i64],
-) -> SavedFile {
-    let mine = |made: &i64| made_during(record, *made);
-    let anothers = |made: &i64| {
+    files: &[StoredFile],
+) -> Option<u32> {
+    let fits = |file: &StoredFile| made_during(record, file);
+    let anothers = |file: &StoredFile| {
+        let name = clean_file_name(&file.name);
+        let later =
+            |row: &DownloadRecord| (row.started_ms, &row.id) > (record.started_ms, &record.id);
         listed.iter().any(|row| {
             row.id != record.id
                 && row.state == DownloadState::Finished
-                && row.file_name == record.file_name
-                && made_during(row, *made)
+                && row.file_name == name
+                && made_during(row, file)
+                && (record.file_name != name || !fits(file) || later(row))
         })
     };
-    let at = |index: Option<usize>| index.and_then(|index| u32::try_from(index).ok());
-    if let Some(index) = at(named_made_ms.iter().position(mine)) {
-        return SavedFile::Named { index };
+    let mut named = Vec::new();
+    let mut alike = Vec::new();
+    for (index, file) in files.iter().enumerate().filter(|(_, f)| !anothers(f)) {
+        if file.name == record.file_name {
+            named.push((index, fits(file)));
+        } else if fits(file) {
+            alike.push(index);
+        }
     }
-    if alike_made_ms.iter().filter(|made| mine(made)).count() == 1
-        && let Some(index) = at(alike_made_ms.iter().position(mine))
-    {
-        return SavedFile::Alike { index };
-    }
-    let unclaimed = named_made_ms.iter().position(|made| !anothers(made));
-    at(unclaimed).map_or(SavedFile::Gone, |index| SavedFile::Named { index })
+    let mine = named.iter().find(|(_, fits)| *fits).or(named.first());
+    let found = match (mine, alike.as_slice()) {
+        (Some((index, _)), _) | (None, [index]) => *index,
+        _ => return None,
+    };
+    u32::try_from(found).ok()
 }
 
 fn from_row(row: &Row<'_>) -> rusqlite::Result<DownloadRecord> {

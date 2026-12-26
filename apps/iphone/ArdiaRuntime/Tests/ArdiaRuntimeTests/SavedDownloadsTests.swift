@@ -47,9 +47,8 @@ import Testing
     }
   }
 
-  @Test func theFileMadeDuringTheDownloadWins() throws {
-    #expect(try listed([Saved(name: "a  b.txt"), Saved(name: "a b.txt", createdAt: 900)], recordedAs: "a b.txt") == "a  b.txt")
-    #expect(try listed([Saved(name: "a  b.txt", createdAt: 500), Saved(name: "a b.txt", createdAt: 900)], recordedAs: "a b.txt") == "a b.txt")
+  @Test func theFileThatHasTheNameWins() throws {
+    #expect(try listed([Saved(name: "a  b.txt"), Saved(name: "a b.txt", createdAt: 900)], recordedAs: "a b.txt") == "a b.txt")
     #expect(try listed([Saved(name: "a b.txt")], recordedAs: "a b.txt", state: .failed) == nil)
   }
 
@@ -63,6 +62,8 @@ import Testing
     let rows = [Self.row("report.pdf", id: "new", from: 500, to: 510), Self.row("report.pdf", id: "old", from: 100, to: 110)]
     #expect(try opened([Saved(name: "report.pdf", createdAt: 505)], rows: rows) == ["report.pdf", nil])
     #expect(try opened([Saved(name: "report.pdf", createdAt: 9_000)], rows: rows) == ["report.pdf", "report.pdf"], "restored files still open")
+    let next = [Self.row("report.pdf", id: "new", from: 111, to: 115), rows[1]]
+    #expect(try opened([Saved(name: "report.pdf", createdAt: 110.5)], rows: next) == ["report.pdf", nil], "one right after the other")
     let failed = [Self.row("report.pdf", id: "new", from: 500, to: 510, state: .failed), rows[1]]
     #expect(try opened([Saved(name: "report.pdf", createdAt: 505)], rows: failed) == [nil, "report.pdf"])
   }

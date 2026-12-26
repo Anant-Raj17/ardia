@@ -13,9 +13,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.ardia.browser.DownloadRules
 import com.ardia.mobile.DownloadRecord
-import com.ardia.mobile.SavedFile
+import com.ardia.mobile.StoredFile
 import com.ardia.mobile.cleanFileName
-import com.ardia.mobile.madeDuring
 import com.ardia.mobile.savedFile
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -73,34 +72,29 @@ private fun viewing(resolver: ContentResolver, record: DownloadRecord, listed: L
         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
 }
 
-private data class StoredFile(val uri: Uri, val name: String, val addedMs: Long)
+private data class FoundFile(val uri: Uri, val name: String, val addedMs: Long)
 
 private val numbered = Regex("^(.*) \\(\\d+\\)(\\.[^.]*)?$")
 
 private fun locate(resolver: ContentResolver, record: DownloadRecord, listed: List<DownloadRecord>): Uri? = runCatching {
-    val named = savedFiles(resolver, "${MediaStore.MediaColumns.DISPLAY_NAME} = ?", arrayOf(record.fileName))
-    val alike = if (named.any { madeDuring(record, it.addedMs) }) emptyList() else savedFiles(resolver, null, null).filter { it !in named && it.isCalled(record.fileName) }
-    val sameName = listed.filter { it.fileName == record.fileName }
-    when (val found = savedFile(record, sameName, named.map { it.addedMs }, alike.map { it.addedMs })) {
-        is SavedFile.Named -> named[found.index.toInt()].uri
-        is SavedFile.Alike -> alike[found.index.toInt()].uri
-        SavedFile.Gone -> null
-    }
+    fun mine(files: List<FoundFile>) = savedFile(record, listed, files.map { StoredFile(it.name, it.addedMs) })?.let { files[it.toInt()].uri }
+    mine(savedFiles(resolver, "${MediaStore.MediaColumns.DISPLAY_NAME} = ?", arrayOf(record.fileName)))
+        ?: mine(savedFiles(resolver, null, null).filter { it.isCalled(record.fileName) })
 }.getOrNull()
 
-private fun StoredFile.isCalled(saved: String): Boolean {
+private fun FoundFile.isCalled(saved: String): Boolean {
     if (cleanFileName(name) == saved) return true
     val (stem, ending) = numbered.find(name)?.destructured ?: return false
     return cleanFileName(stem + ending).equals(saved, ignoreCase = true)
 }
 
-private fun savedFiles(resolver: ContentResolver, selection: String?, arguments: Array<String>?): List<StoredFile> {
+private fun savedFiles(resolver: ContentResolver, selection: String?, arguments: Array<String>?): List<FoundFile> {
     val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
     val columns = arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.DATE_ADDED)
     return resolver.query(collection, columns, selection, arguments, "${MediaStore.MediaColumns.DATE_ADDED} DESC")?.use { cursor ->
         buildList {
             while (cursor.moveToNext()) {
-                add(StoredFile(ContentUris.withAppendedId(collection, cursor.getLong(0)), cursor.getString(1).orEmpty(), cursor.getLong(2) * 1000))
+                add(FoundFile(ContentUris.withAppendedId(collection, cursor.getLong(0)), cursor.getString(1).orEmpty(), cursor.getLong(2) * 1000))
             }
         }
     }.orEmpty()
