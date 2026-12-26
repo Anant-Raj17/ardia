@@ -33,15 +33,17 @@ def at_once(work, items, workers):
     return [future.result(timeout=0) for future in futures]
 
 
-def write(stream, text="", patient=False):
+def write(stream, text=""):
     def work():
         with contextlib.suppress(OSError, ValueError):
             stream.write(text)
             stream.flush()
 
+    if signal.getsignal(signal.SIGTERM) is not keep_stopping:
+        return work()
     writer = threading.Thread(target=work, daemon=True)
     writer.start()
-    writer.join(None if patient else FLUSH_SECONDS)
+    writer.join(FLUSH_SECONDS)
 
 
 @functools.cache

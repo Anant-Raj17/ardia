@@ -397,6 +397,27 @@ os.environ["PATH"] = str(tmp / "nothing")
 time.sleep(40)`, { stop: "SIGTERM", wakes: true });
 });
 
+test("a short command waits for a slow reader of its warning and then ends well", { skip: process.platform !== "linux" }, async (t) => {
+  const tmp = mkdtempSync(join(tmpdir(), "interruptible-"));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+  const [script, full, status] = ["short.py", "full", "status"].map((name) => join(tmp, name));
+  writeFileSync(script, `
+import os, pathlib, sys, types
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import interruptible
+interruptible.FLUSH_SECONDS = 0.2
+interruptible.ctypes.CDLL = lambda *_, **__: types.SimpleNamespace(prctl=lambda *_: -1)
+writes = 2
+${STUCK_OUTPUTS["its output is stuck"].trim()}
+pathlib.Path(sys.argv[2]).touch()
+interruptible.run(lambda: None)
+`);
+  const { stdout } = await execFile("sh", ["-c", '{ python3 "$1" "$2" "$3"; echo $? > "$4"; } 2>&1 >/dev/null | { while [ ! -e "$3" ]; do sleep 0.05; done; sleep 3; cat; }', "sh", script, join(root, "scripts/linux"), full, status], { maxBuffer: 2 ** 24, timeout: 20_000 });
+  assert.match(stdout.replaceAll("\0", ""), /^the kernel won't hand over orphans \(.+\), so .+\n$/);
+  assert.equal(readFileSync(status, "utf8"), "0\n");
+});
+
 for (const [error, said] of [['SystemExit("bad argument")', /^bad argument\nexiting\n$/], ['ValueError("bad value")', /ValueError: bad value\nexiting\n$/]])
   test(`a SIGTERM while the script exits with a ${error.split("(")[0]} ends it as it would any other`, { skip }, async (t) => {
     const { output } = await interrupted(t, `

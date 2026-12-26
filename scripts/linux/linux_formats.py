@@ -943,9 +943,9 @@ def run_flatpak_builder(command):
             if FLATPAK_BUILDER_PROGRESS.match(line):
                 print(f'flatpak-builder: {line.rstrip()}', file=sys.stderr, flush=True)
         wait_for_exit(builder)
-    except BaseException as error:
+    except BaseException:
         stop_flatpak_builder(builder)
-        interruptible.write(sys.stderr, ''.join(lines), patient=not isinstance(error, KeyboardInterrupt))
+        interruptible.write(sys.stderr, ''.join(lines))
         raise
     output = ''.join(lines)
     if builder.returncode != 0:
