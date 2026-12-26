@@ -33,7 +33,17 @@ utils:
       - has:
           field: alternative
           regex: ^\{\s*continue;?\s*\}$
+  names-a-result:
+    has:
+      field: type
+      regex: ^(\w+::)*Result<
+    any:
+      - has:
+          field: value
+          regex: \.collect\(\)$
   holds-the-listing:
+    not:
+      matches: names-a-result
     has:
       field: value
       all:
@@ -42,9 +52,15 @@ utils:
             regex: \.collect::<(\w+::)*Result<
   keeps-the-result:
     all:
-      - has:
-          field: value
-          regex: read_dir\([\s\S]*\.collect::<(\w+::)*Result<[^();]*>\(\)(\.map_err\([^;?]*\))?\)*$
+      - any:
+          - has:
+              field: value
+              regex: read_dir\([\s\S]*\.collect::<(\w+::)*Result<[^();]*>\(\)(\.map_err\([^;?]*\))?\)*$
+          - all:
+              - matches: names-a-result
+              - has:
+                  field: value
+                  regex: read_dir\(
       - has:
           field: pattern
           regex: ^(mut\s+)?\w+$
@@ -71,19 +87,27 @@ utils:
     kind: let_declaration
     matches: names-the-listing
   adapts-the-list:
+    not:
+      matches: names-a-result
     has:
       field: value
       all:
-        - regex: ^\w+(\s*\.(by_ref|chain|filter|fuse|inspect|into_iter|peekable|skip|skip_while|step_by|take|take_while)\([^;]*\))+$
+        - regex: ^\w+(\s*\.(by_ref|chain|collect|filter|fuse|inspect|into_iter|peekable|skip|skip_while|step_by|take|take_while)(::<[^;]*>)?\([^;]*\))+$
+        - not:
+            regex: \.collect::<(\w+::)*Result<
         - has:
             stopBy: end
             kind: identifier
             pattern: $LIST
   adapts-the-listing:
+    not:
+      matches: names-a-result
     has:
       field: value
       all:
-        - regex: ^\w+(\s*\.(by_ref|chain|filter|fuse|inspect|into_iter|peekable|skip|skip_while|step_by|take|take_while)\([^;]*\))+$
+        - regex: ^\w+(\s*\.(by_ref|chain|collect|filter|fuse|inspect|into_iter|peekable|skip|skip_while|step_by|take|take_while)(::<[^;]*>)?\([^;]*\))+$
+        - not:
+            regex: \.collect::<(\w+::)*Result<
         - has:
             stopBy: end
             kind: identifier
@@ -142,9 +166,10 @@ utils:
               any:
                 - pattern: $LISTING
                   kind: identifier
-                - pattern: $LISTING?
                 - all:
-                    - regex: ^\w+(\s*\.(by_ref|chain|filter|fuse|inspect|into_iter|peekable|skip|skip_while|step_by|take|take_while)\([^;]*\))+$
+                    - regex: ^\w+\??(\s*\.(by_ref|chain|collect|filter|fuse|inspect|into_iter|peekable|skip|skip_while|step_by|take|take_while|context|expect|map_err|ok|ok_or|ok_or_else|unwrap|unwrap_or_default|with_context)(::<[^;]*>)?\([^;]*\)\??)*$
+                    - not:
+                        regex: \.collect::<(\w+::)*Result<
                     - has:
                         stopBy: end
                         kind: identifier
