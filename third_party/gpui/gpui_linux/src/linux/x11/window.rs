@@ -1256,6 +1256,7 @@ impl X11WindowStatePtr {
             let was_fullscreen = state.fullscreen;
             let before = state.geometry_mode();
             let maximized_changed = self.read_wm_properties(&mut state)?;
+            log::info!("Q25 state maximized_changed={maximized_changed}");
             let fullscreen_changed = state.fullscreen != was_fullscreen;
             if maximized_changed || fullscreen_changed {
                 state.mode_property_changed(before);
@@ -1616,6 +1617,7 @@ impl X11WindowStatePtr {
             Some(_) => state.bounds.origin,
         };
         state.bounds = Bounds::new(origin, bounds.size);
+        log::info!("Q25 bounds {:?} gpu {gpu_size:?} counter={} synthetic={synthetic}", state.bounds, state.last_sync_counter.is_some());
         let bounds = state.bounds;
         state.placement.configure(bounds);
 
@@ -1737,6 +1739,7 @@ impl X11Window {
             .shape_window(renderer.viewport_size(), scene.client_corner_radii);
         renderer.set_window_shaped(self.0.native_views.shapes_native_window());
         let drew = renderer.draw(scene);
+        log::info!("Q25 drew={drew} {:?}", renderer.viewport_size());
         self.0.frame_demand.record_draw(drew);
 
         if renderer.needs_redraw() {
