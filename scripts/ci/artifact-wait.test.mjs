@@ -23,8 +23,11 @@ const play = async (steps, listing) => {
   let now = START;
   let looks = 0;
   let failure = "";
-  const list = () => listing(looks++, (now - START) / 1000).map((name) => ({ name, created_at: "2026-12-26T10:00:00Z" }));
-  const fetch = async () => ({ ok: true, json: async () => ({ artifacts: list() }) });
+  const list = () => listing(looks++)?.map((name) => ({ name, created_at: "2026-12-26T10:00:00Z" }));
+  const fetch = async () => {
+    const artifacts = list();
+    return artifacts ? { ok: true, json: async () => ({ artifacts }) } : { ok: false, status: 503 };
+  };
   for (const step of steps.slice(steps.findIndex(lists))) {
     if (!lists(step) && !step.uses?.startsWith("actions/download-artifact@")) break;
     const met = new Function("steps", "env", `return Boolean(${String(step.if ?? true).replace(/steps\.([\w-]+)/g, 'steps["$1"]')});`)(outcomes, { PACKAGE_BUILD: "true" });
@@ -67,6 +70,9 @@ test("every job that waits for another job's artifact gets a second download", a
 
     const unsteady = await play(steps, (look) => ([1, 4, 7].includes(look) ? [] : [bins]));
     assert.deepEqual([unsteady.failure, unsteady.looks], ["", 14], `${id} starts counting again after every miss`);
+
+    const refused = await play(steps, (look) => (look === 1 ? [] : look === 6 ? null : [bins]));
+    assert.deepEqual([refused.failure, refused.looks], ["", 13], `${id} starts counting again after a listing that failed`);
 
     const gone = await play(steps, (look) => (look === 0 ? [bins] : []));
     assert.deepEqual(gone.ran, ["wait ok", "download failed", "wait failed"], `${id} doesn't pass without the artifact`);

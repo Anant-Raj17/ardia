@@ -1492,6 +1492,7 @@ jobs:
                 seen = artifacts.some((artifact) => artifact.name === process.env.BINS && usable(artifact)) ? seen + 1 : 0;
                 if (seen >= Number(process.env.LOOKS)) return;
               } catch (error) {
+                seen = 0;
                 core.info(`Could not list this run's artifacts: ${error.message}`);
               }
               if (Date.now() >= deadline) return core.setFailed(`${process.env.BINS} didn't arrive in ${process.env.WAIT_MINUTES} minutes. If its build passed over a day ago, re-run all jobs.`);
