@@ -17,19 +17,16 @@ fn limits_from(now: Instant, sync_wait: Duration, quit_by: Option<Instant>) -> (
 impl AppCoordinator {
     pub fn stop_extras_by(&self, deadline: Instant) -> bool {
         let Some(app) = self.weak().upgrade() else {
-            return self.stop_extras_here(deadline);
+            return false;
         };
         let scope = crate::control_scope::ControlScope::current();
         let mut stops = Stops::new();
-        let started = stops.stop_on_a_thread("ardia-quit-extras", move || {
+        stops.stop_on_a_thread("ardia-quit-extras", move || {
             let ended = scope.run(|| app.stop_extras_here(deadline));
             drop(app);
             ended
         });
-        if !started {
-            return self.stop_extras_here(deadline);
-        }
-        let ended = stops.ended_by(deadline);
+        let ended = stops.ended_by(deadline) || self.extras_stop.left_running_by(deadline);
         if !ended {
             log::warn!(
                 "the quit goes on while plugins, folder watchers or the control socket may still be stopping"

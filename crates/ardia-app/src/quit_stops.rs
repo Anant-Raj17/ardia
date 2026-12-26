@@ -25,25 +25,27 @@ impl Stops {
         &mut self,
         name: &'static str,
         stop: impl FnOnce() -> bool + Send + 'static,
-    ) -> bool {
+    ) {
         self.ask(stop, |job| {
             crate::counted::thread_under(name, crate::counted::token(), job)
-        })
+        });
     }
 
     fn ask(
         &mut self,
         stop: impl FnOnce() -> bool + Send + 'static,
         start: impl FnOnce(Job) -> std::io::Result<()>,
-    ) -> bool {
+    ) {
         let ended = self.ended.clone();
         self.asked += 1;
-        start(Box::new(move || {
+        let started = start(Box::new(move || {
             if stop() {
                 let _ = ended.send(());
             }
-        }))
-        .is_ok()
+        }));
+        if let Err(problem) = started {
+            log::warn!("no thread started to stop something at quit: {problem}");
+        }
     }
 
     pub(crate) fn ended_by(self, deadline: Instant) -> bool {
@@ -69,6 +71,10 @@ impl OneStopAtATime {
         let ended = stop();
         *left_running = before || !ended;
         !*left_running
+    }
+
+    pub(crate) fn left_running_by(&self, deadline: Instant) -> bool {
+        self.stop_by(deadline, || false)
     }
 }
 
@@ -123,7 +129,7 @@ mod tests {
         for (how, runs) in hows.iter().copied().zip(&runs) {
             let runs = Arc::clone(runs);
             let mut started = None;
-            let answer = stops.ask(
+            stops.ask(
                 move || stop_service(how, &runs),
                 |job| {
                     if how == Stop::NeverStarts {
@@ -133,7 +139,6 @@ mod tests {
                     Ok(())
                 },
             );
-            assert_eq!(answer, how != Stop::NeverStarts);
             jobs.push(started);
         }
         let mut in_order = order.into_iter().filter(|at| *at < hows.len());
@@ -171,6 +176,32 @@ mod tests {
             }
         }
         assert_eq!(said, [1854, 24]);
+    }
+
+    #[test]
+    fn a_quit_without_a_thread_waits_for_the_stop_already_under_way() {
+        let one = &OneStopAtATime::default();
+        let (inside, began) = channel();
+        let (finish, finishing) = channel::<()>();
+        let saved = &AtomicBool::new(false);
+        std::thread::scope(move |scope| {
+            scope.spawn(move || {
+                one.stop_by(Instant::now() + Duration::from_secs(60), || {
+                    inside.send(()).unwrap();
+                    finishing.recv().unwrap();
+                    saved.store(true, Ordering::Release);
+                    true
+                })
+            });
+            began.recv().unwrap();
+            assert!(!one.left_running_by(Instant::now()), "no time left");
+            finish.send(()).unwrap();
+            assert!(!one.left_running_by(Instant::now() + Duration::from_secs(60)));
+            assert!(
+                saved.load(Ordering::Acquire),
+                "it left before the save was done"
+            );
+        });
     }
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]

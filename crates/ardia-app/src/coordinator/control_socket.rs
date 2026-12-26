@@ -2,7 +2,7 @@ use std::mem::ManuallyDrop;
 use std::sync::Arc;
 
 use super::AppCoordinator;
-use crate::quit_stops::Stops;
+use crate::quit_stops::{OneStopAtATime, Stops};
 
 const CONTROL_SOCKET_RETRY: std::time::Duration = std::time::Duration::from_millis(500);
 const CONTROL_SOCKET_RETRIES: u32 = 20;
@@ -49,6 +49,7 @@ impl Default for ControlSocketSlot {
 pub(super) struct ControlSocket {
     slot: parking_lot::Mutex<ControlSocketSlot>,
     start: parking_lot::Mutex<()>,
+    stop: OneStopAtATime,
 }
 
 impl AppCoordinator {
@@ -244,16 +245,18 @@ impl AppCoordinator {
     }
 
     pub fn stop_control_socket_by(&self, deadline: std::time::Instant) -> bool {
-        let Some(server) = self.take_control_server() else {
-            return true;
-        };
-        let server = ManuallyDrop::new(server);
-        let mut stops = Stops::new();
-        stops.stop_on_a_thread("ardia-control-stop", move || {
-            drop(ManuallyDrop::into_inner(server));
-            true
+        let ended = self.control_socket.stop.stop_by(deadline, || {
+            let Some(server) = self.take_control_server() else {
+                return true;
+            };
+            let server = ManuallyDrop::new(server);
+            let mut stops = Stops::new();
+            stops.stop_on_a_thread("ardia-control-stop", move || {
+                drop(ManuallyDrop::into_inner(server));
+                true
+            });
+            stops.ended_by(deadline)
         });
-        let ended = stops.ended_by(deadline);
         if !ended {
             log::warn!("the control socket was still stopping at the end of the quit");
         }

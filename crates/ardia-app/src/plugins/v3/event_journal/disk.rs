@@ -250,11 +250,11 @@ impl EventJournal {
         if started {
             send(&inner, op);
             drop(inner);
-            self.flush_until(deadline)
+            self.flush_until(deadline) && !self.disk.owes()
         } else {
             drop(inner);
             self.disk.save_owed_here(op);
-            written
+            written && !self.disk.owes()
         }
     }
 }

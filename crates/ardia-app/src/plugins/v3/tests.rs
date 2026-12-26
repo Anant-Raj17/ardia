@@ -1461,6 +1461,25 @@ fn closing_says_when_a_save_still_runs_at_the_limit() {
 }
 
 #[test]
+fn work_offered_after_the_extension_worker_stopped_is_refused_and_never_runs() {
+    for had_work in [false, true] {
+        let lane = super::lane::Lane::new();
+        let (tell, told) = std::sync::mpsc::channel();
+        if had_work {
+            let tell = tell.clone();
+            assert!(lane.push(Box::new(move || tell.send("before").unwrap())));
+        }
+        lane.stop();
+        assert!(!lane.push(Box::new(move || tell.send("after").unwrap())));
+        assert!(lane.settle(WAIT));
+        assert_eq!(
+            told.iter().collect::<Vec<_>>(),
+            vec!["before"; usize::from(had_work)]
+        );
+    }
+}
+
+#[test]
 fn closing_says_when_an_extension_is_still_being_copied_and_never_waits_for_it() {
     let world = World::new();
     let (release, held) = std::sync::mpsc::channel::<()>();

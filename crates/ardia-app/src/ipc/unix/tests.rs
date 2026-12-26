@@ -573,12 +573,12 @@ fn a_quit_leaves_a_control_socket_behind_that_is_still_stopping_at_the_limit() {
                 let limit = Instant::now() + Duration::from_millis(100);
                 let _ = stopped.send(quitting.stop_control_socket_by(limit));
             });
-            answer.recv_timeout(Duration::from_secs(20))
+            let first = answer.recv_timeout(Duration::from_secs(20));
+            (first, app.stop_control_socket_by(Instant::now()))
         })
     });
-    assert_eq!(answer, Ok(false), "the quit waits without a limit");
-    let far = Instant::now() + Duration::from_secs(60);
-    assert!(app.stop_control_socket_by(far), "no server is left to stop");
+    assert_eq!(answer.0, Ok(false), "the quit waits without a limit");
+    assert!(!answer.1, "a second stop forgets the one still running");
 }
 
 #[test]
