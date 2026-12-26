@@ -2,6 +2,7 @@ use std::time::SystemTime;
 
 use super::saved_lists::SavedList;
 use super::*;
+use crate::page::private_base;
 
 const MOST_PRIVATE_BYTES: usize = 64 * 1024 * 1024;
 
@@ -51,14 +52,9 @@ impl PrivateLists {
         self.lists.retain(|tab, _| open(tab));
     }
 
-    fn end_session(&mut self, base: &str) {
-        self.lists
-            .retain(|_, kept| crate::page::private_base(&kept.profile) != base);
-    }
-
-    fn clear(&mut self, profile: &str, since: Option<SystemTime>) {
+    fn clear(&mut self, base: &str, since: Option<SystemTime>) {
         self.lists.retain(|_, kept| {
-            kept.profile != profile || since.is_some_and(|since| kept.saved < since)
+            private_base(&kept.profile) != base || since.is_some_and(|since| kept.saved < since)
         });
     }
 }
@@ -71,14 +67,21 @@ fn with_lists<T>(ask: impl FnOnce(&mut PrivateLists) -> T) -> T {
     PRIVATE_LISTS.with(|lists| ask(&mut lists.borrow_mut()))
 }
 
+pub(super) fn session(profile: &str) -> String {
+    format!("private@{}", private_base(profile))
+}
+
 pub(super) fn keep_as_it_closes(delegate: &PageDelegate) {
-    if !known_safety(delegate, |s| s.private).unwrap_or(false) {
+    let profile = delegate.ivars().profile.borrow().clone();
+    let current = known_safety(delegate, |s| {
+        s.private && s.history_generation == open_history(&profile)
+    });
+    if !current.unwrap_or(false) {
         return;
     }
     let tab = delegate.ivars().tab.borrow().clone();
     let list = delegate.web().and_then(|web| live_history(&web));
     if let (Some(tab), Some(list)) = (tab, list) {
-        let profile = delegate.ivars().profile.borrow().clone();
         with_lists(|lists| lists.keep(tab, profile, SystemTime::now(), list));
     }
 }
@@ -91,12 +94,12 @@ pub(super) fn retain_open(open: impl Fn(&TabId) -> bool) {
     with_lists(|lists| lists.retain_open(open));
 }
 
-pub(super) fn end_session(base: &str) {
-    with_lists(|lists| lists.end_session(base));
-}
-
-pub(super) fn clear(profile: &str, since: Option<SystemTime>) {
-    with_lists(|lists| lists.clear(profile, since));
+pub(super) fn clear(profile: &str, since_ms: Option<f64>) {
+    let since = since_ms
+        .and_then(|ms| std::time::Duration::try_from_secs_f64(ms / 1000.0).ok())
+        .and_then(|since| SystemTime::UNIX_EPOCH.checked_add(since));
+    forget_open_history(&session(profile));
+    with_lists(|lists| lists.clear(private_base(profile), since));
 }
 
 #[cfg(test)]
@@ -153,16 +156,16 @@ mod tests {
                         of_b = Some(at);
                     }
                     "window ends" => {
-                        lists.end_session("Default");
+                        lists.clear("Default", None);
                         of_a = None;
                     }
                     "clear" => {
-                        lists.clear(second, None);
+                        lists.clear("Work", None);
                         of_b = None;
                     }
                     _ => {
                         let since = at.saturating_sub(2);
-                        lists.clear(second, Some(moment(since)));
+                        lists.clear("Work", Some(moment(since)));
                         of_b = of_b.filter(|saved| *saved < since);
                     }
                 }

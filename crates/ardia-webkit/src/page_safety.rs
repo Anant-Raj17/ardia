@@ -2676,9 +2676,14 @@ pub fn set_history_dir(dir: Option<PathBuf>) {
 }
 
 fn history_folder(profile: &str) -> Option<PathBuf> {
+    let session = if profile.contains('@') {
+        private_lists::session(profile)
+    } else {
+        profile.to_owned()
+    };
     HISTORY_DIR.with(|h| h.borrow().clone()).map(|dir| {
         dir.join("WebKit Tab History")
-            .join(format!("p{}", text::hex_upper(profile)))
+            .join(format!("p{}", text::hex_upper(&session)))
     })
 }
 
@@ -3040,11 +3045,19 @@ fn history_generation(folder: &std::path::Path) -> u64 {
         .unwrap_or(0)
 }
 
+fn forget_open_history(profile: &str) {
+    if let (Some(folder), Ok(mut writes)) = (history_folder(profile), history_writes().lock()) {
+        *writes.generations.entry(folder).or_insert(0) += 1;
+    }
+}
+
+fn open_history(profile: &str) -> u64 {
+    history_folder(profile).map_or(0, |folder| history_generation(&folder))
+}
+
 fn stamp_history(delegate: &PageDelegate) {
     let profile = delegate.ivars().profile.borrow().clone();
-    let generation = history_folder(&profile)
-        .map(|folder| history_generation(&folder))
-        .unwrap_or(0);
+    let generation = open_history(&profile);
     with_safety(delegate, |s| s.history_generation = generation);
 }
 
@@ -3079,7 +3092,6 @@ fn clear_history(profile: &str, since_ms: Option<f64>, done: Box<dyn FnOnce(bool
             }
         },
     };
-    private_lists::clear(profile, cutoff);
     let delegates: Vec<Retained<PageDelegate>> = PAGES.with(|pages| {
         pages
             .borrow()
