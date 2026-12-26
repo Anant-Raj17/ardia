@@ -1372,6 +1372,15 @@ test("on Windows the Agent check workflow uses the MSVC toolchain, lld-link, and
   assert.match(stepWith(/Add-MpPreference/), /if: runner\.os == 'Windows'/);
 });
 
+test("on windows-arm the Agent check workflow closes Windows' setup screen before the command, and only there", () => {
+  const step = stepWith(/clear-windows-desktop\.ps1/);
+  assert.match(step, /^        if: inputs\.runner == 'windows-arm'\n        continue-on-error: true\n        timeout-minutes: 2\n        shell: powershell$/m);
+  assert.equal(workflowSteps.indexOf(step) + 1, workflowSteps.findIndex((next) => /^      - name: Run\n/.test(next)), "it runs right before the command");
+  const script = readFileSync(join(here, "..", "ci", "clear-windows-desktop.ps1"), "utf8");
+  assert.match(script, /-Name DisablePrivacyExperience -Value 1/, "the screen doesn't come back");
+  assert.match(script, /for \(\$look = 0; \$look -lt 60 /, "it gives up in half a minute");
+});
+
 test("windows and both pinned Ubuntus skip Blacksmith caches and agent-check never writes a cache or commits a sticky disk", () => {
   assert.doesNotMatch(workflowText, /id: windows-cache\b|gpui-windows-v4-rust-|gpui-linux-v3|gpui-ubuntu-2404-dev-packages/, "agent-check skips dead and cross-provider caches");
   assert.doesNotMatch(workflowText, /actions\/cache\/save@|rust-cache-save/, "the Agent check workflow never writes a cache");
