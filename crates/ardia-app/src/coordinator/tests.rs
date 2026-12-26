@@ -1064,6 +1064,7 @@ fn comes_forward(app: &AppCoordinator) -> Vec<Option<WindowId>> {
 
 #[test]
 fn a_quit_that_waits_for_an_answer_brings_its_question_forward() {
+    let _unanswered = crate::close_warnings::WarningCaptureGuard::new();
     let (app, mock) = plain_app();
     let window = open_window(&app, WindowKind::Main, None, None);
     app.pump();
