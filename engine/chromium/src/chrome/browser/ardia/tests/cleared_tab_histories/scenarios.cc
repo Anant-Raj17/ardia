@@ -73,6 +73,15 @@ struct World {
     });
   }
 
+  void CheckNewFilesAreThere(const std::string& steps) const {
+    for (const auto& [path, data] : kept) {
+      if (!base::g_disk.files.contains(path)) {
+        std::fprintf(stderr, "a new file was deleted: %s\n", steps.c_str());
+        assert(false);
+      }
+    }
+  }
+
   void Check(const std::string& steps) const {
     for (const auto& [path, data] : kept) {
       auto found = base::g_disk.files.find(path);
@@ -128,7 +137,11 @@ void EveryOrderOfSavesClearsRestartsAndFailures() {
       switch (step) {
         case 's': world.Save(); break;
         case 'c': world.Clear(); break;
-        case 'r': forgotten = world.unrecorded; world.Restart(); break;
+        case 'r':
+          forgotten = world.unrecorded;
+          world.Restart();
+          world.CheckNewFilesAreThere(steps);
+          break;
         case 't': world.Retry(); break;
         case 'd': Toggle(base::g_disk.stuck, kFirst); break;
         case 'l': Toggle(base::g_disk.locked, kFirst); break;
@@ -195,14 +208,42 @@ void ItWaitsLongerEachTimeAndANewerClearTakesOver() {
 }
 
 void ADeletedProfileIsNotBroughtBack() {
-  World world;
-  world.Save();
-  base::g_disk.stuck.insert(kFirst);
-  world.Clear();
-  base::g_disk = {};
-  base::g_disk.profile_exists = false;
-  world.Retry();
-  assert(!base::g_disk.profile_exists && base::g_disk.files.empty() && World::Later().empty());
+  for (bool while_it_tries : {false, true}) {
+    World world;
+    world.Save();
+    base::g_disk.stuck.insert(kFirst);
+    world.Clear();
+    if (while_it_tries) {
+      base::g_disk.profile_goes_after_a_look = true;
+    } else {
+      base::g_disk = {};
+      base::g_disk.profile_exists = false;
+    }
+    world.Retry();
+    world.Retry();
+    assert(!base::g_disk.profile_exists && base::g_disk.files.empty() && World::Later().empty());
+  }
+}
+
+void NewFilesShowALaterClearThatCouldNotBeWritten() {
+  for (bool unreadable : {false, true}) {
+    World world;
+    world.Save();
+    base::g_disk.stuck.insert(kFirst);
+    world.Clear();
+    base::g_disk.stuck = {kMarker, kNote};
+    world.Clear();
+    world.Save();
+    if (unreadable) {
+      base::g_disk.locked = {kFirst, kSecond};
+    }
+    world.Restart();
+    assert(unreadable || (world.Generation() == world.last_clear && !world.OldFileLeft(true)));
+    base::g_disk.stuck.clear();
+    base::g_disk.locked.clear();
+    world.Retry();
+    world.CheckNewFilesAreThere("a later clear");
+  }
 }
 
 }
@@ -213,5 +254,6 @@ int main() {
   AFileThatStayedGoesWithTheNextTryOrTheNextStart();
   ItWaitsLongerEachTimeAndANewerClearTakesOver();
   ADeletedProfileIsNotBroughtBack();
+  NewFilesShowALaterClearThatCouldNotBeWritten();
   std::puts("cleared tab histories scenarios passed");
 }

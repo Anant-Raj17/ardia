@@ -32,6 +32,7 @@ struct Disk {
   std::set<std::string> stuck;
   std::set<std::string> locked;
   bool profile_exists = true;
+  bool profile_goes_after_a_look = false;
 };
 inline Disk g_disk;
 
@@ -43,9 +44,17 @@ inline bool CreateDirectory(const FilePath&) {
   return true;
 }
 inline bool DirectoryExists(const FilePath&) {
-  return g_disk.profile_exists;
+  const bool exists = g_disk.profile_exists;
+  if (std::exchange(g_disk.profile_goes_after_a_look, false)) {
+    g_disk = {};
+    g_disk.profile_exists = false;
+  }
+  return exists;
 }
 inline bool WriteFile(const FilePath& path, const std::string& data) {
+  if (!g_disk.profile_exists) {
+    return false;
+  }
   g_disk.files[path.path] = data;
   return true;
 }
@@ -173,6 +182,8 @@ auto BindOnce(F function, Bound... bound) {
 
 template <typename Signature>
 using OnceCallback = std::function<Signature>;
+template <typename Signature>
+using FunctionRef = std::function<Signature>;
 
 struct SequencedTaskRunner {
   static SequencedTaskRunner* GetCurrentDefault() {

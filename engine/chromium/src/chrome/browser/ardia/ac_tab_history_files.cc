@@ -13,6 +13,7 @@
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
+#include "base/functional/function_ref.h"
 #include "base/json/json_reader.h"
 #include "base/no_destructor.h"
 #include "base/strings/string_number_conversions.h"
@@ -46,9 +47,23 @@ int64_t ClearNumber(const std::string& generation) {
              : 0;
 }
 
-bool DeleteOlderTabHistories(const base::FilePath& dir,
-                             const std::string& generation) {
-  bool deleted = true;
+bool ReplaceTabHistoryFile(const base::FilePath& path,
+                           const std::string& data) {
+  const base::FilePath temp = path.AddExtensionASCII("new");
+  if (!base::WriteFile(temp, data)) {
+    return false;
+  }
+  if (!base::ReplaceFile(temp, path, nullptr)) {
+    base::DeleteFile(temp);
+    return false;
+  }
+  return true;
+}
+
+bool VisitTabHistories(
+    const base::FilePath& dir,
+    base::FunctionRef<bool(const base::FilePath&, const std::string&)> visit) {
+  bool visited = true;
   base::FileEnumerator files(dir, false, base::FileEnumerator::FILES,
                              base::FilePath::StringType(),
                              base::FileEnumerator::FolderSearchPolicy::MATCH_ONLY,
@@ -56,19 +71,27 @@ bool DeleteOlderTabHistories(const base::FilePath& dir,
   for (base::FilePath path = files.Next(); !path.empty(); path = files.Next()) {
     std::string data;
     if (!base::ReadFileToString(path, &data)) {
-      deleted = false;
+      visited = false;
       continue;
     }
     std::optional<base::DictValue> saved =
         base::JSONReader::ReadDict(data, base::JSON_PARSE_RFC);
     const std::string* written =
         saved ? saved->FindString("generation") : nullptr;
-    if (!written || *written != generation) {
-      deleted = base::DeleteFile(path) && deleted;
-    }
+    visited = visit(path, written ? *written : std::string()) && visited;
   }
-  return deleted && (files.GetError() == base::File::FILE_OK ||
+  return visited && (files.GetError() == base::File::FILE_OK ||
                      files.GetError() == base::File::FILE_ERROR_NOT_FOUND);
+}
+
+bool DeleteOlderTabHistories(const base::FilePath& dir,
+                             const std::string& generation) {
+  return VisitTabHistories(
+      dir, [&](const base::FilePath& path, const std::string& written) {
+        return written == generation ||
+               ClearNumber(written) > ClearNumber(generation) ||
+               base::DeleteFile(path);
+      });
 }
 
 void AfterTabHistoryWait(base::TimeDelta wait,
@@ -89,9 +112,9 @@ bool DeleteClearedTabHistories(TabHistoryPaths paths,
   if (!base::DirectoryExists(paths.profile)) {
     return true;
   }
-  WriteTabHistory(paths.note, generation);
+  ReplaceTabHistoryFile(paths.note, generation);
   const bool current = ReadTabHistoryGeneration(paths.marker) == generation ||
-                       WriteTabHistory(paths.marker, generation);
+                       ReplaceTabHistoryFile(paths.marker, generation);
   const bool deleted = again
                            ? DeleteOlderTabHistories(paths.files, generation)
                            : base::DeletePathRecursively(paths.files);
@@ -99,11 +122,18 @@ bool DeleteClearedTabHistories(TabHistoryPaths paths,
 }
 
 StartedTabHistory StartTabHistory(TabHistoryPaths paths) {
-  const std::optional<std::string> generation =
-      TabHistoryGenerationOnDisk(paths);
-  return {generation,
-          generation && (!base::PathExists(paths.note) ||
-                         DeleteClearedTabHistories(paths, *generation, true))};
+  std::optional<std::string> generation = TabHistoryGenerationOnDisk(paths);
+  if (!generation || !base::PathExists(paths.note)) {
+    return {generation, generation.has_value()};
+  }
+  VisitTabHistories(
+      paths.files, [&](const base::FilePath&, const std::string& written) {
+        if (ClearNumber(written) > ClearNumber(*generation)) {
+          generation = written;
+        }
+        return true;
+      });
+  return {generation, DeleteClearedTabHistories(paths, *generation, true)};
 }
 
 }
@@ -128,15 +158,8 @@ std::map<base::FilePath, std::string>& TabHistoryGenerations() {
 }
 
 bool WriteTabHistory(base::FilePath path, std::string data) {
-  base::FilePath temp = path.AddExtensionASCII("new");
-  if (!base::CreateDirectory(path.DirName()) || !base::WriteFile(temp, data)) {
-    return false;
-  }
-  if (!base::ReplaceFile(temp, path, nullptr)) {
-    base::DeleteFile(temp);
-    return false;
-  }
-  return true;
+  return base::CreateDirectory(path.DirName()) &&
+         ReplaceTabHistoryFile(path, data);
 }
 
 std::string NextTabHistoryGeneration(const std::string& last) {

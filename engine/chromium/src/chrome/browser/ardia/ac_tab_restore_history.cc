@@ -531,8 +531,10 @@ AC_PROFILE_CALL(ac_tab_history_generation) {
             if (known != ardia::TabHistoryGenerations().end()) {
               on_disk = known->second;
             }
-            reply.Send(on_disk ? base::DictValue().Set("generation", *on_disk)
-                               : base::DictValue().Set("fromMarker", true));
+            if (!on_disk) {
+              return reply.Error("the last clear can't be read yet");
+            }
+            reply.Send(base::DictValue().Set("generation", *on_disk));
           },
           dir, call.TakeReply()));
 }
