@@ -4,12 +4,13 @@
 #include <cassert>
 #include <cstdint>
 #include <cstdio>
+#include <deque>
 #include <functional>
 #include <map>
-#include <memory>
 #include <optional>
 #include <set>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -42,14 +43,6 @@ inline bool Held(const std::string& path) {
 inline bool CreateDirectory(const FilePath&) {
   g_disk.profile_exists = true;
   return true;
-}
-inline bool DirectoryExists(const FilePath&) {
-  const bool exists = g_disk.profile_exists;
-  if (std::exchange(g_disk.profile_goes_after_a_look, false)) {
-    g_disk = {};
-    g_disk.profile_exists = false;
-  }
-  return exists;
 }
 inline bool WriteFile(const FilePath& path, const std::string& data) {
   if (!g_disk.profile_exists) {
@@ -92,40 +85,40 @@ inline std::vector<FilePath> FilesIn(const FilePath& dir) {
   }
   return found;
 }
-inline bool DeletePathRecursively(const FilePath& dir) {
-  for (const FilePath& path : FilesIn(dir)) {
-    if (!DeleteFile(path)) {
-      return false;
-    }
-  }
-  return true;
-}
-
 enum TrimPositions { TRIM_ALL };
 inline std::string TrimWhitespaceASCII(const std::string& text, TrimPositions) {
   const size_t first = text.find_first_not_of(" \n");
   return first == std::string::npos ? "" : text.substr(first, text.find_last_not_of(" \n") - first + 1);
 }
 
-inline bool PathExists(const FilePath& path) {
-  return g_disk.files.contains(path.path);
+inline uint64_t g_random = 0;
+inline uint64_t RandUint64() {
+  return ++g_random;
 }
-inline bool StringToInt64(const std::string& text, int64_t* number) {
-  *number = std::stoll(text);
-  return true;
+inline std::string NumberToString(uint64_t number) {
+  return "g" + std::to_string(number);
 }
-inline std::string NumberToString(int64_t number) {
-  return std::to_string(number);
-}
-inline int64_t g_now = 0;
-struct Time {
-  static Time Now() { return {}; }
-  Time ToDeltaSinceWindowsEpoch() const { return *this; }
-  int64_t InMicroseconds() const { return g_now; }
-};
 
-struct File {
-  enum Error { FILE_OK, FILE_ERROR_NOT_FOUND };
+class File {
+ public:
+  enum Error { FILE_OK, FILE_ERROR_NOT_FOUND, FILE_ERROR_ACCESS_DENIED };
+  enum Flags { FLAG_OPEN = 1, FLAG_READ = 2 };
+  File(const FilePath& path, int) {
+    const bool profile = path.path.find('/') == std::string::npos;
+    if (g_disk.locked.contains(path.path)) {
+      error_ = FILE_ERROR_ACCESS_DENIED;
+    } else if (profile ? !g_disk.profile_exists : !g_disk.files.contains(path.path)) {
+      error_ = FILE_ERROR_NOT_FOUND;
+    }
+    if (profile && std::exchange(g_disk.profile_goes_after_a_look, false)) {
+      g_disk = {};
+      g_disk.profile_exists = false;
+    }
+  }
+  Error error_details() const { return error_; }
+
+ private:
+  Error error_ = FILE_OK;
 };
 class FileEnumerator {
  public:
@@ -153,10 +146,13 @@ struct JSONReader {
   }
 };
 
+inline std::vector<std::function<void()>> g_forget_statics;
 template <typename T>
 class NoDestructor {
  public:
-  NoDestructor() = default;
+  NoDestructor() {
+    g_forget_statics.push_back([this] { value_ = T(); });
+  }
   explicit NoDestructor(T value) : value_(std::move(value)) {}
   T& operator*() { return value_; }
 
@@ -180,10 +176,24 @@ auto BindOnce(F function, Bound... bound) {
   return [function, ... bound = std::move(bound)](auto... args) mutable { return function(std::move(bound)..., args...); };
 }
 
+inline auto DoNothing() {
+  return [] {};
+}
+
 template <typename Signature>
-using OnceCallback = std::function<Signature>;
-template <typename Signature>
-using FunctionRef = std::function<Signature>;
+class OnceCallback;
+template <typename Argument>
+class OnceCallback<void(Argument)> {
+ public:
+  template <typename F>
+    requires(!std::is_same_v<std::decay_t<F>, OnceCallback>)
+  OnceCallback(F f) : held_(std::move(f)) {}
+  void Run(Argument argument) && { held_(std::move(argument)); }
+  void operator()(Argument argument) { held_(std::move(argument)); }
+
+ private:
+  std::function<void(Argument)> held_;
+};
 
 struct SequencedTaskRunner {
   static SequencedTaskRunner* GetCurrentDefault() {
@@ -192,18 +202,21 @@ struct SequencedTaskRunner {
   }
   template <typename Task, typename Reply>
   void PostTaskAndReplyWithResult(int, Task task, Reply reply) {
-    reply(task());
+    tasks.push_back([this, task, reply]() mutable { replies.push_back([reply, result = task()]() mutable { reply(result); }); });
+  }
+  template <typename Task, typename Reply>
+  void PostTaskAndReply(int, Task task, Reply reply) {
+    tasks.push_back([this, task, reply]() mutable {
+      task();
+      replies.push_back(reply);
+    });
   }
   template <typename Task>
   void PostDelayedTask(int, Task task, TimeDelta wait) {
-    delayed.push_back({wait.minutes, std::make_shared<Task>(std::move(task)) | Call()});
+    delayed.push_back({wait.minutes, std::move(task)});
   }
-  struct Call {
-    template <typename Task>
-    friend std::function<void()> operator|(std::shared_ptr<Task> task, Call) {
-      return [task] { (*task)(); };
-    }
-  };
+  std::deque<std::function<void()>> tasks;
+  std::deque<std::function<void()>> replies;
   std::vector<std::pair<int, std::function<void()>>> delayed;
 };
 

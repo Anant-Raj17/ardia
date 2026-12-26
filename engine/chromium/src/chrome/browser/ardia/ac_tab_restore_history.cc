@@ -24,7 +24,6 @@
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
 #include "base/task/sequenced_task_runner.h"
-#include "base/task/thread_pool.h"
 #include "base/time/time.h"
 #include "base/timer/timer.h"
 #include "chrome/browser/ardia/ac_engine.h"
@@ -171,13 +170,6 @@ bool DeleteTabHistories(std::vector<base::FilePath> paths) {
   return deleted;
 }
 
-std::optional<std::string> TabHistoryGeneration(Profile* profile) {
-  auto& generations = TabHistoryGenerations();
-  auto it = generations.find(profile->GetPath());
-  return it == generations.end() ? std::nullopt
-                                 : std::optional<std::string>(it->second);
-}
-
 class TabKeyBinding;
 
 std::set<TabKeyBinding*>& LiveBindings() {
@@ -219,7 +211,7 @@ class TabKeyBinding : public content::WebContentsObserver,
   std::optional<std::string> HistoryToKeep() const {
     Profile* profile = SavingProfile();
     std::optional<std::string> generation =
-        profile ? TabHistoryGeneration(profile) : std::nullopt;
+        profile ? TabHistoryGeneration(profile->GetPath()) : std::nullopt;
     return generation ? TabHistoryOf(web_contents(), *generation) : std::nullopt;
   }
 
@@ -359,7 +351,8 @@ class TabKeyBinding : public content::WebContentsObserver,
     if (!profile) {
       return;
     }
-    std::optional<std::string> generation = TabHistoryGeneration(profile);
+    std::optional<std::string> generation =
+        TabHistoryGeneration(profile->GetPath());
     if (!generation) {
       SaveSoon();
       return;
@@ -420,10 +413,7 @@ class TabHistoryCleaner : public history::HistoryServiceObserver,
       return;
     }
     Profile* profile = it->second;
-    std::string& last = TabHistoryGenerations()[profile->GetPath()];
-    const std::string generation = NextTabHistoryGeneration(last);
-    last = generation;
-    ClearTabHistory(profile->GetPath(), generation, base::TimeDelta());
+    ClearTabHistory(profile->GetPath());
     for (TabKeyBinding* binding : LiveBindings()) {
       if (binding->profile() == profile) {
         binding->Resave();
@@ -514,29 +504,17 @@ bool KeepTabHistoryWhenClosed(content::WebContents* contents) {
 using ardia::Call;
 
 AC_PROFILE_CALL(ac_tab_history_generation) {
-  if (std::optional<std::string> generation =
-          ardia::TabHistoryGeneration(call.profile())) {
-    return call.TakeReply().Send(
-        base::DictValue().Set("generation", std::move(*generation)));
-  }
-  const base::FilePath dir = call.profile()->GetPath();
-  ardia::TabHistoryFiles()->PostTaskAndReplyWithResult(
-      FROM_HERE,
-      base::BindOnce(&ardia::TabHistoryGenerationOnDisk,
-                     ardia::TabHistoryPaths(dir)),
+  ardia::AskTabHistoryGeneration(
+      call.profile()->GetPath(),
       base::BindOnce(
-          [](base::FilePath dir, ardia::Reply reply,
-             std::optional<std::string> on_disk) {
-            auto known = ardia::TabHistoryGenerations().find(dir);
-            if (known != ardia::TabHistoryGenerations().end()) {
-              on_disk = known->second;
+          [](ardia::Reply reply, std::optional<std::string> generation) {
+            if (!generation) {
+              return reply.Error("the last clear isn't finished");
             }
-            if (!on_disk) {
-              return reply.Error("the last clear can't be read yet");
-            }
-            reply.Send(base::DictValue().Set("generation", *on_disk));
+            reply.Send(
+                base::DictValue().Set("generation", std::move(*generation)));
           },
-          dir, call.TakeReply()));
+          call.TakeReply()));
 }
 
 AC_PROFILE_CALL(ac_tab_restore_tag) {

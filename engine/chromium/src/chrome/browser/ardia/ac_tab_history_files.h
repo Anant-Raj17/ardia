@@ -3,11 +3,11 @@
 #ifndef CHROME_BROWSER_ARDIA_AC_TAB_HISTORY_FILES_H_
 #define CHROME_BROWSER_ARDIA_AC_TAB_HISTORY_FILES_H_
 
-#include <map>
 #include <optional>
 #include <string>
 
 #include "base/files/file_path.h"
+#include "base/functional/callback.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/time/time.h"
@@ -24,17 +24,15 @@ struct TabHistoryPaths {
 
 scoped_refptr<base::SequencedTaskRunner> TabHistoryFiles();
 
-std::map<base::FilePath, std::string>& TabHistoryGenerations();
-
 bool WriteTabHistory(base::FilePath path, std::string data);
 
-std::string NextTabHistoryGeneration(const std::string& last);
+std::optional<std::string> TabHistoryGeneration(const base::FilePath& dir);
 
-std::optional<std::string> TabHistoryGenerationOnDisk(TabHistoryPaths paths);
+void AskTabHistoryGeneration(
+    base::FilePath dir,
+    base::OnceCallback<void(std::optional<std::string>)> then);
 
-void ClearTabHistory(base::FilePath dir,
-                     std::string generation,
-                     base::TimeDelta wait);
+void ClearTabHistory(base::FilePath dir);
 
 void LoadTabHistoryGeneration(base::FilePath dir, base::TimeDelta wait);
 

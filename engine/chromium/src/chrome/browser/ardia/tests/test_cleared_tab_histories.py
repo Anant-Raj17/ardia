@@ -25,7 +25,7 @@ class ClearedTabHistoriesTests(unittest.TestCase):
             real = headers / "chrome/browser/ardia" / HEADER.name
             real.parent.mkdir(parents=True)
             shutil.copyfile(HEADER, real)
-            build_and_run(self, [FILES, STUBS / "scenarios.cc"], [headers, STUBS], "cleared tab histories scenarios passed", scratch)
+            build_and_run(self, [FILES, STUBS / "scenarios.cc"], [headers, STUBS], "cleared tab histories scenarios passed", scratch, "-O1")
 
 
 if __name__ == "__main__":
