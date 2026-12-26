@@ -27,14 +27,14 @@ const DESKTOP_HOSTS_ONLY_OPS = new Map([
   ],
   [
     "profile.clearBrowsingData",
-    "macOS calls the ac_browsing_data_clear service behind it directly; ArdiaCore's own clearBrowsingData reports no result",
+    "macOS calls the ac_browsing_data_clear service behind it directly",
   ],
 ]);
 const EXTENSION_VIEW_ONLY_OPS = new Set(["setPopupMaxHeight"]);
 const ALLOWED_DESKTOP_VERBS = new Set(["tab.op", "tab.call", "tab.close", "tab.show"]);
 const ALLOWED_MACOS_DISPATCHES = new Set(["TabOps", "tabAsync", "ffi", "alias"]);
 const OUT_OF_SCOPE_TAB_HANDLERS = {
-  macTabOps: new Set(["info", "pageWindowDragDocumentCurrent", "popupFeatures"]),
+  macTabOps: new Set(["closeAgreed", "info", "pageWindowDragDocumentCurrent", "popupFeatures"]),
   macTabAsync: new Set(["captureFrame", "pageWindowDragHit"]),
   sharedTabCalls: new Set(["setFrozen"]),
   winMethods: new Set([
