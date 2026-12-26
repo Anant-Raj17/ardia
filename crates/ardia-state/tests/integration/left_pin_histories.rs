@@ -2,7 +2,9 @@ use crate::common::{World, reloaded};
 use crate::forgotten_history_keys::{cleared_by, sent};
 use ardia_state::BrowserState;
 use ardia_state::actions::{Action, PageUpdate, Topics};
-use ardia_state::closed::{ClosedLists, LeftHistory, MAX_CLOSED_TABS, without_left_histories};
+use ardia_state::closed::{
+    ClosedLists, LeftHistory, MAX_LEFT_HISTORIES, cleared_histories_of, without_left_histories,
+};
 use ardia_state::ids::{ProfileId, TabId, WindowId};
 use ardia_state::model::TabPin;
 use ardia_state::persistence::session::{LoadOptions, session_from_doc};
@@ -110,13 +112,15 @@ fn a_clear_names_the_page_a_pin_left_when_its_last_window_closed() {
         let back = work.open_again();
         assert_eq!(work.w.state.tabs[&back].url, HOME, "{kind:?}");
         assert_eq!(work.waits_for(&back), None, "{kind:?}");
+        let gone = vec![(work.profile.clone(), pin.to_string())];
+        let waiting = |work: &Work| cleared_histories_of(&work.w.state, &work.profile);
+        assert_eq!(waiting(&work), [], "{kind:?}: nobody cleared it yet");
         for _ in ["the engine fails", "the engine forgets"] {
             assert!(work.clear().contains(&pin.to_string()), "{kind:?}");
-            assert_eq!(work.w.state.closed.left_histories.len(), 1, "{kind:?}");
+            assert!(waiting(&work).contains(&gone[0]), "{kind:?}");
         }
-        let gone = vec![(work.profile.clone(), pin.to_string())];
         let after = without_left_histories(&work.w.state, &gone).expect("a row went");
-        assert!(after.closed.left_histories.is_empty(), "{kind:?}");
+        assert!(!cleared_histories_of(&after, &work.profile).contains(&gone[0]));
         assert!(without_left_histories(&after, &gone).is_none(), "{kind:?}");
     }
 }
@@ -209,6 +213,7 @@ fn the_left_histories_survive_a_relaunch_and_leave_with_their_profile() {
     let row = LeftHistory {
         profile_id: profile.clone(),
         key: pin.to_string(),
+        cleared: false,
     };
     assert_eq!(work.w.state.closed.left_histories.first(), Some(&row));
     let written: serde_json::Value = serde_json::from_str(&work.w.state.session_json()).unwrap();
@@ -241,9 +246,10 @@ fn a_clear_in_another_profiles_window_leaves_them_alone() {
 fn a_session_keeps_no_more_left_histories_than_closed_tabs() {
     let mut work = Work::with(Pin::Row);
     let pin = work.pin.clone();
-    let old = (0..MAX_CLOSED_TABS).map(|i| LeftHistory {
+    let old = (0..MAX_LEFT_HISTORIES).map(|i| LeftHistory {
         profile_id: work.profile.clone(),
         key: format!("old-{i}"),
+        cleared: true,
     });
     work.w.state.closed = Arc::new(ClosedLists {
         left_histories: old.collect::<Vec<_>>().into(),
@@ -252,7 +258,7 @@ fn a_session_keeps_no_more_left_histories_than_closed_tabs() {
     go_to(&mut work.w, &pin, AWAY);
     work.close_window();
     let left = &work.w.state.closed.left_histories;
-    assert_eq!(left.len(), MAX_CLOSED_TABS);
+    assert_eq!(left.len(), MAX_LEFT_HISTORIES);
     assert_eq!(left.last().map(|row| row.key.as_str()), Some(pin.as_str()));
     assert_eq!(left[0].key, "old-1");
 }
@@ -287,6 +293,7 @@ fn a_session_drops_the_left_histories_of_a_profile_it_no_longer_has() {
     let row = |profile: ProfileId| LeftHistory {
         profile_id: profile,
         key: "tab-1".into(),
+        cleared: false,
     };
     let kept = row(work.profile.clone());
     work.w.state.closed = Arc::new(ClosedLists {
@@ -312,10 +319,11 @@ fn one_profiles_histories_never_push_out_anothers() {
         (0..count).map(move |i| LeftHistory {
             profile_id: profile.clone(),
             key: format!("{profile}-{i}"),
+            cleared: false,
         })
     };
-    let mine = MAX_CLOSED_TABS + 3;
-    let old = rows(&other, MAX_CLOSED_TABS).chain(rows(&work.profile, mine));
+    let mine = MAX_LEFT_HISTORIES + 3;
+    let old = rows(&other, MAX_LEFT_HISTORIES).chain(rows(&work.profile, mine));
     work.w.state.closed = Arc::new(ClosedLists {
         left_histories: old.collect::<Vec<_>>().into(),
         ..ClosedLists::default()
@@ -327,10 +335,12 @@ fn one_profiles_histories_never_push_out_anothers() {
         let own = left.iter().filter(|row| row.profile_id == *profile);
         own.map(|row| row.key.clone()).collect::<Vec<_>>()
     };
-    let all: Vec<String> = rows(&other, MAX_CLOSED_TABS).map(|row| row.key).collect();
+    let all: Vec<String> = rows(&other, MAX_LEFT_HISTORIES)
+        .map(|row| row.key)
+        .collect();
     assert_eq!(of(&other), all);
     let own = of(&work.profile);
-    assert_eq!(own.len(), MAX_CLOSED_TABS);
+    assert_eq!(own.len(), MAX_LEFT_HISTORIES);
     assert_eq!(own[0], format!("{}-4", work.profile));
     assert_eq!(own.last().map(String::as_str), Some(pin.as_str()));
 }
