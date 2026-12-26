@@ -5586,7 +5586,7 @@ test("Windows launcher transactions never require ktmw32.dll at app startup", ()
   const direct = /\b(?:Create|Commit|Rollback)Transaction\s*\(/;
   assert.deepEqual(rust(app).filter((path) => direct.test(maskLiterals(production(read(path))))), [],
     "resolve optional transaction functions at runtime so the Windows app has no static KTM import");
-  const source = production(read(`${app}/plugins/programs/os/platform/windows.rs`));
+  const source = production(read(`${app}/plugins/os_fs/windows/in_place.rs`));
   assert.match(source, /load_with_flags\(\s*"ktmw32\.dll"\s*,\s*LOAD_LIBRARY_SEARCH_SYSTEM32\s*,?\s*\)/);
 });
 
@@ -5595,8 +5595,10 @@ test("a Windows launcher update checks and writes the same file inside one trans
   const publish = rustFns(code).filter(({ name }) => name === "replace_launcher");
   assert.ok(publish.some(({ body }) => /\breplace_checked\s*\(/.test(body)));
   const checked = functionBody(code, "replace_checked");
-  assert.match(checked, /CreateFileTransactedW\b[\s\S]*file\.read_exact\b[\s\S]*file\.write_all\b[\s\S]*commit_transaction\s*\(/);
-  assert.doesNotMatch(checked, /\b(?:write_atomic(?:_if)?|rename(?:_entry)?|replace)\s*\(/);
+  assert.match(checked, /file\.read_exact\b[\s\S]*\brewrite\s*\([^)]*\bis_expected\b/);
+  const rewrite = functionBody(maskLiterals(production(read(`${app}/plugins/os_fs/windows/in_place.rs`))), "rewrite");
+  assert.match(rewrite, /CreateFileTransactedW\b[\s\S]*is_expected\(&mut file\)[\s\S]*file\.write_all\b[\s\S]*functions\.commit\)\s*\(/);
+  for (const body of [checked, rewrite]) assert.doesNotMatch(body, /\b(?:write_atomic(?:_if)?|rename(?:_entry)?|replace)\s*\(/);
 });
 
 test("Unix pointer creation is exclusive and rollback verifies the displaced link before cleanup", () => {
@@ -7063,7 +7065,11 @@ test("a desktop engine serves page views exactly when its host answers the nativ
   }
   for (const path of refocusers) {
     const owner = path.replace(/\/page_focus\.rs$/, "/mod.rs");
-    assert.match(withoutComments(read(owner)), /self\.keyboard\.follow\(&self\.focus, &self\.host, window, cx\)/,
+    const drawn = functionBody(withoutComments(read(owner)), "render") ?? "";
+    const followed = /self\.follow_who_takes_keys\(window, cx\);/.test(drawn)
+      ? functionBody(withoutComments(read(owner.replace(/\.rs$/, "/key_follow.rs"))), "follow_who_takes_keys") ?? ""
+      : drawn;
+    assert.match(followed, /self\.keyboard\.follow\(&self\.focus, &self\.host, window, cx\)/,
       `${owner}: a window that hands a viewless page the keyboard must claim it back when one of its own controls takes focus, or typing goes to the page (#12968)`);
   }
   assert.match(withoutComments(read("crates/ardia-ui/src/window/keyboard_claim.rs")), /fn focus_field\([\s\S]*?take_keyboard_from_page\([\s\S]*?focus_input\(/);
@@ -7684,4 +7690,14 @@ test("a page is cut only for an overlay on screen, and covered before the overla
   const gpui = "third_party/gpui/gpui_windows/src";
   const presents = files(gpui, (path) => path.endsWith(".rs")).filter((path) => /note_presented\(\);/.test(production(read(path))));
   assert.deepEqual(presents.sort(), [`${gpui}/directx_renderer.rs`, `${gpui}/fast/composition.rs`], "each way of presenting the window marks its frame");
+});
+
+test("a tab's history is in memory from the moment its write is queued until the file has it (#17007)", () => {
+  const lists = "crates/ardia-webkit/src/page_safety/saved_lists.rs";
+  const code = production(read(lists));
+  const queued = files("crates/ardia-webkit/src", (path) => path.endsWith(".rs")).filter((path) => /queue_history\(HistoryJob::Write\(/.test(production(read(path))));
+  assert.deepEqual(queued, [lists], "queue a tab's history with saved_lists::queue_save, or a tab that wakes before the write reads an older file");
+  assert.match(functionBody(code, "queue_save") ?? "", /unwritten\.keep\([\s\S]*queue_history\(HistoryJob::Write\(save\)\)/, "the list is kept before its write is queued");
+  assert.match(functionBody(code, "saved_history") ?? "", /writes\.unwritten\.list\([\s\S]*opened_file::open\(/, "memory is asked before the file");
+  assert.match(functionBody(production(read("crates/ardia-webkit/src/page_safety.rs")), "clear_history") ?? "", /writes\.unwritten\.clear\(&folder, cutoff, generation\);/, "clearing browsing data drops the lists in memory, too");
 });
