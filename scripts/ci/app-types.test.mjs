@@ -7,8 +7,9 @@ import { requirePackage } from "../lib/packages.cjs";
 
 const { jobs } = requirePackage("yaml").parse(readFileSync(".github/workflows/checks.yml", "utf8"));
 const filters = JSON.parse(jobs.changes.steps.find((step) => step.id === "filter").env.FILTERS);
-const IMPORTED = /(?:\bfrom\s+|\bimport\s*\(?\s*)["'](\.[^"']+)["']/g;
-const NAMED = /(?:\bfrom\s+|\bimport\s*\(?\s*|\bnew URL\(\s*)["'](\.[^"']+)["']/g;
+const IMPORTED = /\b(from|import)\s*\(?\s*["'](\.[^"']+)["']/g;
+const NAMED = /(?:\b(from|import)\s*\(?\s*|\bnew URL\(\s*)["'](\.[^"']+)["']/g;
+const ENDINGS = ["", ".ts", ".tsx", ".mjs", ".js", "/index.ts"];
 const isFile = (path) => statSync(path, { throwIfNoEntry: false })?.isFile() ?? false;
 
 const APPS = {
@@ -18,9 +19,13 @@ const APPS = {
 
 const readFromOutside = (app) => [...new Set(globSync(`apps/${app}/{*.{ts,mjs},{src,scripts}/**/*.{ts,tsx,mjs,js,astro}}`).flatMap((file) =>
   [...readFileSync(file, "utf8").matchAll(file.includes(".test.") ? IMPORTED : NAMED)]
-    .map(([, path]) => normalize(join(dirname(file), path)).replaceAll("\\", "/"))
-    .filter((path) => !path.startsWith(`apps/${app}/`))
-    .map((path) => [path, `${path}.ts`].find(isFile))
+    .map(([, imports, path]) => ({ imports, path: normalize(join(dirname(file), path)).replaceAll("\\", "/") }))
+    .filter(({ path }) => !path.startsWith(`apps/${app}/`))
+    .map(({ imports, path }) => {
+      const found = ENDINGS.map((ending) => path + ending).find(isFile);
+      assert.ok(found || !imports, `${file} imports ${path}, which no file on disk matches`);
+      return found;
+    })
     .filter(Boolean)))].sort();
 
 for (const [app, { scripts, reads }] of Object.entries(APPS)) {
