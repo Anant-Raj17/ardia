@@ -590,7 +590,7 @@ impl Tx<'_> {
                         history_lookup.as_mut(),
                         t,
                         group_id,
-                        !crate::closed::left_its_page(&self.s.closed, t),
+                        !left_histories::has_only_left_histories(t),
                     )
                 })
                 .collect();

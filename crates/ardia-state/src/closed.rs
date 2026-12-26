@@ -17,12 +17,10 @@ mod whole_closes;
 pub(crate) use whole_closes::settle_closed_tabs;
 
 pub use cleared::ClearedTabs;
-pub(crate) use clearing::cleared_window;
 pub use clearing::{RECENTLY_CLOSED_SHOWN, history_keys_to_clear, recently_closed_to_clear};
 pub use forgotten::{Removed, forget_removed_pages};
 pub use history_keys::{HistoryKeys, drop_history_keys_in_use};
-pub use left_histories::LeftHistory;
-pub(crate) use left_histories::left_its_page;
+pub use left_histories::{LeftHistory, without_left_histories};
 pub use shared_list::SharedList;
 
 pub const MAX_CLOSED_TABS: usize = 50;

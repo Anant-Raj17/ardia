@@ -1,10 +1,10 @@
 use super::{ClosedLists, HistoryKeys, MAX_CLOSED_TABS};
-use crate::actions::same_address;
 use crate::ids::ProfileId;
 use crate::json;
-use crate::tabs::Tab;
+use crate::state::BrowserState;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -29,6 +29,12 @@ impl LeftHistory {
 }
 
 impl ClosedLists {
+    pub(crate) fn drop_left_histories(&mut self, gone: impl Fn(&LeftHistory) -> bool) -> usize {
+        let before = self.left_histories.len();
+        self.left_histories.retain_rows(|row| !gone(row));
+        before - self.left_histories.len()
+    }
+
     pub(crate) fn push_left_histories(&mut self, keys: HistoryKeys) {
         for (profile_id, key) in keys {
             let row = LeftHistory { profile_id, key };
@@ -41,13 +47,16 @@ impl ClosedLists {
     }
 }
 
-pub(crate) fn left_its_page(closed: &ClosedLists, tab: &Tab) -> bool {
-    if tab.page.has_page() || tab.page.pending_restore().is_some() {
-        return false;
+pub fn without_left_histories(state: &BrowserState, gone: &HistoryKeys) -> Option<BrowserState> {
+    let named = |row: &LeftHistory| {
+        let mut gone = gone.iter();
+        gone.any(|(profile, key)| *profile == row.profile_id && *key == row.key)
+    };
+    if !state.closed.left_histories.iter().any(named) {
+        return None;
     }
-    let mut newest = closed.tabs.iter().rev();
-    let entry = newest.find(|entry| entry.tab_id.as_ref() == Some(&tab.id));
-    entry.is_some_and(|entry| {
-        entry.closed_at >= tab.last_active_at && !same_address(&entry.tab.url, &tab.url)
-    })
+    let mut next = state.clone();
+    let closed = Arc::make_mut(&mut next.closed);
+    closed.left_histories.retain(|row| !named(row));
+    Some(next)
 }

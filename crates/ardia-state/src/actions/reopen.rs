@@ -784,7 +784,6 @@ impl Tx<'_> {
 
     pub(super) fn clear_recently_closed(&mut self, window: Option<&WindowId>) -> usize {
         let gone = crate::closed::recently_closed_to_clear(self.s, window);
-        self.clear_left_histories(window);
         if gone.is_empty() {
             return 0;
         }

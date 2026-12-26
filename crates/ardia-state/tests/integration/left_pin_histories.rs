@@ -1,9 +1,11 @@
 use crate::common::{World, reloaded};
 use crate::forgotten_history_keys::{cleared_by, sent};
+use ardia_state::BrowserState;
 use ardia_state::actions::{Action, PageUpdate};
-use ardia_state::closed::{ClosedLists, LeftHistory, MAX_CLOSED_TABS};
+use ardia_state::closed::{ClosedLists, LeftHistory, MAX_CLOSED_TABS, without_left_histories};
 use ardia_state::ids::{ProfileId, TabId, WindowId};
 use ardia_state::model::TabPin;
+use ardia_state::persistence::session::{LoadOptions, session_from_doc};
 use ardia_state::windows::WindowKind;
 use std::sync::Arc;
 
@@ -108,8 +110,14 @@ fn a_clear_names_the_page_a_pin_left_when_its_last_window_closed() {
         let back = work.open_again();
         assert_eq!(work.w.state.tabs[&back].url, HOME, "{kind:?}");
         assert_eq!(work.waits_for(&back), None, "{kind:?}");
-        assert!(work.clear().contains(&pin.to_string()), "{kind:?}");
-        assert!(work.w.state.closed.left_histories.is_empty(), "{kind:?}");
+        for _ in ["the engine fails", "the engine forgets"] {
+            assert!(work.clear().contains(&pin.to_string()), "{kind:?}");
+            assert_eq!(work.w.state.closed.left_histories.len(), 1, "{kind:?}");
+        }
+        let gone = vec![(work.profile.clone(), pin.to_string())];
+        let after = without_left_histories(&work.w.state, &gone).expect("a row went");
+        assert!(after.closed.left_histories.is_empty(), "{kind:?}");
+        assert!(without_left_histories(&after, &gone).is_none(), "{kind:?}");
     }
 }
 
@@ -165,6 +173,31 @@ fn a_pin_reopened_at_home_and_closed_there_has_its_own_history_again() {
     work.close_window();
     let back = work.open_again();
     assert_eq!(work.waits_for(&back), Some(pin.as_str()));
+}
+
+#[test]
+fn a_page_loaded_into_a_sleeping_pin_is_a_history_of_its_own() {
+    for relaunched in [false, true] {
+        for loads in [false, true] {
+            let mut work = Work::with(Pin::Row);
+            let pin = work.pin.clone();
+            go_to(&mut work.w, &pin, AWAY);
+            work.w.close(&[&pin]);
+            if loads {
+                go_to(&mut work.w, &pin, HOME);
+                let tabs = vec![pin.clone()];
+                work.w.act(Action::SleepTabs { tabs });
+            }
+            if relaunched {
+                work.w.state = reloaded(&work.w.state, work.w.now);
+            }
+            assert!(!work.w.state.tabs[&pin].page.has_page());
+            work.close_window();
+            let back = work.open_again();
+            let expected = loads.then_some(pin.as_str());
+            assert_eq!(work.waits_for(&back), expected, "{relaunched} {loads}");
+        }
+    }
 }
 
 #[test]
@@ -260,6 +293,11 @@ fn a_session_drops_the_left_histories_of_a_profile_it_no_longer_has() {
         left_histories: vec![row(ProfileId::new("p-gone")), kept.clone()].into(),
         ..ClosedLists::default()
     });
-    let back = reloaded(&work.w.state, work.w.now);
+    let serde_json::Value::Object(doc) = work.w.state.to_session_value() else {
+        panic!("a session is an object");
+    };
+    let (data, _) = session_from_doc(doc, LoadOptions::default());
+    let (back, discarded) = BrowserState::hydrate(data, work.w.now);
+    assert_eq!(discarded, 1, "a dropped row keeps a copy of the file");
     assert_eq!(*back.closed.left_histories, [kept]);
 }

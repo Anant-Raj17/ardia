@@ -424,9 +424,7 @@ impl BrowserState {
             .cleaned_tabs
             .retain(|c| !c.tab.profile_id.is_incognito());
         let keep_profile = |p: &str| profiles.contains_key(p);
-        closed
-            .left_histories
-            .retain_rows(|row| keep_profile(row.profile_id.as_str()));
+        discarded += closed.drop_left_histories(|row| !keep_profile(row.profile_id.as_str()));
         let unknown = data
             .parked_pins
             .keys()

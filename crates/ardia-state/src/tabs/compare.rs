@@ -35,6 +35,7 @@ impl Tab {
             chrome_opened,
             created_at,
             last_active_at: _,
+            went_home_at: _,
             restored_at,
             unseen,
             live,

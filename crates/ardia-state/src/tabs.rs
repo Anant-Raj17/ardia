@@ -229,6 +229,12 @@ pub struct Tab {
     pub restored_at: Option<Millis>,
     #[serde(
         default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "json::option_millis"
+    )]
+    pub went_home_at: Option<Millis>,
+    #[serde(
+        default,
         skip_serializing_if = "json::is_false",
         serialize_with = "json::serialize_true",
         deserialize_with = "json::true_flag"
@@ -334,6 +340,7 @@ impl Tab {
             opening_link,
             created_at,
             last_active_at: _,
+            went_home_at: _,
             restored_at,
             unseen: _,
             live,
@@ -411,6 +418,7 @@ impl Tab {
             opening_link: Default::default(),
             created_at: now,
             last_active_at: now,
+            went_home_at: None,
             restored_at: None,
             unseen: false,
             live: TabLive::default(),

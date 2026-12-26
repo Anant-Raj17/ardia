@@ -1,7 +1,9 @@
 use crate::common::World;
 use crate::forgotten_history_keys::{cleared_by, first_lost_history, sent};
 use ardia_state::actions::{Action, NewTab, PageUpdate};
-use ardia_state::closed::{HistoryKeys, can_undo_clear, recently_closed_to_clear};
+use ardia_state::closed::{
+    HistoryKeys, can_undo_clear, recently_closed_to_clear, without_left_histories,
+};
 use ardia_state::ids::{IdGen, ProfileId, TabId};
 use ardia_state::model::{Millis, TabPin};
 use ardia_state::windows::WindowKind;
@@ -235,6 +237,10 @@ impl Place {
             now: self.now,
         };
         w.try_act(action).ok()?;
+        let before = &self.state.closed.left_histories;
+        let forgets = |(_, key): &(ProfileId, String)| before.iter().any(|row| row.key == *key);
+        let gone: HistoryKeys = taken.iter().filter(|key| forgets(key)).cloned().collect();
+        w.state = without_left_histories(&w.state, &gone).unwrap_or(w.state);
         let mut path = self.path.clone();
         path.push(step);
         let mut cleared = self.cleared.clone();

@@ -596,6 +596,7 @@ impl Tx<'_> {
                     t.page.request(requested);
                 }
                 t.url = url;
+                t.went_home_at = None;
                 t.live.navigation = None;
             }
             if let Some(title) = update.title {

@@ -5,7 +5,7 @@ use crate::state::BrowserState;
 use crate::windows::{BrowserWindow, WindowKind};
 use std::collections::HashSet;
 
-pub(crate) fn cleared_window<'a>(
+fn cleared_window<'a>(
     state: &'a BrowserState,
     window: Option<&WindowId>,
 ) -> Option<&'a BrowserWindow> {

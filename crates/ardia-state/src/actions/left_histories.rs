@@ -1,9 +1,13 @@
 use super::*;
-use crate::closed::{HistoryKeys, LeftHistory, drop_history_keys_in_use};
+use crate::closed::{HistoryKeys, drop_history_keys_in_use};
 
 fn may_have_a_history(tab: &Tab) -> bool {
     let opened = tab.page.wake.is_some() || tab.last_active_at > tab.created_at;
     !tab.url.is_empty() && (opened || tab.page.has_page())
+}
+
+pub(super) fn has_only_left_histories(tab: &Tab) -> bool {
+    tab.went_home_at.is_some() && tab.page.pending_restore().is_none()
 }
 
 impl Tx<'_> {
@@ -35,17 +39,6 @@ impl Tx<'_> {
         drop_history_keys_in_use(self.s, &mut keys);
         if !keys.is_empty() {
             self.closed_mut().push_left_histories(keys);
-        }
-    }
-    pub(super) fn clear_left_histories(&mut self, window: Option<&WindowId>) {
-        let Some(w) = crate::closed::cleared_window(self.s, window) else {
-            return;
-        };
-        let named = |row: &LeftHistory| self.s.lists_closed_in(w, Some(&row.profile_id), None);
-        let rows = &self.s.closed.left_histories;
-        let kept: Vec<LeftHistory> = rows.iter().filter(|row| !named(row)).cloned().collect();
-        if kept.len() != rows.len() {
-            self.closed_mut().left_histories = kept.into();
         }
     }
 }
