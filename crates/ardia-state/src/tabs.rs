@@ -340,7 +340,7 @@ impl Tab {
             opening_link,
             created_at,
             last_active_at: _,
-            went_home_at: _,
+            went_home_at,
             restored_at,
             unseen: _,
             live,
@@ -373,6 +373,7 @@ impl Tab {
             && *opening_link == other.opening_link
             && *created_at == other.created_at
             && *restored_at == other.restored_at
+            && *went_home_at == other.went_home_at
             && *extra == other.extra
     }
 

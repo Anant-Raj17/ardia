@@ -1,7 +1,7 @@
 use crate::common::{World, reloaded};
 use crate::forgotten_history_keys::{cleared_by, sent};
 use ardia_state::BrowserState;
-use ardia_state::actions::{Action, PageUpdate};
+use ardia_state::actions::{Action, PageUpdate, Topics};
 use ardia_state::closed::{ClosedLists, LeftHistory, MAX_CLOSED_TABS, without_left_histories};
 use ardia_state::ids::{ProfileId, TabId, WindowId};
 use ardia_state::model::TabPin;
@@ -300,4 +300,61 @@ fn a_session_drops_the_left_histories_of_a_profile_it_no_longer_has() {
     let (back, discarded) = BrowserState::hydrate(data, work.w.now);
     assert_eq!(discarded, 1, "a dropped row keeps a copy of the file");
     assert_eq!(*back.closed.left_histories, [kept]);
+}
+
+#[test]
+fn one_profiles_histories_never_push_out_anothers() {
+    let mut work = Work::with(Pin::Row);
+    let pin = work.pin.clone();
+    let other = work.w.default_profile();
+    let rows = |profile: &ProfileId, count: usize| {
+        let profile = profile.clone();
+        (0..count).map(move |i| LeftHistory {
+            profile_id: profile.clone(),
+            key: format!("{profile}-{i}"),
+        })
+    };
+    let mine = MAX_CLOSED_TABS + 3;
+    let old = rows(&other, MAX_CLOSED_TABS).chain(rows(&work.profile, mine));
+    work.w.state.closed = Arc::new(ClosedLists {
+        left_histories: old.collect::<Vec<_>>().into(),
+        ..ClosedLists::default()
+    });
+    go_to(&mut work.w, &pin, AWAY);
+    work.close_window();
+    let left = &work.w.state.closed.left_histories;
+    let of = |profile: &ProfileId| {
+        let own = left.iter().filter(|row| row.profile_id == *profile);
+        own.map(|row| row.key.clone()).collect::<Vec<_>>()
+    };
+    let all: Vec<String> = rows(&other, MAX_CLOSED_TABS).map(|row| row.key).collect();
+    assert_eq!(of(&other), all);
+    let own = of(&work.profile);
+    assert_eq!(own.len(), MAX_CLOSED_TABS);
+    assert_eq!(own[0], format!("{}-4", work.profile));
+    assert_eq!(own.last().map(String::as_str), Some(pin.as_str()));
+}
+
+#[test]
+fn a_page_that_loads_at_the_pinned_address_is_saved_as_the_pins_own() {
+    let mut work = Work::with(Pin::Row);
+    let pin = work.pin.clone();
+    go_to(&mut work.w, &pin, AWAY);
+    work.w.close(&[&pin]);
+    work.w.act(Action::Navigate {
+        tab: pin.clone(),
+        input: HOME.into(),
+    });
+    let tab = &work.w.state.tabs[&pin];
+    assert!(tab.page.has_page() && tab.url == HOME && tab.went_home_at.is_some());
+    let loaded = work.w.act(Action::UpdatePage {
+        tab: pin.clone(),
+        update: PageUpdate {
+            url: Some(HOME.into()),
+            ..PageUpdate::default()
+        },
+    });
+    assert_eq!(work.w.state.tabs[&pin].went_home_at, None);
+    assert!(loaded.changes.topics.contains(Topics::TABS));
+    assert!(!loaded.changes.cosmetic_only, "the session is saved");
 }

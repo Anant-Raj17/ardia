@@ -4,6 +4,7 @@ use crate::json;
 use crate::state::BrowserState;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,8 +43,19 @@ impl ClosedLists {
                 self.left_histories.push(row);
             }
         }
-        let over = self.left_histories.len().saturating_sub(MAX_CLOSED_TABS);
-        self.left_histories.drain(..over);
+        let mut newer: HashMap<ProfileId, usize> = HashMap::new();
+        let mut kept: Vec<LeftHistory> = Vec::new();
+        for row in self.left_histories.iter().rev() {
+            let listed = newer.entry(row.profile_id.clone()).or_default();
+            *listed += 1;
+            if *listed <= MAX_CLOSED_TABS {
+                kept.push(row.clone());
+            }
+        }
+        if kept.len() != self.left_histories.len() {
+            kept.reverse();
+            self.left_histories = kept.into();
+        }
     }
 }
 
