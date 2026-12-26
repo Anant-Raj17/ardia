@@ -65,8 +65,8 @@ impl Run<'_> {
         let transport = HostTransport { host: self.host };
         let now = self.now;
         let now_fn = move || now;
-        let passed = self.passed;
-        let passed_fn = move || passed;
+        let second_clock = self.passed;
+        let passed_fn = move || second_clock;
         let expired = |key: &str, value: &Value, at: Millis| history_expired(key, value, at);
         let deadline = |key: &str, value: &Value| send_deadline(key, value);
         let recovered = RefCell::new(Vec::new());
