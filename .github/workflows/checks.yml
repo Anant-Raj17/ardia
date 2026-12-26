@@ -270,6 +270,7 @@ jobs:
               ],
               "site": [
                 "apps/site/**",
+                "crates/ardia-web-demo/src/seed/sites.rs",
                 "packages/core/src/ingestKeys.ts",
                 ".github/workflows/checks.yml"
               ]
@@ -603,6 +604,7 @@ jobs:
             /.github/actions/tune-runner/
             /apps/site/
             !/apps/site/public/release-videos/
+            /crates/ardia-web-demo/src/seed/sites.rs
             /packages/core/src/ingestKeys.ts
             /scripts/ci/
           sparse-checkout-cone-mode: false
