@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cstdint>
 #include <cstdio>
 #include <functional>
 #include <map>
@@ -97,6 +98,23 @@ inline std::string TrimWhitespaceASCII(const std::string& text, TrimPositions) {
   return first == std::string::npos ? "" : text.substr(first, text.find_last_not_of(" \n") - first + 1);
 }
 
+inline bool PathExists(const FilePath& path) {
+  return g_disk.files.contains(path.path);
+}
+inline bool StringToInt64(const std::string& text, int64_t* number) {
+  *number = std::stoll(text);
+  return true;
+}
+inline std::string NumberToString(int64_t number) {
+  return std::to_string(number);
+}
+inline int64_t g_now = 0;
+struct Time {
+  static Time Now() { return {}; }
+  Time ToDeltaSinceWindowsEpoch() const { return *this; }
+  int64_t InMicroseconds() const { return g_now; }
+};
+
 struct File {
   enum Error { FILE_OK, FILE_ERROR_NOT_FOUND };
 };
@@ -129,6 +147,8 @@ struct JSONReader {
 template <typename T>
 class NoDestructor {
  public:
+  NoDestructor() = default;
+  explicit NoDestructor(T value) : value_(std::move(value)) {}
   T& operator*() { return value_; }
 
  private:
@@ -151,10 +171,17 @@ auto BindOnce(F function, Bound... bound) {
   return [function, ... bound = std::move(bound)](auto... args) mutable { return function(std::move(bound)..., args...); };
 }
 
+template <typename Signature>
+using OnceCallback = std::function<Signature>;
+
 struct SequencedTaskRunner {
   static SequencedTaskRunner* GetCurrentDefault() {
     static SequencedTaskRunner runner;
     return &runner;
+  }
+  template <typename Task, typename Reply>
+  void PostTaskAndReplyWithResult(int, Task task, Reply reply) {
+    reply(task());
   }
   template <typename Task>
   void PostDelayedTask(int, Task task, TimeDelta wait) {
@@ -169,4 +196,17 @@ struct SequencedTaskRunner {
   std::vector<std::pair<int, std::function<void()>>> delayed;
 };
 
+struct MayBlock {};
+enum class TaskPriority { USER_VISIBLE };
+enum class TaskShutdownBehavior { BLOCK_SHUTDOWN };
+struct TaskTraits {
+  TaskTraits(MayBlock, TaskPriority, TaskShutdownBehavior) {}
+};
+struct ThreadPool {
+  static SequencedTaskRunner* CreateSequencedTaskRunner(TaskTraits) { return SequencedTaskRunner::GetCurrentDefault(); }
+};
+
 }
+
+template <typename T>
+using scoped_refptr = T*;

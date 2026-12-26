@@ -19,7 +19,6 @@
 #include "base/memory/weak_ptr.h"
 #include "base/no_destructor.h"
 #include "base/pickle.h"
-#include "base/rand_util.h"
 #include "base/scoped_multi_source_observation.h"
 #include "base/scoped_observation.h"
 #include "base/strings/string_number_conversions.h"
@@ -118,14 +117,6 @@ void RegisterTabKey() {
       ->RegisterExtendedInfoHandler(kTabKey, std::make_unique<TabKeyHandler>());
 }
 
-scoped_refptr<base::SequencedTaskRunner> TabHistoryFiles() {
-  static base::NoDestructor<scoped_refptr<base::SequencedTaskRunner>> runner(
-      base::ThreadPool::CreateSequencedTaskRunner(
-          {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
-           base::TaskShutdownBehavior::BLOCK_SHUTDOWN}));
-  return *runner;
-}
-
 base::FilePath TabHistoryDir(Profile* profile) {
   return TabHistoryPaths(profile->GetPath()).files;
 }
@@ -170,31 +161,6 @@ std::optional<std::string> TabHistoryOf(content::WebContents* contents,
 
 void DeleteTabHistory(base::FilePath path) {
   base::DeleteFile(path);
-}
-
-void ClearTabHistory(base::FilePath dir,
-                     std::string generation,
-                     base::TimeDelta wait) {
-  if (TabHistoryGenerations()[dir] != generation) {
-    return;
-  }
-  TabHistoryFiles()->PostTaskAndReplyWithResult(
-      FROM_HERE,
-      base::BindOnce(&DeleteClearedTabHistories, TabHistoryPaths(dir),
-                     generation, wait.is_positive()),
-      base::BindOnce(
-          [](base::FilePath dir, std::string generation, base::TimeDelta wait,
-             bool deleted) {
-            if (deleted) {
-              return;
-            }
-            const base::TimeDelta next =
-                wait.is_positive() ? 2 * wait : base::Minutes(1);
-            base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
-                FROM_HERE,
-                base::BindOnce(&ClearTabHistory, dir, generation, next), next);
-          },
-          dir, generation, wait));
 }
 
 std::optional<std::string> TabHistoryGeneration(Profile* profile) {
@@ -446,8 +412,9 @@ class TabHistoryCleaner : public history::HistoryServiceObserver,
       return;
     }
     Profile* profile = it->second;
-    std::string generation = base::NumberToString(base::RandUint64());
-    TabHistoryGenerations()[profile->GetPath()] = generation;
+    std::string& last = TabHistoryGenerations()[profile->GetPath()];
+    const std::string generation = NextTabHistoryGeneration(last);
+    last = generation;
     ClearTabHistory(profile->GetPath(), generation, base::TimeDelta());
     for (TabKeyBinding* binding : LiveBindings()) {
       if (binding->profile() == profile) {
@@ -475,14 +442,7 @@ class TabHistoryCleaner : public history::HistoryServiceObserver,
     }
     watched_[service] = profile;
     history_.AddObservation(service);
-    TabHistoryFiles()->PostTaskAndReplyWithResult(
-        FROM_HERE,
-        base::BindOnce(&StartTabHistory, TabHistoryPaths(profile->GetPath())),
-        base::BindOnce(
-            [](base::FilePath path, std::string generation) {
-              TabHistoryGenerations().try_emplace(path, std::move(generation));
-            },
-            profile->GetPath()));
+    LoadTabHistoryGeneration(profile->GetPath(), base::TimeDelta());
   }
 
   std::map<history::HistoryService*, Profile*> watched_;
@@ -548,19 +508,22 @@ AC_PROFILE_CALL(ac_tab_history_generation) {
     return call.TakeReply().Send(
         base::DictValue().Set("generation", std::move(*generation)));
   }
-  const base::FilePath profile = call.profile()->GetPath();
+  const base::FilePath dir = call.profile()->GetPath();
   ardia::TabHistoryFiles()->PostTaskAndReplyWithResult(
       FROM_HERE,
-      base::BindOnce(&ardia::StartTabHistory, ardia::TabHistoryPaths(profile)),
+      base::BindOnce(&ardia::TabHistoryGenerationOnDisk,
+                     ardia::TabHistoryPaths(dir)),
       base::BindOnce(
-          [](base::FilePath profile, ardia::Reply reply, std::string started) {
-            auto known = ardia::TabHistoryGenerations().find(profile);
-            reply.Send(base::DictValue().Set(
-                "generation", known == ardia::TabHistoryGenerations().end()
-                                  ? std::move(started)
-                                  : known->second));
+          [](base::FilePath dir, ardia::Reply reply,
+             std::optional<std::string> on_disk) {
+            auto known = ardia::TabHistoryGenerations().find(dir);
+            if (known != ardia::TabHistoryGenerations().end()) {
+              on_disk = known->second;
+            }
+            reply.Send(on_disk ? base::DictValue().Set("generation", *on_disk)
+                               : base::DictValue().Set("fromMarker", true));
           },
-          profile, call.TakeReply()));
+          dir, call.TakeReply()));
 }
 
 AC_PROFILE_CALL(ac_tab_restore_tag) {

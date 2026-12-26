@@ -2,6 +2,8 @@
 
 #include "chrome/browser/ardia/ac_tab_history_files.h"
 
+#include <algorithm>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <utility>
@@ -9,9 +11,13 @@
 #include "base/files/file.h"
 #include "base/files/file_enumerator.h"
 #include "base/files/file_util.h"
+#include "base/functional/bind.h"
+#include "base/functional/callback.h"
 #include "base/json/json_reader.h"
 #include "base/no_destructor.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
+#include "base/task/thread_pool.h"
 #include "base/values.h"
 
 namespace ardia {
@@ -22,10 +28,22 @@ constexpr char kTabHistoryDir[] = "Ardia Tab History";
 constexpr char kTabHistoryCleared[] = "Ardia Tab History Cleared";
 constexpr char kTabHistoryUncleared[] = "Ardia Tab History Uncleared";
 
-std::string ReadTabHistoryGeneration(const base::FilePath& path) {
+std::optional<std::string> ReadTabHistoryGeneration(
+    const base::FilePath& path) {
   std::string generation;
-  base::ReadFileToStringWithMaxSize(path, &generation, 64);
+  if (!base::ReadFileToStringWithMaxSize(path, &generation, 64) &&
+      generation.empty() && base::PathExists(path)) {
+    return std::nullopt;
+  }
   return std::string(base::TrimWhitespaceASCII(generation, base::TRIM_ALL));
+}
+
+int64_t ClearNumber(const std::string& generation) {
+  int64_t number = 0;
+  return generation.starts_with('c') &&
+                 base::StringToInt64(generation.substr(1), &number)
+             ? number
+             : 0;
 }
 
 bool DeleteOlderTabHistories(const base::FilePath& dir,
@@ -53,6 +71,41 @@ bool DeleteOlderTabHistories(const base::FilePath& dir,
                      files.GetError() == base::File::FILE_ERROR_NOT_FOUND);
 }
 
+void AfterTabHistoryWait(base::TimeDelta wait,
+                         base::OnceCallback<void(base::TimeDelta)> then) {
+  const base::TimeDelta next = wait.is_positive() ? 2 * wait : base::Minutes(1);
+  base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
+      FROM_HERE, base::BindOnce(std::move(then), next), next);
+}
+
+struct StartedTabHistory {
+  std::optional<std::string> generation;
+  bool cleared = false;
+};
+
+bool DeleteClearedTabHistories(TabHistoryPaths paths,
+                               std::string generation,
+                               bool again) {
+  if (!base::DirectoryExists(paths.profile)) {
+    return true;
+  }
+  WriteTabHistory(paths.note, generation);
+  const bool current = ReadTabHistoryGeneration(paths.marker) == generation ||
+                       WriteTabHistory(paths.marker, generation);
+  const bool deleted = again
+                           ? DeleteOlderTabHistories(paths.files, generation)
+                           : base::DeletePathRecursively(paths.files);
+  return current && deleted && base::DeleteFile(paths.note);
+}
+
+StartedTabHistory StartTabHistory(TabHistoryPaths paths) {
+  const std::optional<std::string> generation =
+      TabHistoryGenerationOnDisk(paths);
+  return {generation,
+          generation && (!base::PathExists(paths.note) ||
+                         DeleteClearedTabHistories(paths, *generation, true))};
+}
+
 }
 
 TabHistoryPaths::TabHistoryPaths(const base::FilePath& profile)
@@ -60,6 +113,14 @@ TabHistoryPaths::TabHistoryPaths(const base::FilePath& profile)
       files(profile.AppendASCII(kTabHistoryDir)),
       marker(profile.AppendASCII(kTabHistoryCleared)),
       note(profile.AppendASCII(kTabHistoryUncleared)) {}
+
+scoped_refptr<base::SequencedTaskRunner> TabHistoryFiles() {
+  static base::NoDestructor<scoped_refptr<base::SequencedTaskRunner>> runner(
+      base::ThreadPool::CreateSequencedTaskRunner(
+          {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
+           base::TaskShutdownBehavior::BLOCK_SHUTDOWN}));
+  return *runner;
+}
 
 std::map<base::FilePath, std::string>& TabHistoryGenerations() {
   static base::NoDestructor<std::map<base::FilePath, std::string>> generations;
@@ -78,34 +139,62 @@ bool WriteTabHistory(base::FilePath path, std::string data) {
   return true;
 }
 
-bool DeleteClearedTabHistories(TabHistoryPaths paths,
-                               std::string generation,
-                               bool again) {
-  if (!base::DirectoryExists(paths.profile)) {
-    return true;
-  }
-  const std::string marked = ReadTabHistoryGeneration(paths.marker);
-  WriteTabHistory(paths.note, generation + " " + marked);
-  const bool current =
-      marked == generation || WriteTabHistory(paths.marker, generation);
-  const bool deleted = again
-                           ? DeleteOlderTabHistories(paths.files, generation)
-                           : base::DeletePathRecursively(paths.files);
-  return current && deleted && base::DeleteFile(paths.note);
+std::string NextTabHistoryGeneration(const std::string& last) {
+  const int64_t now =
+      base::Time::Now().ToDeltaSinceWindowsEpoch().InMicroseconds();
+  return "c" + base::NumberToString(std::max(now, ClearNumber(last) + 1));
 }
 
-std::string StartTabHistory(TabHistoryPaths paths) {
-  const std::string marked = ReadTabHistoryGeneration(paths.marker);
-  const std::string note = ReadTabHistoryGeneration(paths.note);
-  const size_t space = note.find(' ');
-  const bool unmarked =
-      !note.empty() &&
-      marked == (space == std::string::npos ? "" : note.substr(space + 1));
-  const std::string generation = unmarked ? note.substr(0, space) : marked;
-  if (!note.empty()) {
-    DeleteClearedTabHistories(paths, generation, true);
+std::optional<std::string> TabHistoryGenerationOnDisk(TabHistoryPaths paths) {
+  const std::optional<std::string> marker =
+      ReadTabHistoryGeneration(paths.marker);
+  const std::optional<std::string> note = ReadTabHistoryGeneration(paths.note);
+  if (!marker || !note) {
+    return std::nullopt;
   }
-  return generation;
+  return ClearNumber(*note) > ClearNumber(*marker) ? note : marker;
+}
+
+void ClearTabHistory(base::FilePath dir,
+                     std::string generation,
+                     base::TimeDelta wait) {
+  if (TabHistoryGenerations()[dir] != generation) {
+    return;
+  }
+  TabHistoryFiles()->PostTaskAndReplyWithResult(
+      FROM_HERE,
+      base::BindOnce(&DeleteClearedTabHistories, TabHistoryPaths(dir),
+                     generation, wait.is_positive()),
+      base::BindOnce(
+          [](base::FilePath dir, std::string generation, base::TimeDelta wait,
+             bool deleted) {
+            if (deleted) {
+              return;
+            }
+            AfterTabHistoryWait(wait, base::BindOnce(&ClearTabHistory, dir,
+                                                     generation));
+          },
+          dir, generation, wait));
+}
+
+void LoadTabHistoryGeneration(base::FilePath dir, base::TimeDelta wait) {
+  TabHistoryFiles()->PostTaskAndReplyWithResult(
+      FROM_HERE, base::BindOnce(&StartTabHistory, TabHistoryPaths(dir)),
+      base::BindOnce(
+          [](base::FilePath dir, base::TimeDelta wait,
+             StartedTabHistory started) {
+            if (!started.generation) {
+              AfterTabHistoryWait(
+                  wait, base::BindOnce(&LoadTabHistoryGeneration, dir));
+              return;
+            }
+            TabHistoryGenerations().try_emplace(dir, *started.generation);
+            if (!started.cleared) {
+              AfterTabHistoryWait(wait, base::BindOnce(&ClearTabHistory, dir,
+                                                       *started.generation));
+            }
+          },
+          dir, wait));
 }
 
 }
