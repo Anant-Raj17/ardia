@@ -1256,6 +1256,7 @@ impl X11WindowStatePtr {
             let was_fullscreen = state.fullscreen;
             let before = state.geometry_mode();
             let maximized_changed = self.read_wm_properties(&mut state)?;
+            log::info!("Q25 state maximized_changed={maximized_changed}");
             let fullscreen_changed = state.fullscreen != was_fullscreen;
             if maximized_changed || fullscreen_changed {
                 state.mode_property_changed(before);
@@ -1593,17 +1594,16 @@ impl X11WindowStatePtr {
 
     pub fn set_bounds(&self, bounds: Bounds<i32>, synthetic: bool) -> anyhow::Result<()> {
         let mut state = self.state.borrow_mut();
-        let extent = bounds.size.map(DevicePixels);
         let bounds = bounds.map(|f| px(f as f32 / state.scale_factor));
         let is_resize = bounds.size != state.bounds.size;
-        let translation = (state.reparented && !synthetic).then(|| {
+        let translation = true.then(|| {
             self.xcb
                 .translate_coordinates(self.x_window, state.x_root_window, 0, 0)
         });
         let gpu_size = query_render_extent(&self.xcb, self.x_window)?;
         let origin = match translation {
             None => bounds.origin,
-            Some(request) if extent == gpu_size => get_reply(
+            Some(request) => get_reply(
                 || "X11 TranslateCoordinates to the root window failed.",
                 request,
             )
@@ -1613,9 +1613,9 @@ impl X11WindowStatePtr {
                 Point::new(reply.dst_x, reply.dst_y).map(|v| px(f32::from(v) / state.scale_factor))
             })
             .unwrap_or(state.bounds.origin),
-            Some(_) => state.bounds.origin,
         };
         state.bounds = Bounds::new(origin, bounds.size);
+        log::info!("Q25 bounds {:?} gpu {gpu_size:?} counter={} synthetic={synthetic}", state.bounds, state.last_sync_counter.is_some());
         let bounds = state.bounds;
         state.placement.configure(bounds);
 
@@ -1737,6 +1737,7 @@ impl X11Window {
             .shape_window(renderer.viewport_size(), scene.client_corner_radii);
         renderer.set_window_shaped(self.0.native_views.shapes_native_window());
         let drew = renderer.draw(scene);
+        log::info!("Q25 drew={drew} {:?}", renderer.viewport_size());
         self.0.frame_demand.record_draw(drew);
 
         if renderer.needs_redraw() {

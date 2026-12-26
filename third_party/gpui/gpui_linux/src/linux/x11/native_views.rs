@@ -595,6 +595,7 @@ impl X11NativeViews {
         if self.window_shape.replace(next) == next {
             return;
         }
+        log::info!("Q25 shape {size:?} round={}", next.is_some());
         if let Some(bands) = next.and_then(WindowShape::bands) {
             self.xcb
                 .shape_rectangles(
