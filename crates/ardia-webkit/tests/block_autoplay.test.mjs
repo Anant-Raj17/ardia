@@ -11,7 +11,7 @@ const switchOn = world.slice(world.indexOf("    blockAutoplay() {"), world.index
 const pushed = /PUSHED_ADDRESSES: &str = r#"([\s\S]*?)"#;/.exec(rust)[1];
 assert.ok(rule.includes("askedPlayback") && switchOn.includes("askedPlayback("));
 const shadowRoots = /SHADOW_ROOTS: &str = r#"([\s\S]*?)"#;/.exec(rust)[1];
-const NAMES = ["Node", "Element", "MouseEvent", "HTMLMediaElement", "window", "location", "document", "history", "History", "EventTarget", "Event", "HTMLAnchorElement", "addEventListener", "Date"];
+const NAMES = ["Document", "Node", "Element", "MouseEvent", "HTMLMediaElement", "window", "location", "document", "history", "History", "EventTarget", "Event", "HTMLAnchorElement", "addEventListener", "Date"];
 const inPage = (code) => {
   const run = new Function(...NAMES, code);
   return (box) => run(...NAMES.map((name) => box[name]));
@@ -65,6 +65,7 @@ const page = (navigationApi, ruleFirst = false) => {
   }
   class Node extends EventTarget {
     appendChild(child) {
+      (this.added ??= []).push(child);
       child.root = this;
     }
     getRootNode() {
@@ -103,10 +104,15 @@ const page = (navigationApi, ruleFirst = false) => {
   }
   const location = { href: HOME };
   const history = new History();
-  const document = Object.assign(new EventTarget(), target(), { createElement: () => new Element() });
+  class Document extends EventTarget {
+    createElement() {
+      return new Element();
+    }
+  }
+  const document = Object.assign(new Document(), target());
   const window = { ...target(), location, document };
   if (navigationApi) window.navigation = target();
-  const box = { Node, Element, MouseEvent, HTMLMediaElement, window, location, document, history, History, EventTarget, Event: class { constructor(type) { this.type = type; } }, HTMLAnchorElement, addEventListener: window.addEventListener, Date: { now: () => time } };
+  const box = { Document, Node, Element, MouseEvent, HTMLMediaElement, window, location, document, history, History, EventTarget, Event: class { constructor(type) { this.type = type; } }, HTMLAnchorElement, addEventListener: window.addEventListener, Date: { now: () => time } };
   if (!navigationApi) tellPushes(box);
   if (!ruleFirst) tellShadowRoots(box);
   const { on, askedPlay } = theRule(box);
@@ -357,13 +363,15 @@ for (const navigationApi of [true, false]) {
     for (const ruleFirst of [true, false]) {
       const p = page(navigationApi, ruleFirst);
       const told = [];
-      for (const type of ["ardia:shadow-probe", "ardia:shadow-root"]) p.document.addEventListener(type, (e) => told.push(e));
+      for (const type of ["ardia:shadow-line", "ardia:shadow-probe", "ardia:shadow-root"]) p.document.addEventListener(type, (e) => told.push(e));
       p.document.dispatchEvent({ type: "ardia:shadow-ask" });
-      const m = p.video("a", p.shadowRoot());
+      const [watched, closed] = [p.shadowRoot(), p.shadowRoot()];
+      const m = p.video("a", closed);
       p.press(at(1));
       p.push(at(1));
       assert.equal(m.play(), false);
       assert.deepEqual(told, []);
+      assert.notEqual(watched.added[0], closed.added[0], "an element seen in one root never enters another");
     }
   });
 

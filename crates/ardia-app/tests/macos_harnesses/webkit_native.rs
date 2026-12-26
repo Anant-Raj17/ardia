@@ -83,20 +83,20 @@ mod macos {
     }
 
     const VIDEOS: &str = r#"<!doctype html><title>videos</title><style>body{margin:0}a,button{position:absolute;top:0;height:200px;width:200px}button{left:200px}</style>
-<a id=link href="/videos?v=1">a video</a><button id=play>Play</button><script>
+<a id=link href="/videos?v=1">a video</a><button id=play>Play</button><div id=watched><template shadowrootmode=open></template></div><script>
 const wav = new Uint8Array(44 + 80000).fill(128), view = new DataView(wav.buffer);
 [[0, "RIFF"], [8, "WAVEfmt "], [36, "data"]].forEach(([at, text]) => [...text].forEach((c, i) => view.setUint8(at + i, c.charCodeAt(0))));
 [[4, 80036], [16, 16], [24, 8000], [28, 8000], [40, 80000]].forEach(([at, n]) => view.setUint32(at, n, true));
 [[20, 1], [22, 1], [32, 1], [34, 8]].forEach(([at, n]) => view.setUint16(at, n, true));
 const sound = new Blob([wav], { type: "audio/wav" });
 const kind = location.hash.slice(1);
-const seen = [];
-const spy = (e) => {
-  if (e.relatedTarget) seen.push(e.relatedTarget);
-  for (const one of seen) if (one.getRootNode() instanceof ShadowRoot) document.body.dataset.leaked = 1;
-};
-for (const type of ["ardia:shadow-probe", "ardia:shadow-root"]) addEventListener(type, spy, true);
+const leaks = () => (document.body.dataset.leaked = 1);
+for (const type of ["ardia:shadow-line", "ardia:shadow-probe", "ardia:shadow-root"]) addEventListener(type, leaks, true);
 document.dispatchEvent(new Event("ardia:shadow-ask"));
+const watcher = new MutationObserver(() => {});
+watcher.observe(watched.shadowRoot, { childList: true });
+watched.attachShadow({ mode: "open" });
+for (const { addedNodes } of watcher.takeRecords()) for (const one of addedNodes) for (const type of ["ardia:shadow-probe", "ardia:shadow-root"]) one.addEventListener(type, leaks);
 const home = kind === "closed" ? document.body.appendChild(document.createElement("div")).attachShadow({ mode: kind }) : document.body;
 const player = new Audio();
 player.loop = true;
