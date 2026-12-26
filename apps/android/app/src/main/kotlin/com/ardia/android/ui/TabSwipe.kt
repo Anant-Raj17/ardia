@@ -381,21 +381,20 @@ fun rememberTabSwipeController(): TabSwipeController {
     return remember(scope) { TabSwipeController(scope) }
 }
 
-fun Modifier.tabSwipeGesture(
+internal fun Modifier.tabSwipeGesture(
     pager: TabSwipeController,
     onStep: (Int) -> Unit,
-    onSwipeUp: (() -> Unit)? = null,
+    pull: DeckPull? = null,
 ): Modifier = composed {
     val density = LocalDensity.current
     val haptics = LocalHapticFeedback.current
     val currentStep by rememberUpdatedState(onStep)
-    val currentSwipeUp by rememberUpdatedState(onSwipeUp)
+    val currentPull by rememberUpdatedState(pull)
     var dragSpan by remember { mutableFloatStateOf(0f) }
     val rubberLimit = with(density) { TabSwipePhysics.RUBBER_LIMIT_DP.dp.toPx() }
     val opposingVelocity = with(density) { TabSwipePhysics.OPPOSING_VELOCITY_DP.dp.toPx() }
     val maxVelocity = with(density) { TabSwipePhysics.MAX_VELOCITY_DP.dp.toPx() }
     val landedWithin = with(density) { TabSwipePhysics.LANDED_WITHIN_DP.dp.toPx() }
-    val upAt = with(density) { 36.dp.toPx() }
     this
         .onSizeChanged { dragSpan = it.width.toFloat() }
         .pointerInput(pager) {
@@ -412,10 +411,12 @@ fun Modifier.tabSwipeGesture(
                     val change = event.changes.firstOrNull { it.id == down.id }
                     if (change == null) {
                         if (intent == BarGestureKind.PAGER) pager.cancelDrag()
+                        currentPull?.cancel()
                         break
                     }
                     if (change.isConsumed) {
                         if (intent == BarGestureKind.PAGER) pager.cancelDrag()
+                        currentPull?.cancel()
                         break
                     }
                     if (!change.pressed) {
@@ -432,9 +433,7 @@ fun Modifier.tabSwipeGesture(
                                     onStep = currentStep,
                                 )
                             }
-                            BarGestureKind.DECK_PULL -> {
-                                if (-totalY > upAt) currentSwipeUp?.invoke()
-                            }
+                            BarGestureKind.DECK_PULL -> currentPull?.end()
                             BarGestureKind.NONE -> {}
                         }
                         break
@@ -447,7 +446,7 @@ fun Modifier.tabSwipeGesture(
                             intent = barGestureIntent(
                                 dx = totalX.toDouble(),
                                 dy = totalY.toDouble(),
-                                pullEnabled = currentSwipeUp != null,
+                                pullEnabled = currentPull != null,
                                 pagerEnabled = true,
                             )
                             when (intent) {
@@ -458,7 +457,11 @@ fun Modifier.tabSwipeGesture(
                                     tracker.addPosition(change.uptimeMillis, change.position)
                                     pager.dragBy(totalX, rubberLimit)
                                 }
-                                BarGestureKind.DECK_PULL -> change.consume()
+                                BarGestureKind.DECK_PULL -> {
+                                    change.consume()
+                                    currentPull?.begin()
+                                    currentPull?.by(-totalY)
+                                }
                                 BarGestureKind.NONE -> active = false
                             }
                         }
@@ -468,6 +471,7 @@ fun Modifier.tabSwipeGesture(
                         pager.dragBy(delta.x, rubberLimit)
                     } else if (intent == BarGestureKind.DECK_PULL) {
                         change.consume()
+                        currentPull?.by(-delta.y)
                     }
                 }
             }

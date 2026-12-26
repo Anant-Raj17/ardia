@@ -60,6 +60,7 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 enum class Surface { Start, Browsing, Deck }
 
@@ -846,9 +847,17 @@ class Browser(
         scope.launch { runCatching { store.tabs.saveState(id, bytes) } }
     }
 
-    private fun capture(page: Page) {
-        val id = page.id
+    internal fun pictureShownPage(ready: () -> Unit) {
+        val picture = shownPageState.value?.let(::capture) ?: return ready()
         scope.launch {
+            withTimeoutOrNull(LONGEST_PICTURE_WAIT_MS) { picture.join() }
+            ready()
+        }
+    }
+
+    private fun capture(page: Page): Job {
+        val id = page.id
+        return scope.launch {
             val started = pictures.imageGeneration
             val width = TabPictures.captureWidth(page.view.value)
             val shot = runCatching { page.snapshot(width, true) }.getOrNull() ?: return@launch
@@ -1101,6 +1110,7 @@ class Browser(
     }
 }
 
+private const val LONGEST_PICTURE_WAIT_MS = 150L
 private const val LONGEST_STORED_URL_BYTES = 32 * 1024
 
 internal fun storableFaviconUrl(url: String?): String? {

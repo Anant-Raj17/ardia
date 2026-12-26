@@ -20,6 +20,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -85,10 +86,20 @@ data class DeckTransitionPose(
 }
 
 enum class DeckTransitionPhase {
+    PullingDeck,
+    ReturningToPage,
     EnteringDeck,
     OpeningTab,
     SettlingTab,
 }
+
+data class DeckPlace(
+    val tab: Tab,
+    val pageFrame: DeckRect,
+    val cardFrame: DeckRect,
+    val cardCornerDp: Float,
+    val cardElevationDp: Float,
+)
 
 data class ActiveDeckTransition(
     val serial: Long,
@@ -108,7 +119,14 @@ class DeckTransitionController {
     private var serial by mutableLongStateOf(0L)
     private var syncedSerial by mutableLongStateOf(0L)
 
+    var placeOfPulledPage: () -> DeckPlace? = { null }
+    var pullProgress by mutableFloatStateOf(0f)
+        private set
+
     val isActive: Boolean get() = active != null
+
+    val isPulled: Boolean
+        get() = active?.phase.let { it == DeckTransitionPhase.PullingDeck || it == DeckTransitionPhase.ReturningToPage }
 
     fun currentProgress(): Float {
         val current = active ?: return 0f
@@ -133,18 +151,44 @@ class DeckTransitionController {
     val isSettlingTab: Boolean get() = active?.phase == DeckTransitionPhase.SettlingTab
 
     val keepDeckVisible: Boolean
-        get() = active?.phase == DeckTransitionPhase.OpeningTab
+        get() = active?.phase == DeckTransitionPhase.OpeningTab || isPulled
 
     val hiddenTabId: String?
         get() = when (active?.phase) {
-            DeckTransitionPhase.EnteringDeck, DeckTransitionPhase.OpeningTab -> active?.tab?.id
+            DeckTransitionPhase.PullingDeck, DeckTransitionPhase.ReturningToPage, DeckTransitionPhase.EnteringDeck, DeckTransitionPhase.OpeningTab -> active?.tab?.id
             DeckTransitionPhase.SettlingTab, null -> null
         }
 
     fun isHandling(tabId: String?): Boolean {
         val current = active ?: return false
         return tabId != null && current.tab.id == tabId &&
-            (current.phase == DeckTransitionPhase.OpeningTab || current.phase == DeckTransitionPhase.SettlingTab)
+            (isPulled || current.phase == DeckTransitionPhase.OpeningTab || current.phase == DeckTransitionPhase.SettlingTab)
+    }
+
+    fun pullTo(travelPx: Float) {
+        val height = active?.pose?.pageFrame?.height ?: placeOfPulledPage()?.pageFrame?.height ?: 0f
+        pullProgress = DeckPullPhysics.progress(travelPx, height)
+    }
+
+    fun beginPull() {
+        if (active != null) return
+        val place = placeOfPulledPage() ?: return
+        serial += 1L
+        active = ActiveDeckTransition(
+            serial = serial,
+            phase = DeckTransitionPhase.PullingDeck,
+            tab = place.tab,
+            pose = DeckTransitionPose(pageFrame = place.pageFrame, cardFrame = place.cardFrame, cardCornerDp = place.cardCornerDp),
+            cardElevationDp = place.cardElevationDp,
+            initialProgress = 0f,
+        )
+    }
+
+    fun endPull() {
+        val current = active?.takeIf { it.phase == DeckTransitionPhase.PullingDeck } ?: return
+        val from = currentProgress().coerceIn(0f, 1f)
+        serial += 1L
+        active = current.copy(serial = serial, phase = DeckTransitionPhase.ReturningToPage, initialProgress = from)
     }
 
     fun prepareEnterDeck(
@@ -154,8 +198,8 @@ class DeckTransitionController {
         cardCornerDp: Float,
         cardElevationDp: Float,
     ) {
-        val continuing = active?.let { it.tab.id == tab.id && it.phase == DeckTransitionPhase.OpeningTab } == true
-        val start = if (continuing) progress.value.coerceIn(0f, 1f) else 0f
+        val continuing = active?.let { it.tab.id == tab.id && (isPulled || it.phase == DeckTransitionPhase.OpeningTab) } == true
+        val start = if (continuing) currentProgress().coerceIn(0f, 1f) else 0f
         serial += 1L
         active = ActiveDeckTransition(
             serial = serial,
@@ -226,6 +270,7 @@ class DeckTransitionController {
             stiffness = 750f,
             visibilityThreshold = 0.005f,
         )
+        val Follow = spring<Float>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 2_700f, visibilityThreshold = 0.001f)
         val SettleFade = tween<Float>(durationMillis = 50)
     }
 }
@@ -313,7 +358,6 @@ fun DeckTransitionPageBar(browser: Browser, tab: Tab, modifier: Modifier) {
             onAddress = browser::editAddress,
             onMenu = browser::openPageMenu,
             onStep = browser::step,
-            onSwipeUp = browser::showDeck,
             modifier = modifier,
         )
     }
