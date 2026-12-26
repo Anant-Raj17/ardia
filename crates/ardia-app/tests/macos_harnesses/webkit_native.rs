@@ -106,10 +106,17 @@ if (kind === "sources") {
   for (const src of ["/missing.wav", URL.createObjectURL(sound)]) player.append(Object.assign(document.createElement("source"), { src, type: "audio/wav" }));
 }
 home.append(player);
-const opener = kind === "hurried" ? document.createElement("div") : link;
+const opener = kind === "hurried" || kind === "framed" ? document.createElement("div") : link;
 if (kind === "hurried") addEventListener("pointerdown", () => { for (const id of [8, 9]) history.pushState(null, "", "/videos?v=" + id); }, { capture: true, once: true });
 opener.style.cssText = "position:absolute;top:0;left:0;height:200px;width:200px";
 home.append(opener);
+if (kind === "framed") {
+  const host = document.createElement("div");
+  host.attachShadow({ mode: "closed" }).append(opener);
+  const frame = document.body.appendChild(document.createElement("iframe"));
+  frame.style.cssText = "position:absolute;top:0;left:0;height:200px;width:200px;border:0";
+  frame.contentDocument.body.append(host);
+}
 const resume = () => {
   for (const id of [3, 4]) history.pushState(null, "", "/videos?v=" + id);
   player.pause();
@@ -708,6 +715,12 @@ new MutationObserver(resume).observe(document.body, { attributeFilter: ["data-re
                 "#closed",
                 waits,
                 "on a blocked site a video in a closed shadow root waits like one in the page",
+            ),
+            (
+                true,
+                "#framed",
+                waits,
+                "on a blocked site a press in a shadow root that moved into a frame doesn't start a video on the page",
             ),
             (
                 true,

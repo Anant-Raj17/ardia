@@ -231,10 +231,11 @@
     let lastPress = null;
     const pressed = (e) => {
       if (!e.isTrusted || (e.type === "keydown" && (e.key === "Escape" || e.metaKey))) return;
-      const link = leadsAway(e);
-      if (e !== lastPress) ask(link);
-      else if (link) press.link = true;
       lastPress = e;
+      ask(leadsAway(e));
+    };
+    const pressedInShadow = (e) => {
+      if (e === lastPress && leadsAway(e)) press.link = true;
     };
     for (const type of ["pointerdown", "keydown"]) addEventListener(type, pressed, true);
     if (told) told.addEventListener("currententrychange", (e) => moved(e.navigationType === "replace"));
@@ -262,7 +263,7 @@
       probe.addEventListener("ardia:shadow-root", () => {
         const root = probe.getRootNode();
         for (const type of shadowEvents) root.addEventListener(type, heardInShadow, true);
-        for (const type of ["pointerdown", "keydown"]) root.addEventListener(type, pressed, true);
+        for (const type of ["pointerdown", "keydown"]) root.addEventListener(type, pressedInShadow, true);
       });
     const takeLine = (e) => {
       e.preventDefault();

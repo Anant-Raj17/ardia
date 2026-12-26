@@ -154,6 +154,10 @@ const page = (navigationApi, ruleFirst = false) => {
     goAround: (url) => (location.href = url),
     wait: (ms) => (time += ms),
     press: (href, type = "pointerdown", key) => emit(type, { key, composedPath: () => (href ? [{}, new HTMLAnchorElement(href)] : [{}]) }),
+    pressInFrame: (root) => {
+      const event = { type: "pointerdown", isTrusted: true, composedPath: () => [{}, root] };
+      root.heardInRoot.pointerdown.forEach((run) => run(event));
+    },
     pressInClosedRoot: (root, href, onTheWay = () => {}) => {
       let path = [{}];
       const event = { type: "pointerdown", isTrusted: true, composedPath: () => path };
@@ -390,6 +394,18 @@ for (const navigationApi of [true, false]) {
     }
   });
 
+  test(`a press in a shadow root that moved into a frame doesn't count for the page (${kind})`, () => {
+    const p = page(navigationApi);
+    const root = p.shadowRoot();
+    p.pressInFrame(root);
+    assert.equal(p.video("a").play(), false);
+    p.press();
+    p.push(at(1));
+    p.push(at(2));
+    p.pressInFrame(root);
+    assert.equal(p.video("b").play(), false);
+  });
+
   test(`a chosen player that gets its next video outside its shadow root waits when it comes back (${kind})`, () => {
     const p = page(navigationApi);
     const root = p.shadowRoot();
@@ -498,6 +514,7 @@ const moves = (state) => {
 const STEPS = {
   press: (p, state) => (p.pressing(), Object.assign(state, { asked: true, link: false, moved: false, pressed: 0, choice: null })),
   link: (p, state) => (p.pressing(`${HOME}other`), Object.assign(state, { asked: true, link: true, moved: false, pressed: 0, choice: null })),
+  "press in a frame": (p) => p.pressInFrame(p.root),
   "press used up on its way to the root": (p, state) => {
     p.pressInClosedRoot(p.root, null, () => [0, 1].forEach(() => p.push(at(p.count()))));
     Object.assign(state, { asked: true, link: false, moved: false, pressed: 0, choice: null });
