@@ -11,6 +11,8 @@ use super::super::manifest::{MANIFEST_FILE, ManifestV3};
 use super::super::scripts::read_source;
 use super::fingerprint::{MAX_ENTRIES, fnv};
 
+const MAX_NOTED: usize = MAX_ENTRIES * 16;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Kind {
     Module,
@@ -59,7 +61,7 @@ impl Loaded {
     ) -> T {
         let mut files = self.0.files.lock();
         let held = read();
-        if files.len() < MAX_ENTRIES {
+        if files.len() < MAX_NOTED {
             files
                 .entry((kind, path.to_owned()))
                 .or_insert_with(|| digest(text(&held)));
@@ -96,6 +98,15 @@ impl Loaded {
             changed.push(MANIFEST_FILE.to_owned());
         }
         changed
+    }
+
+    pub fn is_the_same_start(&self, other: &Loaded) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    pub fn is_module(&self, path: &str) -> bool {
+        let files = self.0.files.lock();
+        files.contains_key(&(Kind::Module, path.to_owned()))
     }
 
     pub fn may_have_missed(&self, dir: &Path, manifest: &ManifestV3) -> bool {
