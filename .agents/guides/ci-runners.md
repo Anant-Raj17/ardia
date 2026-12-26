@@ -308,7 +308,9 @@ execution environment.
 - An x64 Linux agent run whose command, or a script it names, reaches the Android build gets the finished Arm64 Rust core that
   `mobile-core.yml` built on `main` from the same sources (`.github/actions/android-core` has its key; `android-release.yml` repeats the list, and a test keeps both equal). The
   cache can lose it within half an hour, so `main` also uploads a copy for 14 days. Before the command starts,
-  `build-android-core.sh --check` compares it with the sources and a core that doesn't match is removed. Keep calling
+  `build-android-core.sh --check` compares it with the sources and a core that doesn't match is removed. That check is stricter than the key on purpose:
+  any change to the root `Cargo.toml` or `Cargo.lock` builds the core again. Such a run sets `ARDIA_MOBILE_PROFILE=mobile-ci`,
+  also when no core was found, so the cache never changes what a command builds; pass `--profile mobile` for the release profile. Keep calling
   `scripts/mobile/build-android-core.sh --abi arm64-v8a --host` in the command: it takes 5 seconds with that core and about
   two minutes without. `film-android` needs an x86_64 core, which `main` doesn't build (#17592).
 

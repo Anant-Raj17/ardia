@@ -41,6 +41,9 @@ test("only a command that reaches the Android build asks for the core, also thro
     ["scripts/mobile/build-android-core.sh --host", true],
     ["bash -c 'cd apps/android && ./gradlew test'", true],
     ["bash lab/outer.sh", true],
+    ["cd lab && bash inner.sh", true],
+    ["bash -c 'cd lab; ./inner.sh'", true],
+    ["cd lab && bash plain.sh", false],
     ["bash lab/loop.sh", false],
     ["bash lab/plain.sh", false],
     ["bash lab/missing.sh", false],
@@ -61,11 +64,11 @@ test("a restored core stays only when the build script finds it current, and nev
     assert.equal(result.status, 0, result.stderr);
     assert.equal(readFileSync(join(cwd, "asked"), "utf8"), "--check --abi arm64-v8a --host\n");
     assert.equal(existsSync(join(cwd, CORE)), kept);
-    assert.equal(readFileSync(join(cwd, "env"), "utf8"), kept ? "ARDIA_MOBILE_PROFILE=mobile-ci\n" : "");
+    assert.equal(readFileSync(join(cwd, "env"), "utf8"), "ARDIA_MOBILE_PROFILE=mobile-ci\n");
   }
   const empty = folder(t, { env: "" });
   assert.equal(run(SCRIPT, ["verify"], empty, { GITHUB_ENV: join(empty, "env") }).status, 0);
-  assert.equal(readFileSync(join(empty, "env"), "utf8"), "", "without a core the command builds as before");
+  assert.equal(readFileSync(join(empty, "env"), "utf8"), "ARDIA_MOBILE_PROFILE=mobile-ci\n", "the command builds with the same profile whether or not a core was found");
 });
 
 test("main's copy comes only from a push run of mobile-core.yml", bash, (t) => {
@@ -100,6 +103,8 @@ test("the release's key lists the same files as the shared one, and agent runs r
   const main = steps("mobile-core.yml", "android").find(({ id }) => id === "prebuilt");
   assert.equal(main.uses, "./.github/actions/android-core");
   assert.equal(main.with.fallback_artifact, undefined, "it trusts the key, so it takes only the cache");
+  const copy = steps("mobile-core.yml", "android").find(({ uses, with: given }) => uses?.startsWith("actions/upload-artifact@") && given.path === CORE);
+  assert.equal(copy["continue-on-error"], true, "a copy that can't be uploaded never keeps the app and its bindings from being tested");
   const agent = steps("agent-check.yml", "run");
   const at = (found) => agent.findIndex(found);
   const restore = at(({ id }) => id === "android-core");
