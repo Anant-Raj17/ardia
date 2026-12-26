@@ -586,7 +586,7 @@ impl SyncEngine {
             self.policy().platform,
             path,
             enabled_folder.as_deref(),
-            |path| vault::has_sync_data(Path::new(path)).unwrap_or(true),
+            |path| vault::has_sync_data(Path::new(path)).unwrap_or(false),
         )
         .or_else(|| self.default_folder_path())
         .map(|path| self.folder_info(Some(&path)));

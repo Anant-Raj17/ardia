@@ -47,7 +47,7 @@ pub fn icloud_default_folder_for(home: &Path, icloud_supported: bool) -> Option<
     let drive = icloud_drive(home);
     let folder = drive.join(FOLDER_NAME);
     let legacy = drive.join(LEGACY_FOLDER_NAME);
-    if !folder.exists() && is_dir(&legacy) && has_sync_data(&legacy).unwrap_or(true) {
+    if matches!(folder.try_exists(), Ok(false)) && has_sync_data(&legacy).unwrap_or(true) {
         return Some(legacy);
     }
     Some(folder)

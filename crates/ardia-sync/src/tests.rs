@@ -1185,6 +1185,29 @@ fn a_sync_folder_that_cant_be_read_is_never_taken_for_an_empty_one() {
     assert!(shown.exists && !shown.has_sync_data);
 }
 
+#[cfg(unix)]
+#[test]
+fn an_old_sync_folder_is_the_default_when_only_it_cant_be_looked_up() {
+    use super::vault::{FOLDER_NAME, LEGACY_FOLDER_NAME, icloud_default_folder_for, icloud_drive};
+    use std::os::unix::fs::PermissionsExt;
+    let home = tmp();
+    let drive = icloud_drive(home.path());
+    let (folder, old) = (drive.join(FOLDER_NAME), drive.join(LEGACY_FOLDER_NAME));
+    let default = || icloud_default_folder_for(home.path(), true);
+    fs::create_dir_all(&drive).unwrap();
+    assert_eq!(default().as_ref(), Some(&folder), "there is no old folder");
+    std::os::unix::fs::symlink(&old, &old).unwrap();
+    assert!(fs::metadata(&old).is_err());
+    assert_eq!(default().as_ref(), Some(&old));
+    let mode = |mode| fs::set_permissions(&drive, fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o600);
+    let (closed, chosen) = (folder.try_exists().is_err(), default());
+    mode(0o755);
+    if closed {
+        assert_eq!(chosen.as_ref(), Some(&folder), "the whole drive is closed");
+    }
+}
+
 #[test]
 fn only_the_mac_defaults_to_an_icloud_drive_sync_folder() {
     let home = tmp();
