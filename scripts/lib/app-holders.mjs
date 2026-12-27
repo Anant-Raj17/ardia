@@ -1,9 +1,11 @@
 import { rustTrees } from "./rust-tree.mjs";
 
 const WAIT = /^(?:sleep(?:_until|_under)?|timer|import_tick|history_worker)$/;
-const SAME_VALUE = /^(?:unwrap|expect|filter|ok_or|ok_or_else|unwrap_or|unwrap_or_else|or|or_else|ok|inspect|take|fuse|boxed|boxed_local)$/;
+const SAME_VALUE = /^(?:unwrap|expect|filter|ok_or|ok_or_else|unwrap_or|unwrap_or_default|unwrap_or_else|or|or_else|into|try_into|into_iter|into_inner|collect|ok|inspect|take|fuse|boxed|boxed_local)$/;
 const GIVES_CLOSURE_RESULT = /^(?:map|and_then|map_or|map_or_else|is_some_and|is_none_or)$/;
-const BORROWS = /^(?:as_ref|as_mut|as_deref|borrow|deref)$/;
+const BORROWS = /^(?:as_ref|as_mut|as_deref|borrow|deref|iter|next)$/;
+const WRAPS = /(?:^|::)(?:[A-Z]\w*|new|from|identity)$/;
+const HOLDING = { app: true, holds: true, futures: [] };
 const NEVER_RETURNS = /^(?:panic|unreachable|todo|unimplemented)$/;
 const NOTHING = { app: false, holds: false, futures: [] };
 const flat = (node) => [node, ...node.children.flatMap(flat)];
@@ -50,7 +52,7 @@ class Body {
   }
 
   bind(state, name, value, owned = true) {
-    state.vars.set(Symbol(name), { app: value.app, holds: value.holds, futures: value.futures, once: value.once, name, owned, depth: this.depth });
+    state.vars.set(Symbol(name), { app: value.app, holds: value.holds, futures: value.futures, once: value.once, gives: value.gives, name, owned, depth: this.depth });
   }
 
   scoped(state, work) {
@@ -64,11 +66,11 @@ class Body {
   take(state, value) {
     const one = value.place && state.vars.get(value.place);
     if (!one) return value;
-    const { app, holds, futures, once } = one;
+    const { app, holds, futures, once, gives } = one;
     if (!one.owned) return { app, holds: false, futures };
     this.taken.add(value.place);
     Object.assign(one, { holds: false, futures: [] });
-    return { app, holds, futures, once };
+    return { app, holds, futures, once, gives };
   }
 
   moved(state, node) {
@@ -143,7 +145,7 @@ class Body {
     const given = captured.filter((id) => moves || taken.has(id));
     const carries = given.some((id) => state.vars.get(id).holds || futureHolds(state.vars.get(id)));
     given.forEach((id) => this.take(state, { place: id }));
-    return isFuture ? { ...NOTHING, futures: [{ holds, waits: waited, gives: result }] } : { ...NOTHING, holds: carries, futures: result.futures, gives: result, once: captured.some((id) => taken.has(id)) ? result : undefined };
+    return isFuture ? { ...NOTHING, futures: [{ holds, waits: waited, gives: result }] } : { ...NOTHING, holds: carries, futures: result.futures, gives: result, once: captured.some((id) => taken.has(id)) };
   }
 
   call(state, node) {
@@ -153,16 +155,15 @@ class Body {
     const name = method ?? lastName(target.text);
     const args = list?.children ?? [];
     const receiver = method && this.value(state, target.children[0]);
-    const called = !method && target.kind !== "scoped_identifier" && this.value(state, target).place;
-    const once = called && state.vars.get(called)?.once;
-    if (once) this.take(state, { place: called });
+    const called = !method && target.kind !== "scoped_identifier" ? this.value(state, target) : NOTHING;
+    const { once, gives } = called.place ? state.vars.get(called.place) ?? {} : called;
     if (WAIT.test(name)) {
       const given = together(this.each(state, args));
       return { ...given, futures: [...given.futures, { holds: false, waits: new Set([node.start]) }] };
     }
-    if (method === "upgrade") return { app: true, holds: true, futures: [] };
+    if (method === "upgrade") return HOLDING;
     if (method === "clone" || method === "cloned") return { app: receiver.app, holds: receiver.app, futures: [] };
-    if (method && BORROWS.test(method)) return { app: receiver.app, holds: false, futures: receiver.futures, borrowed: true };
+    if (method && BORROWS.test(method)) return receiver.place || receiver.borrowed ? { app: receiver.app, holds: false, futures: receiver.futures, borrowed: true } : receiver;
     if (!method && name === "clone") {
       const { app } = args.length ? this.value(state, args[0]) : NOTHING;
       return { app, holds: app, futures: [] };
@@ -177,18 +178,20 @@ class Body {
     }
     if (method && GIVES_CLOSURE_RESULT.test(method)) {
       const given = this.take(state, receiver);
-      return together(args.map((arg) => {
-        const value = this.moved(state, arg);
-        return value.closure ? together([value.gives, this.apply(state, value.closure, given)]) : value;
-      }));
+      const isUnknown = !/\.upgrade\(\)\s*$/.test(target.children[0].text);
+      const passes = (arg) => WRAPS.test(arg.text) || (isUnknown && /identifier$/.test(arg.kind));
+      return together([...this.each(state, args, [given]).map((value) =>
+        value.closure ? together([value.gives, this.apply(state, value.closure, given)]) : value), args.some(passes) ? given : NOTHING]);
     }
     if (receiver?.holds && !receiver.place) state.temporaries += 1;
-    const given = together([...this.each(state, args), ...(once ? [once] : [])]);
+    const values = this.each(state, args, called.place ? [] : [called]);
+    if (once) this.take(state, called);
+    const given = together([...values, gives ?? NOTHING]);
     const root = method && given.holds && flat(target.children[0]).find((child) => child.kind === "identifier" || child.kind === "self");
     const [, keeper] = (root && state.find(root.text)) || [];
     if (keeper?.owned) Object.assign(keeper, { app: true, holds: true });
     const futures = [...given.futures, ...(receiver?.futures ?? [])];
-    return { ...given, app: false, futures: /spawn/.test(name) ? futures.map((future) => ({ ...future, holds: false })) : futures };
+    return { ...given, app: given.holds, futures: /spawn/.test(name) ? futures.map((future) => ({ ...future, holds: false })) : futures };
   }
 
   apply(state, closure, given) {
@@ -208,6 +211,7 @@ class Body {
     const waits = words.filter((word) => WAIT.test(word.text)).map((word) => ({ holds: false, waits: new Set([word.start]) }));
     const given = together(words.map((word) => this.value(state, word)));
     const value = { ...NOTHING, futures: [...given.futures, ...waits] };
+    if (name === "vec") return together([...words.map((word) => this.moved(state, word)), /\.\s*upgrade\s*\(/.test(node.text) ? HOLDING : NOTHING]);
     if (/^(?:try_)?join$|^select(?:_biased)?$/.test(name)) return this.wait(state, value);
     return name === "pin" ? value : NOTHING;
   }
@@ -297,6 +301,7 @@ class Body {
         return first ? this.value(state, first) : NOTHING;
       case "reference_expression":
       case "unary_expression": {
+        if (node.text.startsWith("*")) return this.value(state, first);
         const { app, futures, holds, place } = this.value(state, children.at(-1));
         if (holds && !place) state.temporaries += 1;
         return { app, holds: false, futures, borrowed: true };
@@ -304,6 +309,7 @@ class Body {
       case "field_expression":
       case "index_expression": {
         const values = children.filter((child) => child.kind !== "field_identifier").map((child) => this.value(state, child));
+        if (/^\(*(?:\(|\[|(?:\w+::)*[A-Z]\w*\s*\{)/.test(node.text) && !values[0].place && values[0].holds) return values[0];
         if (values.some((value) => value.holds && !value.place)) state.temporaries += 1;
         return NOTHING;
       }
@@ -459,11 +465,13 @@ class Body {
   arms(state, node) {
     const value = node.children.length > 1 ? this.value(state, node.children[0]) : NOTHING;
     const arms = node.children.at(-1).children.filter((child) => child.kind === "match_arm");
-    return this.branch(state, arms.map((arm) => (own) => this.scoped(own, () => {
+    return this.branch(state, arms.map((arm, at) => (own) => this.scoped(own, () => {
       const pattern = arm.children[0];
       const result = arm.children.length > 1 ? arm.children.at(-1) : undefined;
       const guard = pattern.children.filter((child) => /\bif\s*$/.test(child.before));
       const given = guard.length ? { ...pattern, children: pattern.children.filter((child) => !guard.includes(child)) } : pattern;
+      const isLeft = arms.slice(0, at).every((one) => !/\b(?:Some|Ok)\s*\(/.test(one.children[0].text));
+      if (isLeft && value.holds && !value.place && /^_\b/.test(pattern.text)) own.temporaries += 1;
       this.match(own, given, value);
       guard.forEach((condition) => this.value(own, condition));
       return this.moved(own, result);
