@@ -294,6 +294,9 @@ class DownloadOpenerTest {
         media.sizes["report.pdf"] = 7
         assertEquals("20", opensAs(old, listOf(new, old)))
         assertNull("the older download's file", opensAs(new, listOf(new, old)))
+        val unsure = new.copy(expectedBytes = null)
+        assertEquals("a size that may be wrong leaves it to the time", "20", opensAs(unsure, listOf(unsure, old)))
+        assertNull(opensAs(old, listOf(unsure, old)))
         media.sizes["report.pdf"] = 9
         assertEquals("20", opensAs(new, listOf(new, old)))
         assertNull("the newer download's file", opensAs(old, listOf(new, old)))

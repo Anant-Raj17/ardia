@@ -82,15 +82,9 @@ fn made_during(row: &DownloadRecord, file: &StoredFile) -> bool {
     })
 }
 
-fn as_long_as(row: &DownloadRecord, file: &StoredFile) -> bool {
-    row.received_bytes > 0
-        && row.expected_bytes == Some(row.received_bytes)
-        && file.bytes == Some(row.received_bytes)
-}
-
-fn claim<'a>(row: &'a DownloadRecord, file: &StoredFile) -> (bool, Option<(i64, &'a str)>) {
-    let during = made_during(row, file).then_some((row.started_ms, row.id.as_str()));
-    (as_long_as(row, file), during)
+fn sure_size(row: &DownloadRecord) -> Option<i64> {
+    let size = Some(row.received_bytes).filter(|bytes| *bytes > 0);
+    size.filter(|_| row.expected_bytes == size)
 }
 
 #[must_use]
@@ -99,28 +93,46 @@ pub fn saved_file(
     listed: &[DownloadRecord],
     files: &[StoredFile],
 ) -> Option<u32> {
-    let fits = |file: &StoredFile| made_during(record, file);
-    let anothers = |file: &StoredFile| {
-        let name = clean_file_name(&file.name);
-        listed.iter().any(|row| {
-            row.id != record.id
-                && row.state == DownloadState::Finished
-                && row.file_name == name
-                && (record.file_name != name || claim(row, file) > claim(record, file))
-        })
+    let others = listed
+        .iter()
+        .filter(|row| row.id != record.id && row.state == DownloadState::Finished);
+    let mut same_name = others
+        .clone()
+        .filter(|row| row.file_name == record.file_name);
+    let sizes_are_sure =
+        sure_size(record).is_some() && same_name.all(|row| sure_size(row).is_some());
+    let claim = |row: &DownloadRecord, file: &StoredFile| {
+        let has_size = sizes_are_sure && file.bytes.is_some() && file.bytes == sure_size(row);
+        let during = made_during(row, file).then(|| (row.started_ms, row.id.clone()));
+        (has_size, during)
     };
     let mut named = Vec::new();
     let mut alike = Vec::new();
-    for (index, file) in files.iter().enumerate().filter(|(_, f)| !anothers(f)) {
-        if file.name == record.file_name {
-            named.push((index, fits(file)));
-        } else if fits(file) {
-            alike.push(index);
+    for (index, file) in files.iter().enumerate() {
+        let name = clean_file_name(&file.name);
+        let (has_size, during) = claim(record, file);
+        let has_size = has_size && record.file_name == name;
+        let mine = (has_size, during);
+        let is_anothers = others
+            .clone()
+            .filter(|row| row.file_name == name)
+            .any(|row| record.file_name != name || claim(row, file) > mine);
+        if is_anothers {
+            continue;
         }
+        let fits = mine.1.is_some();
+        if file.name == record.file_name {
+            named.push((index, fits));
+        } else if has_size || fits {
+            alike.push((has_size, index));
+        }
+    }
+    if alike.iter().any(|(has_size, _)| *has_size) {
+        alike.retain(|(has_size, _)| *has_size);
     }
     let mine = named.iter().find(|(_, fits)| *fits).or(named.first());
     let found = match (mine, alike.as_slice()) {
-        (Some((index, _)), _) | (None, [index]) => *index,
+        (Some((index, _)), _) | (None, [(_, index)]) => *index,
         _ => return None,
     };
     u32::try_from(found).ok()

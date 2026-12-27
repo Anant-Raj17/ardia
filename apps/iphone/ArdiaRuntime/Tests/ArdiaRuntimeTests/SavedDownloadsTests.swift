@@ -79,6 +79,8 @@ import WebKit
       #expect(try opened([Saved(name: "report.pdf", createdAt: createdAt, bytes: 9)], rows: rows) == ["report.pdf", nil])
     }
     #expect(try opened([Saved(name: "report.pdf", createdAt: 505, bytes: 8)], rows: rows) == ["report.pdf", nil], "an edited file")
+    let spaced = [Self.row("a b.txt", id: "new", from: 500, to: 510, bytes: 9), Self.row("a b.txt", id: "old", from: 100, to: 110, bytes: 7)]
+    #expect(try opened([Saved(name: "a  b.txt", createdAt: 505, bytes: 7)], rows: spaced) == [nil, "a  b.txt"], "a name that is tidied")
   }
 
   @MainActor @Test(arguments: [-1, 5, 900]) func aFinishedDownloadIsSavedWithTheSizeOfItsFile(announced: Int) async throws {

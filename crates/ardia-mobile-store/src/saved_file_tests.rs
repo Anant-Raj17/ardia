@@ -112,7 +112,7 @@ fn a_restored_file_belongs_to_the_row_that_has_its_size() {
 
 #[test]
 fn a_size_that_may_be_wrong_says_nothing() {
-    let new = row("new", NAME, 500_000, 510_000);
+    let new = sized(row("new", NAME, 500_000, 510_000), 9);
     let files = [long(file(NAME, 505_000), 7)];
     let old = row("old", NAME, 100_000, 110_000);
     for (expected_bytes, received_bytes) in [(None, 7), (Some(9), 7), (Some(7), 5), (Some(0), 0)] {
@@ -132,6 +132,36 @@ fn a_size_that_may_be_wrong_says_nothing() {
 }
 
 #[test]
+fn one_row_whose_size_may_be_wrong_leaves_it_to_the_time() {
+    let old = sized(row("old", NAME, 100_000, 110_000), 9);
+    let new = row("new", NAME, 500_000, 510_000);
+    let files = [long(file(NAME, 505_000), 9)];
+    let listed = [new.clone(), old.clone()];
+    assert_eq!(saved_file(&new, &listed, &files), Some(0));
+    assert_eq!(saved_file(&old, &listed, &files), None);
+    let third = sized(row("third", NAME, 700_000, 710_000), 7);
+    let listed = [third.clone(), new.clone(), old.clone()];
+    let opens = [&third, &new, &old].map(|row| saved_file(row, &listed, &files));
+    assert_eq!(opens, [None, Some(0), None]);
+}
+
+#[test]
+fn a_similar_file_with_the_rows_size_wins_over_one_from_its_time() {
+    let mine = sized(row("mine", "a b.txt", 100_000, 110_000), 7);
+    let files = [
+        long(file("a   b.txt", 105_000), 9),
+        long(file("a  b.txt", 900_000), 7),
+    ];
+    let listed = [mine.clone()];
+    assert_eq!(saved_file(&mine, &listed, &files), Some(1));
+    assert_eq!(saved_file(&mine, &listed, &files[..1]), Some(0));
+    let two = [files[1].clone(), files[1].clone()];
+    assert_eq!(saved_file(&mine, &listed, &two), None);
+    let numbered = [long(file("a b (1).txt", 900_000), 7)];
+    assert_eq!(saved_file(&mine, &listed, &numbered), None);
+}
+
+#[test]
 fn the_size_decides_first_and_then_the_time() {
     let spans = [
         (5_000, 15_000),
@@ -141,7 +171,7 @@ fn the_size_decides_first_and_then_the_time() {
     ];
     let row_of = |id: &str, n: usize| {
         let (from, to) = spans[n % 4];
-        let row = row(id, NAME, from, to);
+        let row = row(id, "a b.txt", from, to);
         match n / 4 {
             0 => row,
             1 => sized(row, 3),
@@ -160,11 +190,16 @@ fn the_size_decides_first_and_then_the_time() {
             row_of("z", n / 144),
         ];
         for made_ms in [4_500, 10_000, 15_200, 20_000, 65_000, 99_000] {
-            for bytes in [None, Some(3), Some(7)] {
+            for n in 0..6 {
+                let (name, bytes) = (
+                    ["a b.txt", "a  b.txt"][n % 2],
+                    [None, Some(3), Some(7)][n / 2],
+                );
                 let made = StoredFile {
                     bytes,
-                    ..file(NAME, made_ms)
+                    ..file(name, made_ms)
                 };
+                let sure = bytes.is_some() && rows.iter().all(|row| row.expected_bytes.is_some());
                 let files = std::slice::from_ref(&made);
                 let opens = rows
                     .iter()
@@ -172,20 +207,21 @@ fn the_size_decides_first_and_then_the_time() {
                 let opens: Vec<_> = opens.map(|row| row.id.clone()).collect();
                 let same: Vec<_> = rows
                     .iter()
-                    .filter(|row| bytes.is_some() && row.expected_bytes == bytes)
+                    .filter(|row| sure && row.expected_bytes == bytes)
                     .collect();
-                let among = if same.is_empty() {
-                    rows.iter().collect()
-                } else {
-                    same
-                };
+                let nobodys = same.is_empty();
+                let among = if nobodys { rows.iter().collect() } else { same };
                 let during: Vec<_> = among
                     .iter()
                     .copied()
                     .filter(|row| made_during(row, &made))
                     .collect();
                 let expected = latest(&during).map_or_else(
-                    || among.iter().map(|row| row.id.clone()).collect(),
+                    || {
+                        let any = !nobodys || made.name == "a b.txt";
+                        let all = among.iter().filter(|_| any);
+                        all.map(|row| row.id.clone()).collect()
+                    },
                     |id| vec![id],
                 );
                 assert_eq!(opens, expected, "{rows:?}, {made:?}");
@@ -193,7 +229,7 @@ fn the_size_decides_first_and_then_the_time() {
             }
         }
     }
-    assert_eq!(tried, 1728 * 6 * 3);
+    assert_eq!(tried, 1728 * 6 * 6);
 }
 
 fn owner<'a>(rows: &'a [DownloadRecord], file: &StoredFile) -> Option<&'a DownloadRecord> {
