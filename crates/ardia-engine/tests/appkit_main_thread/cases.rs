@@ -464,6 +464,108 @@ mod appkit {
         ensure(!app.isActive(), "the app never activates")
     }
 
+    mod asking {
+        use std::sync::Mutex;
+
+        use objc2::rc::Retained;
+        use objc2::runtime::AnyObject;
+        use objc2::{ClassType, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+        use objc2_app_kit::{NSBackingStoreType, NSWindow, NSWindowStyleMask};
+        use objc2_foundation::{NSPoint, NSRect, NSSize};
+
+        static ASKED: Mutex<Vec<&str>> = Mutex::new(Vec::new());
+
+        macro_rules! recording_window {
+            ($class:ident, $name:literal) => {
+                define_class!(
+                    #[unsafe(super(NSWindow))]
+                    #[thread_kind = MainThreadOnly]
+                    pub struct $class;
+
+                    impl $class {
+                        #[unsafe(method(makeKeyAndOrderFront:))]
+                        fn show(&self, sender: Option<&AnyObject>) {
+                            ASKED.lock().unwrap().push($name);
+                            let _: () = unsafe { msg_send![super(self), makeKeyAndOrderFront: sender] };
+                        }
+
+                        #[unsafe(method(makeKeyWindow))]
+                        fn take(&self) {
+                            ASKED.lock().unwrap().push($name);
+                            let _: () = unsafe { msg_send![super(self), makeKeyWindow] };
+                        }
+                    }
+                );
+            };
+        }
+        recording_window!(Page, "window");
+        recording_window!(Question, "question");
+
+        pub fn window<W: ClassType + MainThreadOnly>(mtm: MainThreadMarker) -> Retained<W> {
+            unsafe {
+                msg_send![
+                    W::alloc(mtm),
+                    initWithContentRect: NSRect::new(NSPoint::new(0., 0.), NSSize::new(260., 218.)),
+                    styleMask: NSWindowStyleMask::Titled,
+                    backing: NSBackingStoreType::Buffered,
+                    defer: false
+                ]
+            }
+        }
+
+        pub fn by(act: impl FnOnce()) -> Vec<&'static str> {
+            ASKED.lock().unwrap().clear();
+            act();
+            let mut asked = std::mem::take(&mut *ASKED.lock().unwrap());
+            asked.dedup();
+            asked
+        }
+    }
+
+    fn a_question_that_blocks_the_app_keeps_the_keyboard(
+        mtm: MainThreadMarker,
+    ) -> Result<(), String> {
+        if std::env::var_os("CI").is_none() && std::env::var_os("ARDIA_TEST_DESKTOP").is_none() {
+            println!(
+                "skipped: takes the keyboard; set ARDIA_TEST_DESKTOP=1 on a Mac nobody is using"
+            );
+            return Ok(());
+        }
+        let app = NSApplication::sharedApplication(mtm);
+        let page: Retained<asking::Page> = asking::window(mtm);
+        let question: Retained<asking::Question> = asking::window(mtm);
+        unsafe {
+            page.setReleasedWhenClosed(false);
+            question.setReleasedWhenClosed(false);
+        }
+        let handle = NativeWindowHandle(Retained::as_ptr(&page).cast_mut().cast());
+        let show = || asking::by(|| platform::show_in_front_with_keyboard(handle));
+        let give = || asking::by(|| platform::give_keyboard(handle));
+        ensure(show() == ["window"], "nothing asks, so the window is shown")?;
+        ensure(
+            give() == ["window"],
+            "nothing asks, so the window gets the keyboard",
+        )?;
+        let session = app.beginModalSessionForWindow(&question);
+        let in_front = app.isActive();
+        let (shown, given) = (show(), give());
+        unsafe { app.endModalSession(session) };
+        let expected: &[&str] = if in_front {
+            &["question"]
+        } else {
+            &["window", "question"]
+        };
+        ensure(
+            shown == expected,
+            format!("in front {in_front}: {shown:?} asked for the keyboard, not {expected:?}"),
+        )?;
+        ensure(given == ["question"], format!("{given:?} got the keyboard"))?;
+        question.orderOut(None);
+        ensure(give() == ["window"], "the question is answered")?;
+        page.orderOut(None);
+        Ok(())
+    }
+
     fn dialogs_answer_without_showing_in_background(_: MainThreadMarker) -> Result<(), String> {
         let samples = || {
             ardia_profile::report::totals().spans[ardia_profile::Span::EngineReply as usize].count
@@ -2242,7 +2344,11 @@ mod appkit {
                 }
             };
         }
-        let checks: [(&str, Check); 27] = [
+        let checks: [(&str, Check); 28] = [
+            (
+                "a question that blocks the app keeps the keyboard",
+                a_question_that_blocks_the_app_keeps_the_keyboard,
+            ),
             (
                 "a hidden start is a background app before AppKit starts",
                 a_hidden_start_is_a_background_app_before_appkit_starts,

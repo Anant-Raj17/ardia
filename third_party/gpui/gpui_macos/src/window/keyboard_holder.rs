@@ -19,6 +19,13 @@ pub(crate) fn show_in_front_with_keyboard(window: &NSWindow) {
     }
 }
 
+pub(crate) fn give_keyboard(window: &NSWindow) {
+    match question_over(window) {
+        Some(question) => question.makeKeyWindow(),
+        None => window.makeKeyWindow(),
+    }
+}
+
 fn question_over(window: &NSWindow) -> Option<Retained<NSWindow>> {
     NSApplication::sharedApplication(window.mtm())
         .modalWindow()
