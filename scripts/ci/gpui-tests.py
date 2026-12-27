@@ -105,7 +105,7 @@ MACOS_HARNESSES = {
         "framework_load",
     ),
     "ardia-ui": ("scale", "shots"),
-    "gpui_macos": ("window_zoom",),
+    "gpui_macos": ("question_keeps_keyboard", "window_zoom"),
 }
 NON_MACOS_HARNESSES = {
     "ardia-app": frozenset({"refusal_dialog_attached"}),
