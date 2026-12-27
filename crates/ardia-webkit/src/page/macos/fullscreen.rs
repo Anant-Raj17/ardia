@@ -58,13 +58,12 @@ pub(super) fn exit_fullscreen_view(web: &WKWebView) -> bool {
 }
 
 pub fn is_in_fullscreen(tab: &TabId) -> bool {
-    with_page(tab, |page| fullscreen_state_of(&page.web) != 0).unwrap_or_else(|| {
-        RETIRING_FULLSCREEN.with(|pages| {
+    with_page(tab, |page| fullscreen_state_of(&page.web) != 0).unwrap_or(false)
+        || RETIRING_FULLSCREEN.with(|pages| {
             pages.borrow().values().any(|(retiring_tab, page)| {
                 retiring_tab.as_ref() == Some(tab) && fullscreen_state_of(&page.web) != 0
             })
         })
-    })
 }
 
 pub fn is_held_in_fullscreen(tab: &TabId) -> bool {
@@ -79,34 +78,54 @@ pub fn view_has_fullscreen_window(view: NativeViewHandle) -> bool {
 }
 
 pub fn exit_fullscreen(tab: &TabId) -> bool {
-    with_page(tab, |page| exit_fullscreen_view(&page.web)).unwrap_or_else(|| {
+    let active = with_page(tab, |page| {
+        (fullscreen_state_of(&page.web) != 0).then(|| page.web.clone())
+    })
+    .flatten();
+    let parked: Vec<Retained<WKWebView>> = RETIRING_FULLSCREEN.with(|pages| {
+        pages
+            .borrow()
+            .values()
+            .filter(|(retiring_tab, page)| {
+                retiring_tab.as_ref() == Some(tab) && fullscreen_state_of(&page.web) != 0
+            })
+            .map(|(_, page)| page.web.clone())
+            .collect()
+    });
+    let mut exited = false;
+    for web in active.into_iter().chain(parked) {
+        if exit_fullscreen_view(&web) {
+            exited = true;
+        }
+    }
+    exited
+}
+
+pub fn when_fullscreen_exits(tab: &TabId, then: impl FnOnce() + Send + 'static) -> bool {
+    let delegate = with_page(tab, |page| {
+        (fullscreen_state_of(&page.web) != 0).then(|| page.delegate.clone())
+    })
+    .flatten()
+    .or_else(|| {
         RETIRING_FULLSCREEN.with(|pages| {
             pages
                 .borrow()
                 .values()
-                .find(|(retiring_tab, _)| retiring_tab.as_ref() == Some(tab))
-                .is_some_and(|(_, page)| exit_fullscreen_view(&page.web))
+                .find(|(retiring_tab, page)| {
+                    retiring_tab.as_ref() == Some(tab) && fullscreen_state_of(&page.web) != 0
+                })
+                .map(|(_, page)| page.delegate.clone())
         })
-    })
-}
-
-pub fn when_fullscreen_exits(tab: &TabId, then: impl FnOnce() + Send + 'static) -> bool {
-    let mut callback = Some(then);
-    with_page(tab, |page| {
-        if fullscreen_state_of(&page.web) == 0 {
-            return false;
-        }
-        if let Some(cb) = callback.take() {
-            page.delegate
-                .ivars()
-                .fullscreen_exit_waiters
-                .borrow_mut()
-                .push(Box::new(cb));
-            return true;
-        }
-        false
-    })
-    .unwrap_or(false)
+    });
+    let Some(delegate) = delegate else {
+        return false;
+    };
+    delegate
+        .ivars()
+        .fullscreen_exit_waiters
+        .borrow_mut()
+        .push(Box::new(then));
+    true
 }
 
 fn fullscreen_focus_allowed(
