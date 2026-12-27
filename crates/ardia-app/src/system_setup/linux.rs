@@ -4,6 +4,12 @@ pub(crate) fn confirmed_default(_calls: &PlatformSystem) -> bool {
     false
 }
 
+pub(crate) fn set_default_from_settings() -> Option<crate::system_setup::ConfirmDefault> {
+    use crate::system_setup::SystemCalls;
+    PlatformSystem.set_default_browser();
+    None
+}
+
 pub mod desktop {
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};

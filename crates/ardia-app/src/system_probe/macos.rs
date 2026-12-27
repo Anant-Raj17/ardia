@@ -50,6 +50,7 @@ pub fn is_default_browser() -> bool {
 }
 
 pub fn make_default_browser(done: impl FnOnce() + Send + 'static) {
+    ardia_telemetry::counts::count("default_browser_prompts_opened");
     let Some(app) = bundle_url() else {
         return done();
     };

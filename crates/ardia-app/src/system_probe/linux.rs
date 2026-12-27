@@ -79,8 +79,8 @@ pub fn set_open_at_login(on: bool) -> bool {
 
 #[test]
 fn a_flatpak_neither_offers_nor_counts_the_default_browser() {
-    crate::platform::browser_settings::check_browser_settings(Some((
-        "FLATPAK_ID",
-        "dev.ardia.Ardia",
-    )));
+    crate::platform::browser_settings::check_browser_settings(
+        "flatpak",
+        Some(("FLATPAK_ID", "dev.ardia.Ardia")),
+    );
 }
