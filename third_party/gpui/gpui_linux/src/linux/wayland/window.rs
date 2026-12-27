@@ -3068,13 +3068,13 @@ impl PlatformWindow for WaylandWindow {
             !state.interactive_resize && native_views.hold_pages(&pages, drawn_at).is_some();
         let ahead_of_callback = self.0.frame_hold.drawing_ahead.get()
             && self.0.frame_callbacks.borrow().pending.is_some();
-        let holes = hosts_native_views.then(|| gpui_wgpu::NativeViewHoles {
-            scale: state.scale,
-            shown: super::native_views::covered(&pages),
-        });
+        let scale = state.scale;
         if resizes_a_page || ahead_of_callback {
             let prepared = renderer.acquire_frame().filter(|frame| {
-                renderer.set_native_view_holes(holes);
+                let shown = native_views.shown(scene);
+                renderer.set_native_view_holes(
+                    hosts_native_views.then_some(gpui_wgpu::NativeViewHoles { scale, shown }),
+                );
                 renderer.render_acquired(frame, scene)
             });
             let Some(frame) = prepared else {
@@ -3109,7 +3109,10 @@ impl PlatformWindow for WaylandWindow {
             &mut *renderer,
             |renderer| renderer.acquire_frame(),
             |renderer, frame| {
-                renderer.set_native_view_holes(holes);
+                let shown = native_views.shown(scene);
+                renderer.set_native_view_holes(
+                    hosts_native_views.then_some(gpui_wgpu::NativeViewHoles { scale, shown }),
+                );
                 renderer.render_acquired(frame, scene)
             },
             |_| {

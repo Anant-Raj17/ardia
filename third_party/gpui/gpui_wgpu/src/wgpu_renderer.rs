@@ -2741,7 +2741,7 @@ pub struct AcquiredFrame(wgpu::SurfaceTexture);
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NativeViewHoles {
     pub scale: f32,
-    pub shown: Vec<(gpui::NativeViewId, Bounds<i32>)>,
+    pub shown: Vec<gpui::NativeViewId>,
 }
 
 pub fn native_view_logical_rect(bounds: Bounds<ScaledPixels>, scale: f32) -> Option<Bounds<i32>> {
@@ -2779,13 +2779,13 @@ pub(crate) fn native_view_erases(
         .map(|native_view| {
             let placed = holes
                 .shown
-                .iter()
-                .find(|(id, _)| *id == native_view.id)
-                .and_then(|(_, covered)| {
+                .contains(&native_view.id)
+                .then(|| {
                     let (f, v) = native_view.logical_placement(holes.scale)?;
-                    let (sc, v) = (holes.scale, v.intersect(covered));
+                    let sc = holes.scale;
                     Some((inward_device_rect(f, sc), inward_device_rect(v, sc)))
-                });
+                })
+                .flatten();
             let (frame, visible) = placed.unwrap_or_default();
             gpui::Quad {
                 order: native_view.order,
