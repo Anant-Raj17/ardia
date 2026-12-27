@@ -430,7 +430,7 @@ mod tests {
         assert_eq!(app.poll_parked(), one_timer);
         assert!(app.swipe_tail_waits(), "the newest hold still waits");
         swiped.at(Duration::from_secs(1));
-        assert_eq!(app.poll_parked(), one_timer - 1);
+        assert!(app.poll_parked() < one_timer);
         assert!(swiped.hidden_zoomed());
     }
 

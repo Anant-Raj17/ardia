@@ -31,6 +31,8 @@ test("a swipe's switch shows the profile at once and only unseen work waits (#18
   const dispatch = bodyOf(`${app}/coordinator/dispatch.rs`, "dispatch_action");
   assert.match(dispatch, /Some\(window\) => self\.reconcile_for_swipe\(window\),\s*None => self\.reconcile\(\)/);
   assert.match(bodyOf(`${app}/reconcile.rs`, "reconcile"), /self\.release_swipe_tail\(\)/, "any other action finishes what a swipe left");
+  assert.doesNotMatch(production(read(`${app}/reconcile/swipe_tail.rs`)), /pager_position\(|with_pager\(/, "the wait only looks at the slide: ending it outside a draw loses its last frame");
+  assert.doesNotMatch(bodyOf(`${ui}/sidebar/pager.rs`, "swiping"), /pager_position\(|borrow_mut\(/);
   const settings = bodyOf(`${app}/reconcile.rs`, "apply_tab_settings");
   const [heard, waits] = settings.split(/if swiping && !shown\.contains\(&tab\) \{/);
   assert.match(heard, /engine\.set_muted\(/, "a hidden tab can still be heard, so its mute can't wait");

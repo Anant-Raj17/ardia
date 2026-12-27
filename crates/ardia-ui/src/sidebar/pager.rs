@@ -417,10 +417,13 @@ pub fn active(window: &str) -> bool {
 }
 
 pub fn swiping(window: &str, now: Instant) -> bool {
-    if settling(window) {
-        pager_position(window, now);
-    }
-    active(window)
+    PAGERS.with(|pagers| {
+        pagers.borrow().get(window).is_some_and(|pager| {
+            let mut seen = pager.clone();
+            seen.position(now);
+            seen.moving() || seen.engaged()
+        })
+    })
 }
 
 pub fn pager_position(window: &str, now: Instant) -> Option<f32> {
@@ -445,9 +448,17 @@ mod tests {
             pager.sync(&ProfileId::new("a"), Some(0), start);
             pager.page_to(&ProfileId::new("b"), 1, start, true);
         });
+        let drawn = with_pager(window, |pager| pager.motion_mark());
         assert!(swiping(window, start + Duration::from_millis(16)));
-        assert!(!swiping(window, start + Duration::from_secs(1)));
-        assert!(!active(window));
+        let landed = start + Duration::from_secs(1);
+        assert!(!swiping(window, landed));
+        assert_eq!(with_pager(window, |pager| pager.motion_mark()), drawn);
+        assert!(
+            settling(window),
+            "asking never ends the slide, so its last frame is still drawn"
+        );
+        assert_eq!(pager_position(window, landed), Some(1.0));
+        assert!(!settling(window));
     }
 
     #[test]
