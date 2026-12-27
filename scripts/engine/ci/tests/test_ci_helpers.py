@@ -1948,6 +1948,38 @@ class TimeoutTest(unittest.TestCase):
                 runpy.run_path(str(helper))
             self.assertEqual(exit_status.exception.code, 137)
 
+    def test_a_build_that_ended_before_the_timeout_signal_keeps_its_own_result(self):
+        import runpy
+        import signal
+        from unittest import mock
+
+        helper = CI / "bin/timeout"
+        refused = PermissionError(1, "Operation not permitted")
+        alarm, term = signal.SIGALRM, signal.SIGTERM
+        for name, signals, answers, ended, code in (
+            ("a failed build", [alarm], [refused], 3, 3),
+            ("a finished build", [alarm], [refused], 0, 0),
+            ("a build already collected", [alarm], [ProcessLookupError()], 3, 3),
+            ("it stopped in the grace period", [alarm, alarm], [None, refused], -signal.SIGINT, 124),
+            ("it stopped after an outside TERM", [term, alarm], [None, refused], -signal.SIGTERM, 143),
+        ):
+            handlers = {}
+
+            def wait(timeout=None):
+                for sent in signals:
+                    handlers[sent](sent, None)
+                return ended
+
+            with self.subTest(name), mock.patch.object(sys, "argv", [str(helper), "-s", "INT", "-k", "600", "9000", "build"]), \
+                    mock.patch.object(signal, "signal", handlers.__setitem__), \
+                    mock.patch.object(signal, "setitimer"), \
+                    mock.patch.object(os, "killpg", side_effect=answers) as killpg, \
+                    mock.patch.object(subprocess, "Popen") as popen:
+                popen.return_value.wait.side_effect = wait
+                with self.assertRaises(SystemExit) as exit_status:
+                    runpy.run_path(str(helper))
+                self.assertEqual((exit_status.exception.code, killpg.call_count), (code, len(answers)))
+
 
     def test_timeout_still_acts_on_a_signal_that_does_not_wake_its_wait(self):
         missed = (

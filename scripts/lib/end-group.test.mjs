@@ -51,9 +51,11 @@ test("script tests and their fixtures never delete a folder with retries", () =>
 test("a script that signals a process group expects EPERM too, macOS's answer when only zombies are left", () => {
   const files = execFileSync("git", ["-C", repo, "ls-files", "-z", "scripts"], { encoding: "utf8", maxBuffer: 1 << 26 }).split("\0").filter((file) => file && file !== "scripts/lib/end-group.test.mjs" && !file.startsWith("scripts/linux/") && existsSync(join(repo, file)));
   const node = /process\.kill\(-[^\n]*\s*\}\s*catch \(\w+\) \{(?![^}]*EPERM)[^}]*ESRCH/;
-  const python = /(?:suppress\(ProcessLookupError\):\s*os\.killpg\(|os\.killpg\([^\n]*\n\s*except ProcessLookupError:)/;
+  const python = /suppress\(\s*ProcessLookupError\s*,?\s*\):\s*os\.killpg\(|os\.killpg\([^\n]*\n\s*except\s*\(?\s*ProcessLookupError\s*,?\s*\)?(?:\s+as\s+\w+)?\s*:/;
   assert.match('try { process.kill(-pid, "SIGKILL"); } catch (error) { if (error.code !== "ESRCH") throw error; }', node);
-  assert.match("try:\n    os.killpg(pid, 9)\nexcept ProcessLookupError:\n    pass", python);
+  const handler = (caught) => `try:\n    os.killpg(pid, 9)\nexcept ${caught}:\n    pass`;
+  for (const caught of ["ProcessLookupError", "(ProcessLookupError)", "(ProcessLookupError,)", "ProcessLookupError as gone"]) assert.match(handler(caught), python);
+  for (const caught of ["(ProcessLookupError, PermissionError)", "(PermissionError, ProcessLookupError)", "OSError"]) assert.doesNotMatch(handler(caught), python);
   const missing = files.filter((file) => /\.(?:mjs|js|py|sh)$|\/[^./]+$/.test(file)).filter((file) => {
     const text = readFileSync(join(repo, file), "utf8");
     return node.test(text) || python.test(text);
