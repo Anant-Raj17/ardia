@@ -80,6 +80,7 @@ class App(typing.NamedTuple):
     keep: typing.Callable
     place: typing.Callable
     engine: typing.Optional[typing.Callable] = None
+    missing: typing.Callable = lambda built: []
 
 
 def output(*command, cwd=None, env=None):
@@ -247,11 +248,18 @@ def keep(built, name):
     return folder / APP.file
 
 
+def keep_whole(built, name):
+    if missing := APP.missing(built):
+        print(f"{APP.name}: this build isn't kept, because it came out without {', '.join(missing)}; a download may have failed", file=sys.stderr)
+        return built, "built"
+    return keep(built, name), "built and kept"
+
+
 def build_commit(sha, name):
     output("git", "fetch", "-q", "--depth", "1", "origin", sha)
     with APP.checkout(sha, name) as tree:
         built = build(tree)
-    return keep(built, name)
+    return keep_whole(built, name)
 
 
 def after():
@@ -269,7 +277,7 @@ def after():
     if read:
         print(f"{APP.name}: this build isn't kept, because it read {read[0]}, and changing that wouldn't build it again", file=sys.stderr)
         return built, "built"
-    return keep(built, name), "built and kept"
+    return keep_whole(built, name)
 
 
 def on_runner(options):
@@ -285,7 +293,7 @@ def on_runner(options):
         name = name_of(options.before)
         result, how = kept(name), "reused"
         if not result:
-            result, how = build_commit(options.before, name), "built and kept"
+            result, how = build_commit(options.before, name)
     options.out.mkdir(parents=True, exist_ok=True)
     print(f"{options.side}: {how} {APP.place(result, options.out)}")
     if unpacked:

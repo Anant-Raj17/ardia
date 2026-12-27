@@ -100,6 +100,10 @@ mkdir -p "$2/Ardia.app/Contents/MacOS"
 cat source > "$2/Ardia.app/Contents/MacOS/ardia"
 chmod +x "$2/Ardia.app/Contents/MacOS/ardia"
 ln -s MacOS "$2/Ardia.app/Contents/Current"
+for part in Resources/ContentRules/rulesets.json Resources/HSTS/hosts.bin Resources/Extensions/ublock/manifest.json Frameworks/libardia_translate.dylib Frameworks/libardia_popovers.dylib; do
+  mkdir -p "$2/Ardia.app/Contents/$(dirname "$part")"
+  [ "$part" = "$(cat "${dir}/fails" 2>/dev/null)" ] || echo part > "$2/Ardia.app/Contents/$part"
+done
 if [ -e "${dir}/read" ]; then mkdir -p "$CARGO_TARGET_DIR/debug"; echo "$CARGO_TARGET_DIR/debug/ardia: $(cat "${dir}/read")" > "$CARGO_TARGET_DIR/debug/ardia.d"; fi
 echo "==> ready: $2/Ardia.app"
 `;
@@ -318,4 +322,30 @@ test("an after app is unpacked instead of built again while only the film change
   assert.match(again.stdout, /after: reused/, again.stderr);
   assert.equal(films.app(), "head");
   assert.equal(films.built().length, 1);
+});
+
+test("an app that came out without a part the build can go on without is filmed but not kept, before and after", (t) => {
+  const parts = answer("print(json.dumps(macos.BUILT_WITHOUT))");
+  for (const [part, place] of Object.entries(parts)) {
+    const films = lab(t);
+    writeFileSync(join(films.dir, "read"), join(films.repo, "source"));
+    writeFileSync(join(films.dir, "fails"), place.replace("*", "hosts.bin"));
+    for (const side of [["before", "--before", films.base], ["after"]]) {
+      const ran = films.run([...side, "--out", films.out]);
+      assert.equal(ran.status, 0, ran.stderr);
+      assert.match(ran.stdout, new RegExp(`${side[0]}: built /`), part);
+      assert.ok(ran.stderr.includes(`this build isn't kept, because it came out without ${part}; a download may have failed`), ran.stderr);
+      assert.equal(existsSync(join(films.dir, "first/film-macos-app")), false, `${side[0]} without ${part}`);
+      assert.equal(films.app(), side[0] === "before" ? "base" : "head");
+    }
+    rmSync(join(films.dir, "fails"));
+    assert.match(films.before().stdout, /before: built and kept/, `once ${part} is back`);
+  }
+});
+
+test("the parts an app is checked for are the ones the build script goes on without", () => {
+  const builder = readFileSync(join(root, "scripts/build-gpui-macos.sh"), "utf8");
+  const said = [...builder.matchAll(/warning: [^\n]*(?:could not be (?:built|prepared|compiled))[^\n]*/g)].map(([line]) => line);
+  assert.equal(said.length, 4, `a new part that may be left out needs a line in film-macos-app's BUILT_WITHOUT: ${said.join("\n")}`);
+  for (const part of ["Resources/ContentRules/", "Resources/HSTS/", "Resources/Extensions", "libardia_translate.dylib libardia_popovers.dylib"]) assert.ok(builder.includes(part), part);
 });

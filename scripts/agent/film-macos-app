@@ -46,6 +46,13 @@ BUILD_ENV = {
 }
 BUNDLE = "Ardia.app"
 ENGINES = "packages/ardiacore/prebuilt-engines.tsv"
+BUILT_WITHOUT = {
+    "WebKit's content rules": "Resources/ContentRules/rulesets.json",
+    "WebKit's list of secure hosts": "Resources/HSTS/*",
+    "uBlock Origin": "Resources/Extensions/ublock/manifest.json",
+    "the translation library": "Frameworks/libardia_translate.dylib",
+    "the popover library": "Frameworks/libardia_popovers.dylib",
+}
 
 sys.dont_write_bytecode = True
 loader = importlib.machinery.SourceFileLoader("film_linux_app", str(SHARED))
@@ -87,6 +94,10 @@ def build(tree, target, env):
     return out / BUNDLE
 
 
+def missing(bundle):
+    return [part for part, place in BUILT_WITHOUT.items() if not any(path.stat().st_size for path in (bundle / "Contents").glob(place))]
+
+
 def keep(bundle, archive):
     film.output("tar", "-cf", archive, "-C", bundle.parent, bundle.name)
 
@@ -113,6 +124,7 @@ film.APP = film.App(
     build=build,
     keep=keep,
     place=place,
+    missing=missing,
 )
 
 if __name__ == "__main__":
