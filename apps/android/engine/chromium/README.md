@@ -1,14 +1,22 @@
 # Embedded Chromium preview
 
 Engine Android builds Ardia's Compose app with a bundled Chromium engine. It checks out the
-desktop Chromium revision from `engine/patches/build/helium-pins.ini` and applies the five
-portable patches selected by `scripts/engine/android/prepare.py` in series order. The workflow
-rejects missing, duplicate, restricted and offset patches. The repository contains no
-Chromium binaries.
+desktop Chromium revision from `engine/patches/build/helium-pins.ini`, applies the five
+portable patches selected by `scripts/engine/android/prepare.py` in series order, and stages
+Ardia's minimal `//content` embedder (`apps/android/engine/chromium/src`) into `//ardia/android`.
+The workflow rejects missing, duplicate, restricted and offset patches. The repository contains
+no Chromium binaries.
 
-Chromium's Android Content Shell supplies the native library, generated JNI bindings, assets
-and rendering surface. The build turns those pieces into an AAR. Its manifest includes the
-child process services, without the shell launcher or its intent filters. Gradle assigns final
+The embedder replaces Content Shell with a lean production target (`libardia_chromium.so`,
+`ardia_chromium.pak`, `ArdiaTabManager`) with no `testonly` targets, no `libtest_trace_processor.so`,
+no Content Shell UI or test services, and real Chromium mobile User-Agent and Client Hints via
+`embedder_support::GetUserAgent()`. `apps/android/engine/chromium/gn-args.txt` builds with
+`is_official_build=true`, stripped debug/Blink/V8 symbols and unwind tables, and disables
+unused Chromium features (Safe Browsing, reporting, PDF, printing, remoting, extensions,
+VR/AR/Cardboard/OpenXR, supervised users, offline pages, updater and RLZ).
+
+The build turns the embedder outputs into `ArdiaChromium.aar`. Its manifest includes only the
+child process services, without any launcher activity or intent filters. Gradle assigns final
 resource IDs, so the packaging step remaps Chromium's resource references to the AAR namespace.
 The only launcher is Ardia's. The Rust core, address field, tab strip and settings belong to
 the same app as the engine.
@@ -18,8 +26,6 @@ class version 69 before downloading Chromium. The remapper keeps the Chromium, J
 protobuf classes while Gradle supplies the app's other dependencies. Chromium references a
 fast-out-extra-slow-in interpolator absent from the published AndroidX library, so the preview
 uses Android's equivalent path for that reference (#17097).
-Content Shell's generated `NativeLibraries` loads `libtest_trace_processor.so` before
-the renderer, so the preview must package it even when tracing is off (#17097).
 
 The preview builds with `-PardiaChromium=<engine directory>` and one matching
 `-Pardia.core.abis=<abi>`. The directory contains `ArdiaChromium.aar`, `abi` and `version`.
@@ -33,11 +39,11 @@ serialization, permission and blocking integrations, media controls, reading, fi
 tab previews are incomplete. Use a disposable emulator and test data. Removing the preview
 package clears its profile.
 
-The x64 job runs the Ardia instrumentation test on Android 14. It opens local pages in two
-real browser tabs, verifies the active WebContents and history after a switch, reloads and
-closes both tabs. The arm64 dispatch builds the device APK. Each job reports the size
-difference between two single-ABI debug APKs. This excludes any estimate of Play download
-size. Neither job publishes a release.
+The x64 job runs the Ardia instrumentation test on Android 14. It verifies the real Chromium
+User-Agent, opens local pages in two real browser tabs, verifies the active WebContents and
+history after a switch, reloads and closes both tabs. The arm64 dispatch builds the device APK.
+Each job reports the size difference between two single-ABI debug APKs. This excludes any
+estimate of Play download size. Neither job publishes a release.
 
 ## Comparing both engines on one phone
 

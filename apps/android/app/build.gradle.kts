@@ -512,7 +512,6 @@ dependencies {
         implementation("androidx.interpolator:interpolator:1.0.0")
         implementation("androidx.recyclerview:recyclerview:1.4.0")
         implementation("com.google.android.gms:play-services-location:21.4.0")
-        implementation("com.google.android.gms:play-services-vision:20.1.3")
     }
     implementation("androidx.profileinstaller:profileinstaller:1.4.1")
     implementation("com.google.android.gms:play-services-auth:21.5.1")

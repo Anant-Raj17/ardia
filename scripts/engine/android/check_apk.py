@@ -3,25 +3,31 @@ import sys
 from pathlib import Path
 from zipfile import ZIP_STORED, ZipFile
 
+FORBIDDEN = (
+    "libtest_trace_processor.so",
+    "libcontent_shell_content_view.so",
+    "assets/content_shell.pak",
+)
+
 
 def check(system, bundled, abi):
-    library = "libcontent_shell_content_view.so"
+    library = "libardia_chromium.so"
     with ZipFile(system) as app:
         if any(path.endswith(library) for path in app.namelist()):
             raise ValueError("The default app bundled Chromium")
     with ZipFile(bundled) as app:
-        libraries = [path for path in app.namelist() if path.endswith(library)]
+        names = app.namelist()
+        for unwanted in FORBIDDEN:
+            if any(path.endswith(unwanted) for path in names):
+                raise ValueError(f"Unexpected Content Shell or test artifact: {unwanted}")
+        libraries = [path for path in names if path.endswith(library)]
         if libraries != [f"lib/{abi}/{library}"]:
             raise ValueError(f"Unexpected Chromium ABIs: {libraries}")
         app.getinfo(f"lib/{abi}/libardia_mobile.so")
-        required = [libraries[0], f"lib/{abi}/libtest_trace_processor.so"]
-        for path in required:
-            if path not in app.namelist():
-                raise ValueError(f"Missing Chromium library: {path}")
-            with app.open(path) as native:
-                if native.read(4) != b"\x7fELF":
-                    raise ValueError(f"Invalid native Chromium library: {path}")
-        for path in [*required, "assets/content_shell.pak", "assets/icudtl.dat"]:
+        with app.open(libraries[0]) as native:
+            if native.read(4) != b"\x7fELF":
+                raise ValueError(f"Invalid native Chromium library: {libraries[0]}")
+        for path in [libraries[0], "assets/ardia_chromium.pak", "assets/icudtl.dat"]:
             entry = app.getinfo(path)
             if not entry.file_size or entry.compress_type != ZIP_STORED:
                 raise ValueError(f"Missing or compressed Chromium data: {path}")

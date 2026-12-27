@@ -16,12 +16,11 @@ import com.ardia.browser.ReadableContentException
 import com.ardia.browser.VisitKind
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import org.chromium.ardia.ArdiaTabManager
 import org.chromium.content_public.browser.LoadUrlParams
 import org.chromium.content_public.browser.NavigationHandle
 import org.chromium.content_public.browser.Visibility
 import org.chromium.content_public.browser.WebContentsObserver
-import org.chromium.content_shell.Shell
-import org.chromium.content_shell.ShellManager
 import org.chromium.url.GURL
 
 internal class ChromiumPage(
@@ -36,21 +35,23 @@ internal class ChromiumPage(
     override val request = MutableStateFlow<PageRequest?>(null)
     override val fullscreen = MutableStateFlow<FullscreenVideo?>(null)
     override val find = MutableStateFlow<FindResult?>(null)
-    private var shell: Shell? = null
+    private var manager: ArdiaTabManager? = null
+    private var tab: ArdiaTabManager.Tab? = null
     private var observer: WebContentsObserver? = null
     private var visit = setup.firstVisit
-    private val contents get() = shell?.takeUnless { it.isDestroyed }?.webContents?.takeUnless { it.isDestroyed }
+    private val contents get() = tab?.takeUnless { it.isDestroyed }?.webContents?.takeUnless { it.isDestroyed }
     private val navigation get() = contents?.navigationController
 
-    fun show(manager: ShellManager) {
-        val current = shell
+    fun show(surface: ArdiaTabManager) {
+        manager = surface
+        val current = tab
         if (current != null && !current.isDestroyed) {
-            manager.selectArdiaTab(current)
+            surface.selectTab(current)
             current.webContents.updateWebContentsVisibility(Visibility.VISIBLE)
         } else {
-            val tab = manager.openArdiaTab(requireNotNull(state.value.url))
-            shell = tab
-            val contents = tab.webContents
+            val opened = surface.openTab(requireNotNull(state.value.url))
+            tab = opened
+            val contents = opened.webContents
             state.value = state.value.nextNavigation().copy(isLive = true, isLoading = true)
             observer = object : WebContentsObserver(contents) {
                 override fun didStartLoading(url: GURL) {
@@ -85,8 +86,8 @@ internal class ChromiumPage(
                 }
 
                 override fun webContentsDestroyed() {
-                    if (shell === tab) {
-                        shell = null
+                    if (tab === opened) {
+                        tab = null
                         observer = null
                         view.value = null
                         state.value = state.value.copy(isLive = false, isLoading = false)
@@ -95,20 +96,21 @@ internal class ChromiumPage(
                 }
             }
         }
-        view.value = manager
+        view.value = surface
     }
 
     fun hide() {
         view.value = null
-        shell?.takeUnless { it.isDestroyed }?.webContents?.updateWebContentsVisibility(Visibility.HIDDEN)
+        tab?.takeUnless { it.isDestroyed }?.webContents?.updateWebContentsVisibility(Visibility.HIDDEN)
     }
 
     fun release() {
         observer?.observe(null)
         observer = null
         hide()
-        shell?.close()
-        shell = null
+        tab?.let { manager?.closeTab(it) }
+        tab = null
+        manager = null
         state.value = state.value.copy(isLive = false, isLoading = false, canGoBack = false, canGoForward = false)
         visit = VisitKind.Restored
     }

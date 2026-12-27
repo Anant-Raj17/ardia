@@ -14,12 +14,12 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import org.chromium.content_shell.ShellManager
+import org.chromium.ardia.ArdiaTabManager
 
 class ChromiumSmoke : EngineComparison() {
     override fun checkEngine(page: Page) {
-        val manager = page.view.value as ShellManager
-        check(!requireNotNull(manager.activeShell).webContents.isDestroyed)
+        val manager = page.view.value as ArdiaTabManager
+        check(!requireNotNull(manager.activeTab).webContents.isDestroyed)
     }
 
     override fun onStart() {
@@ -30,9 +30,18 @@ class ChromiumSmoke : EngineComparison() {
                     while (!http.isClosed) {
                         val socket = runCatching { http.accept() }.getOrNull() ?: break
                         socket.use {
-                            val request = it.getInputStream().bufferedReader().readLine().orEmpty()
+                            val reader = it.getInputStream().bufferedReader()
+                            val request = reader.readLine().orEmpty()
+                            var userAgent = ""
+                            while (true) {
+                                val header = reader.readLine() ?: break
+                                if (header.isEmpty()) break
+                                if (header.startsWith("User-Agent:", ignoreCase = true)) {
+                                    userAgent = header.substringAfter(":").trim()
+                                }
+                            }
                             val name = request.substringAfter("GET /").substringBefore(" ")
-                            val body = "<title>$name</title><p>Ardia</p>"
+                            val body = if (name == "ua") "<title>$userAgent</title>" else "<title>$name</title><p>Ardia</p>"
                             it.getOutputStream().write(("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n" +
                                 "Content-Length: ${body.length}\r\nConnection: close\r\n\r\n$body").toByteArray())
                         }
@@ -60,18 +69,23 @@ class ChromiumSmoke : EngineComparison() {
                 val id = requireNotNull(browser.openTab("$base/$name", TabOrigin.SEARCH, false))
                 return requireNotNull(browser.shownPage.value).also { check(it.id == id) }
             }
-            val page = open("first")
+            val major = BuildConfig.CHROMIUM_VERSION.substringBefore('.')
+            val page = open("ua")
+            val ua = page.state.first { it.title.contains("Chrome/") && !it.isLoading }.title
+            check(ua.contains("Chrome/$major.")) { "Expected Chrome/$major in UA, got: $ua" }
+            check(!ua.contains("Chrome/999")) { "Unexpected Content Shell UA: $ua" }
+            page.load("$base/first")
             page.state.first { it.title == "first" && !it.isLoading }
-            val surface = page.view.value as ShellManager
-            val contents = requireNotNull(surface.activeShell).webContents
+            val surface = page.view.value as ArdiaTabManager
+            val contents = requireNotNull(surface.activeTab).webContents
             check(surface.isAttachedToWindow)
             page.load("$base/second")
             page.state.first { it.title == "second" && it.canGoBack && !it.isLoading }
             val other = open("other")
             other.state.first { it.title == "other" && !it.isLoading }
-            check(requireNotNull(surface.activeShell).webContents !== contents)
+            check(requireNotNull(surface.activeTab).webContents !== contents)
             browser.showTab(page.id)
-            check(requireNotNull(surface.activeShell).webContents === contents)
+            check(requireNotNull(surface.activeTab).webContents === contents)
             check(page.goBack())
             page.state.first { it.title == "first" && it.canGoForward && !it.isLoading }
             browser.closeTab(other.id)

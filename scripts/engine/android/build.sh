@@ -56,14 +56,15 @@ GCLIENT
   gclient runhooks
   python3 "$repo/scripts/engine/android/prepare.py" "$PWD"
   export PYTHONPATH="$repo/scripts/agent/python-worker-cap${PYTHONPATH:+:$PYTHONPATH}"
-  gn gen out/Ardia --args="target_os=\"android\" target_cpu=\"$cpu\" is_debug=false symbol_level=0 is_component_build=false chrome_pgo_phase=0"
-  autoninja -j "$(nproc)" -C out/Ardia content_shell_apk content/shell/android:ardia_chromium
+  gn_flags=$(python3 "$repo/scripts/engine/android/prepare.py" --gn-args "$cpu")
+  gn gen out/Ardia --args="$gn_flags"
+  autoninja -j "$(nproc)" -C out/Ardia //ardia/android:ardia_chromium_apk //ardia/android:ardia_chromium_aar
 )
 cd "$work/chromium/src"
 if ! python3 "$repo/scripts/engine/android/bundle.py" "$PWD/out/Ardia" "$abi" "$results/engine" "$work/webview/root/chromium-asm"; then
-  tar -cf "$results/packaging-inputs.tar" chrome/VERSION out/Ardia/apks/ContentShell.apk \
-    out/Ardia/ChromiumJava.aar out/Ardia/obj/content/shell/android/*.javac.jar \
-    out/Ardia/gen/content/shell/android/content_shell_manifest/AndroidManifest.xml
+  tar -cf "$results/packaging-inputs.tar" chrome/VERSION out/Ardia/apks/ArdiaChromium.apk \
+    out/Ardia/ArdiaChromiumJava.aar out/Ardia/obj/ardia/android/*.javac.jar \
+    out/Ardia/gen/ardia/android/ardia_chromium_manifest/AndroidManifest.xml
   exit 1
 fi
 assemble chromium "-PardiaChromium=$results/engine"

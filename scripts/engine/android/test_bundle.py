@@ -15,8 +15,8 @@ class AndroidBundleTest(unittest.TestCase):
     def test_engine_manifest_only_imports_child_services(self):
         source = """<manifest xmlns:android="http://schemas.android.com/apk/res/android">
           <uses-permission android:name="android.permission.CAMERA" />
-          <application android:name="org.chromium.content_shell_apk.ContentShellApplication">
-            <activity android:name="org.chromium.content_shell_apk.ContentShellActivity" android:exported="true"/>
+          <application android:name="com.ardia.chromium.UnusedApp">
+            <activity android:name="com.ardia.chromium.UnusedActivity" android:exported="true"/>
             <service android:name="org.chromium.content_shell_apk.TestChildProcessService0"/>
             <service android:name="org.chromium.content.app.SandboxedProcessService0"
                 android:isolatedProcess="true" android:exported="false"/>
@@ -36,23 +36,34 @@ class AndroidBundleTest(unittest.TestCase):
             with ZipFile(base, "w"):
                 pass
             with ZipFile(preview, "w") as apk:
-                apk.writestr("lib/x86_64/libcontent_shell_content_view.so", b"\x7fELF")
+                apk.writestr("lib/x86_64/libardia_chromium.so", b"\x7fELF")
                 apk.writestr("lib/x86_64/libardia_mobile.so", b"\x7fELF")
-                apk.writestr("assets/content_shell.pak", b"data")
+                apk.writestr("assets/ardia_chromium.pak", b"data")
                 apk.writestr("assets/icudtl.dat", b"data")
-            with self.assertRaisesRegex(ValueError, "libtest_trace_processor"):
-                check(base, preview, "x86_64")
-            with ZipFile(preview, "a") as apk:
-                apk.writestr("lib/x86_64/libtest_trace_processor.so", b"\x7fELF")
             with patch.dict("os.environ", {"GITHUB_STEP_SUMMARY": str(Path(folder) / "summary")}), redirect_stdout(io.StringIO()):
                 check(base, preview, "x86_64")
+            for forbidden in (
+                "lib/x86_64/libtest_trace_processor.so",
+                "lib/x86_64/libcontent_shell_content_view.so",
+                "assets/content_shell.pak",
+            ):
+                dirty = Path(folder) / f"dirty-{Path(forbidden).name}.apk"
+                with ZipFile(dirty, "w") as apk:
+                    apk.writestr("lib/x86_64/libardia_chromium.so", b"\x7fELF")
+                    apk.writestr("lib/x86_64/libardia_mobile.so", b"\x7fELF")
+                    apk.writestr("assets/ardia_chromium.pak", b"data")
+                    apk.writestr("assets/icudtl.dat", b"data")
+                    apk.writestr(forbidden, b"\x7fELF")
+                with self.assertRaisesRegex(ValueError, Path(forbidden).name):
+                    check(base, dirty, "x86_64")
             with self.assertRaises(ValueError):
                 check(preview, preview, "x86_64")
             with self.assertRaises(ValueError):
                 check(base, preview, "arm64-v8a")
             with ZipFile(preview, "w", ZIP_DEFLATED) as apk:
-                apk.writestr("lib/x86_64/libcontent_shell_content_view.so", b"\x7fELF")
-                apk.writestr("lib/x86_64/libtest_trace_processor.so", b"\x7fELF")
+                apk.writestr("lib/x86_64/libardia_chromium.so", b"\x7fELF")
                 apk.writestr("lib/x86_64/libardia_mobile.so", b"\x7fELF")
+                apk.writestr("assets/ardia_chromium.pak", b"data")
+                apk.writestr("assets/icudtl.dat", b"data")
             with self.assertRaisesRegex(ValueError, "compressed"):
                 check(base, preview, "x86_64")

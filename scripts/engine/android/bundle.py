@@ -7,6 +7,7 @@ from zipfile import ZipFile, ZIP_DEFLATED
 
 ANDROID = "{http://schemas.android.com/apk/res/android}"
 ET.register_namespace("android", ANDROID[1:-1])
+FORBIDDEN_LIBS = ("libtest_trace_processor.so", "libcontent_shell_content_view.so")
 
 
 def manifest(source):
@@ -36,15 +37,15 @@ def remap(asm, output, *sources):
 
 def bundle(out, abi, destination, asm):
     destination.mkdir(parents=True, exist_ok=True)
-    shell = out / "obj/content/shell/android/content_shell_apk.javac.jar"
-    config = out / "gen/content/shell/android/content_shell_manifest/AndroidManifest.xml"
-    with tempfile.TemporaryDirectory() as tmp, ZipFile(out / "ChromiumJava.aar") as java, \
-            ZipFile(out / "apks/ContentShell.apk") as apk, \
+    apk_jar = out / "obj/ardia/android/ardia_chromium_apk.javac.jar"
+    config = out / "gen/ardia/android/ardia_chromium_manifest/AndroidManifest.xml"
+    with tempfile.TemporaryDirectory() as tmp, ZipFile(out / "ArdiaChromiumJava.aar") as java, \
+            ZipFile(out / "apks/ArdiaChromium.apk") as apk, \
             ZipFile(destination / "ArdiaChromium.aar", "w", ZIP_DEFLATED) as aar:
         classes = Path(tmp) / "remapped.jar"
-        remap(asm, classes, java.extract("classes.jar", tmp), shell)
+        remap(asm, classes, java.extract("classes.jar", tmp), apk_jar)
         with ZipFile(classes) as jar:
-            for name in ["org/chromium/content_shell/ShellManager",
+            for name in ["org/chromium/ardia/ArdiaTabManager",
                          "org/chromium/build/NativeLibraries"]:
                 jar.getinfo(name + ".class")
         aar.write(classes, "classes.jar")
@@ -52,11 +53,11 @@ def bundle(out, abi, destination, asm):
         for name in java.namelist():
             if name.startswith("res/") or name == "R.txt":
                 aar.writestr(name, java.read(name))
-        apk.getinfo(f"lib/{abi}/libcontent_shell_content_view.so")
-        apk.getinfo("assets/content_shell.pak")
+        apk.getinfo(f"lib/{abi}/libardia_chromium.so")
+        apk.getinfo("assets/ardia_chromium.pak")
         for name in apk.namelist():
-            if name.endswith("/shell"):
-                continue
+            if any(name.endswith(lib) for lib in FORBIDDEN_LIBS):
+                raise ValueError(f"Unexpected test or shell library in Chromium APK: {name}")
             if name.startswith(("assets/", f"lib/{abi}/")):
                 aar.writestr("jni/" + name[4:] if name.startswith("lib/") else name, apk.read(name))
     (destination / "abi").write_text(abi)

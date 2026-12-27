@@ -2,18 +2,22 @@ package com.ardia.android
 
 import android.app.Activity
 import android.app.Application
+import android.content.Context
 import android.graphics.Path
 import android.view.animation.PathInterpolator
 import com.ardia.browser.BundledTabs
 import com.ardia.browser.Page
 import com.ardia.browser.PageSetup
+import org.chromium.ardia.ArdiaTabManager
+import org.chromium.base.ApplicationStatus
 import org.chromium.base.CommandLine
+import org.chromium.base.ContextUtils
+import org.chromium.base.PathUtils
 import org.chromium.base.library_loader.LibraryLoader
 import org.chromium.base.library_loader.LibraryProcessType
 import org.chromium.content_public.browser.BrowserStartupController
 import org.chromium.content_public.browser.DeviceUtils
-import org.chromium.content_shell.ShellManager
-import org.chromium.content_shell_apk.ContentShellApplication
+import org.chromium.net.NetworkChangeNotifier
 import org.chromium.ui.base.ActivityWindowAndroid
 import org.chromium.ui.base.IntentRequestTracker
 
@@ -23,9 +27,29 @@ class ChromiumEmphasizedInterpolator : PathInterpolator(Path().apply {
     cubicTo(0.208333f, 0.82f, 0.25f, 1f, 1f, 1f)
 })
 
-open class EngineApplication : ContentShellApplication() {
+open class EngineApplication : Application() {
     val engineChild get() = Application.getProcessName().contains(':')
     val bundledTabs: BundledTabs? by lazy { ChromiumTabs() }
+
+    override fun attachBaseContext(base: Context) {
+        super.attachBaseContext(base)
+        ContextUtils.initApplicationContext(this)
+        LibraryLoader.getInstance().setLibraryProcessType(
+            if (engineChild) LibraryProcessType.PROCESS_CHILD else LibraryProcessType.PROCESS_BROWSER,
+        )
+        if (!engineChild) {
+            PathUtils.setPrivateDataDirectorySuffix("ardia_chromium")
+            ApplicationStatus.initialize(this)
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        if (!engineChild) {
+            NetworkChangeNotifier.init()
+            NetworkChangeNotifier.setAutoDetectConnectivityState(true)
+        }
+    }
 }
 
 private class ChromiumTabs : BundledTabs {
@@ -35,7 +59,7 @@ private class ChromiumTabs : BundledTabs {
     private var selected: String? = null
     private var activity: Activity? = null
     private var window: ActivityWindowAndroid? = null
-    private var manager: ShellManager? = null
+    private var manager: ArdiaTabManager? = null
 
     override fun attach(activity: Activity) {
         if (this.activity === activity) return
@@ -44,11 +68,11 @@ private class ChromiumTabs : BundledTabs {
         show(selected)
     }
 
-    private fun start(host: Activity): ShellManager {
+    private fun start(host: Activity): ArdiaTabManager {
         if (!CommandLine.isInitialized()) CommandLine.init(emptyArray())
         DeviceUtils.updateDeviceSpecificUserAgentSwitch(host)
         LibraryLoader.getInstance().ensureInitialized()
-        val surface = ShellManager(host, null)
+        val surface = ArdiaTabManager(host)
         val attached = ActivityWindowAndroid(host, true, IntentRequestTracker.createFromActivity(host), null, true)
         window = attached
         surface.setWindow(attached)
