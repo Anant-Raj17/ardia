@@ -491,7 +491,7 @@ impl FolderWatcher {
     }
 
     pub fn watch(&self, paths: Vec<String>) {
-        self.watch_with_names(paths, Vec::new());
+        self.watch_paths(paths.into_iter().map(PathBuf::from).collect());
     }
 
     pub(crate) fn watch_with_names(&self, paths: Vec<String>, names: Vec<PathBuf>) {
