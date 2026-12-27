@@ -24,6 +24,7 @@
 #include "base/path_service.h"
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
+#include "chrome/browser/ardia/ac_ipc_channel.h"  // nogncheck
 #include "chrome/common/chrome_switches.h"
 #include "content/public/common/content_switches.h"
 
@@ -476,6 +477,9 @@ void InitializeLinuxLaunchConfig() {
             ->GetVar(linux_core_dumps::kWantedVariable)
             .value_or(""));
     return;
+  }
+  if (OutOfProcessEngine()) {
+    ardia::ipc::HoldShellSocket();
   }
   auto* command = base::CommandLine::ForCurrentProcess();
   AppLaunchArgs() =

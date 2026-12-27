@@ -20,7 +20,9 @@
 #define BUILDFLAG(flag) 0
 #define HANDLE_EINTR(call) call
 #define LOG(severity) fake::Log()
-#define PLOG(severity) fake::Log()
+#define LOG_IF(severity, condition) (static_cast<void>(condition), fake::Log())
+#define PCHECK(condition) assert(condition)
+#define IGNORE_EINTR(call) call
 
 namespace content {
 class WebContents;

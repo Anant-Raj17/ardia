@@ -221,6 +221,7 @@ HARNESS = r'''
 #include "ardia/linux/ac_linux_hand_off_launch.h"
 #include "ardia/linux/ac_linux_launch_config.h"
 #include "base/command_line.h"
+#include "chrome/browser/ardia/ac_ipc_channel.h"
 namespace ardiacore {
 int hand_off_launches = 0;
 std::string hand_off_data_dir;
@@ -274,6 +275,7 @@ int main(int argc, char** argv) {
     for (const auto& arg : command->argv()) std::cout << arg << '\n';
     return 0;
   }
+  assert(ardia::ipc::holds == (command->HasSwitch("ardia-out-of-process-engine") && !command->HasSwitch("type") ? 1 : 0));
   assert(ardiacore::hand_off_launches == (ardiacore::LinuxAppLibraryMode() ? 1 : 0));
   const bool own_no_startup_window = std::getenv("FIXTURE_OWN_NO_STARTUP_WINDOW") != nullptr;
   const bool own_profile = scenario == "out-of-process-profile";
@@ -535,6 +537,9 @@ class LaunchSwitchTests(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text('#include "fixture.h"\n')
         (cls.root / 'fixture.h').write_text(FIXTURE)
+        channel = cls.root / 'chrome/browser/ardia/ac_ipc_channel.h'
+        channel.parent.mkdir(parents=True, exist_ok=True)
+        channel.write_text('#pragma once\nnamespace ardia::ipc {\ninline int holds = 0;\ninline void HoldShellSocket() { ++holds; }\n}\n')
         harness = cls.root / 'harness.cc'
         harness.write_text(HARNESS)
         cls.binary = cls.root / 'launch-test'

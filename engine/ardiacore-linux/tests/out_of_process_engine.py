@@ -55,6 +55,7 @@ class Engine:
             [program, '--ardia-out-of-process-engine', f'--user-data-dir={profile}/Chromium', '--ozone-platform=headless',
              '--no-sandbox', '--disable-gpu', '--password-store=basic'],
             stdin=child, env=env, start_new_session=True)
+        self.channel = f'socket:[{os.fstat(child.fileno()).st_ino}]'
         child.close()
 
     def send(self, kind, payload=b''):
@@ -85,6 +86,35 @@ class Engine:
             raise SystemExit('FAIL a frame has another epoch')
         return kind, payload[8:]
 
+    def processes(self):
+        found = {}
+        for entry in pathlib.Path('/proc').iterdir():
+            try:
+                if entry.name.isdigit() and os.getsid(int(entry.name)) == self.process.pid:
+                    found[int(entry.name)] = (entry / 'cmdline').read_bytes().replace(b'\0', b' ').decode()
+            except (ProcessLookupError, FileNotFoundError):
+                pass
+        return found
+
+    def holders(self, processes):
+        held = {}
+        for pid in processes:
+            try:
+                descriptors = {int(link.name): os.readlink(link) for link in pathlib.Path(f'/proc/{pid}/fd').iterdir()}
+            except (ProcessLookupError, FileNotFoundError):
+                continue
+            if self.channel in descriptors.values():
+                held[pid] = sorted(number for number, target in descriptors.items() if target == self.channel)
+        return held
+
+    def keeps_the_channel_to_itself(self):
+        processes = self.processes()
+        children = [command for pid, command in processes.items() if pid != self.process.pid]
+        check(any('--type=renderer' in command for command in children), f'a renderer is among its {len(children)} children')
+        check(os.readlink(f'/proc/{self.process.pid}/fd/0') == '/dev/null', 'stdin is /dev/null, not the channel')
+        held = self.holders(processes)
+        check(list(held) == [self.process.pid] and min(held[self.process.pid]) > 2, f'only the engine itself holds the channel {held}')
+
     def exits(self, what):
         try:
             code = self.process.wait(SECONDS)
@@ -111,6 +141,7 @@ def serves_the_shell(engine, sizes, address):
     check(engine.receive() == (COMMITTED, committed), 'the committed address is reported')
     size = sizes.get(timeout=SECONDS)
     check(size == '640x400', f'the page is laid out at the size over the scale ({size})')
+    engine.keeps_the_channel_to_itself()
     engine.send(77, b'later version')
     engine.navigate(3, 3, 'chrome://crash/')
     check(engine.receive() == (COMMAND_ACK, struct.pack('<Q', 3)), 'an unknown kind is skipped, a debug address only acknowledged')

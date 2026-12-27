@@ -37,11 +37,23 @@ class IpcFrameTests(unittest.TestCase):
             "ipc router scenarios passed",
         )
 
+    def test_no_child_can_reach_the_shell_socket_once_it_is_held(self):
+        with tempfile.TemporaryDirectory(prefix="ardia-ipc-channel-") as scratch:
+            for name, line in (("base/check.h", "#include <cassert>\n#define PCHECK(condition) assert(condition)\n"),
+                               ("base/posix/eintr_wrapper.h", "#define HANDLE_EINTR(call) call\n#define IGNORE_EINTR(call) call\n")):
+                stub = pathlib.Path(scratch, name)
+                stub.parent.mkdir(parents=True, exist_ok=True)
+                stub.write_text("#pragma once\n" + line)
+            executable = build(self, scratch, [TESTS / "ipc_channel/scenarios.cc"], [scratch, ROOT.parents[2]], "-O0")
+            result = subprocess.run([str(executable)], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=RUN_SECONDS)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("ipc channel scenarios passed", result.stdout)
+
     def host_scenarios(self, change=None):
         source = (ROOT / "ac_ipc_host.cc").read_text()
         with tempfile.TemporaryDirectory(prefix="ardia-ipc-host-") as scratch:
             stubs = pathlib.Path(scratch, "stubs")
-            for name in re.findall(r'#include "([^"]+)"', source + (ROOT / "ac_ipc_host.h").read_text()):
+            for name in re.findall(r'#include "([^"]+)"', source + (ROOT / "ac_ipc_host.h").read_text() + (ROOT / "ac_ipc_channel.h").read_text()):
                 if name.startswith("chrome/browser/ardia/") or name == "base/containers/span.h":
                     continue
                 stub = stubs / name
@@ -78,6 +90,17 @@ class IpcFrameTests(unittest.TestCase):
 
 
 class OutOfProcessSwitchTests(unittest.TestCase):
+    def test_the_socket_leaves_stdin_before_chromium_starts_a_child(self):
+        mac = (REPO / "engine/ardiacore/src/ardia/core/ac_main_delegate.cc").read_text()
+        startup = mac.split("ACMainDelegate::BasicStartupComplete() {", 1)[1].split("\n}\n", 1)[0]
+        steps = ['KeepRealProfileClosed(command_line, "at startup");', "if (OutOfProcessEngine()) {\n      ardia::ipc::HoldShellSocket();",
+                 "ChromeMainDelegate::BasicStartupComplete()"]
+        self.assertEqual(sorted(steps, key=startup.index), steps)
+        linux = (REPO / "engine/ardiacore-linux/src/ardia/core/ac_launch_switches_linux.cc").read_text()
+        launch = linux.split("void InitializeLinuxLaunchConfig() {", 1)[1].split("\n}\n", 1)[0]
+        steps = ["HasSwitch(switches::kProcessType)", "if (OutOfProcessEngine()) {\n    ardia::ipc::HoldShellSocket();", "base::CommandLine::ForCurrentProcess()"]
+        self.assertEqual(sorted(steps, key=launch.index), steps)
+
     def test_the_switch_is_stripped_wherever_a_real_profile_is_guarded(self):
         for path in ("engine/ardiacore/src/ardia/core/ac_main_delegate.cc", "scripts/windows/engine/src/ardia/win/main.cc"):
             source = (REPO / path).read_text()

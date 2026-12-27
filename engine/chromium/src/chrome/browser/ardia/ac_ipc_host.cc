@@ -3,53 +3,38 @@
 #include "chrome/browser/ardia/ac_ipc_host.h"
 
 #include <map>
-#include <memory>
-#include <optional>
-#include <string>
-#include <utility>
-#include <variant>
 
 #include "ardia/core/ac_hooks.h"
 #include "ardia/core/ac_launch_switches.h"
-#include "base/containers/span.h"
 #include "base/environment.h"
 #include "base/files/file.h"
 #include "base/functional/bind.h"
 #include "base/logging.h"
 #include "base/strings/string_number_conversions.h"
-#include "base/task/sequenced_task_runner.h"
 #include "base/task/thread_pool.h"
 #include "build/build_config.h"
 #include "chrome/browser/ardia/ac_ipc_router.h"
 #include "chrome/browser/lifetime/termination_notification.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_manager.h"
-#include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/weak_document_ptr.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_delegate.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "third_party/blink/public/common/chrome_debug_urls.h"
-#include "ui/base/page_transition_types.h"
 #include "ui/gfx/geometry/rect.h"
-#include "url/gurl.h"
-#include "url/origin.h"
 
 #if BUILDFLAG(IS_WIN)
 #include <windows.h>
 #else
-#include <fcntl.h>
-#include <unistd.h>
-
-#include "base/posix/eintr_wrapper.h"
+#include "chrome/browser/ardia/ac_ipc_channel.h"
 #endif
 
 namespace ardia {
 
 namespace {
 
-constexpr char kEpochVariable[] = "ARDIA_ENGINE_EPOCH";
 constexpr size_t kMaxPendingBytes = 4 * 1024 * 1024;
 
 constexpr base::TaskTraits kChannelTraits = {
@@ -65,19 +50,11 @@ base::File ShellChannel(bool output) {
   return base::File(handle);
 }
 #else
-base::File ShellChannel(bool) {
-  return base::File(HANDLE_EINTR(fcntl(STDIN_FILENO, F_DUPFD_CLOEXEC, 3)));
+base::File ShellChannel(bool output) {
+  const int socket = ipc::g_shell_socket;
+  return base::File(output ? socket : fcntl(socket, F_DUPFD_CLOEXEC, 3));
 }
 #endif
-
-bool RefuseExternalApp(const GURL&,
-                       content::WebContents*,
-                       bool,
-                       const std::optional<url::Origin>&,
-                       content::WeakDocumentPtr,
-                       const std::u16string&) {
-  return true;
-}
 
 using FrameOrEnd = std::variant<ipc::Frame, ipc::ReadEnd>;
 
@@ -131,9 +108,7 @@ class Tab : public content::WebContentsDelegate,
 
 class IpcHost : public ipc::Router {
  public:
-  IpcHost(uint64_t epoch,
-          base::File input,
-          base::File output,
+  IpcHost(uint64_t epoch, base::File input, base::File output,
           base::OnceClosure quit)
       : Router(epoch),
         input_(std::move(input)),
@@ -161,15 +136,12 @@ class IpcHost : public ipc::Router {
     const auto* frame = std::get_if<ipc::Frame>(&read);
     const ipc::Routed routed = frame ? Route(*frame) : ipc::Routed::kShutdown;
     if (routed == ipc::Routed::kShutdown) {
-      if (!frame && std::get<ipc::ReadEnd>(read) != ipc::ReadEnd::kClosed) {
-        LOG(ERROR) << "engine ipc: the shell's stream broke inside a frame";
-      }
-      Quit();
-      return;
+      LOG_IF(ERROR, !frame && std::get<1>(read) != ipc::ReadEnd::kClosed)
+          << "engine ipc: the shell's stream broke inside a frame";
+      return Quit();
     }
     if (routed == ipc::Routed::kRefused) {
-      LOG(WARNING) << "engine ipc: refused a shell frame of kind "
-                   << static_cast<int>(frame->kind);
+      LOG(WARNING) << "engine ipc: refused a frame, kind " << +frame->kind;
     }
     ReadNext();
   }
@@ -205,11 +177,10 @@ class IpcHost : public ipc::Router {
   void Committed(uint64_t tab, const GURL& url) {
     std::optional<std::string> frame =
         encoder().NavigationCommitted(tab, url.spec());
-    if (!frame) {
-      LOG(WARNING) << "engine ipc: a committed address is over the frame cap";
-      return;
+    if (frame) {
+      return Send(*std::move(frame));
     }
-    Send(*std::move(frame));
+    LOG(WARNING) << "engine ipc: a committed address is over the frame cap";
   }
 
   void Send(std::string frame) override {
@@ -264,19 +235,18 @@ bool StartIpcHost(base::OnceClosure quit) {
   }
   std::unique_ptr<base::Environment> env = base::Environment::Create();
   uint64_t epoch = 0;
-  const bool assigned =
-      base::StringToUint64(env->GetVar(kEpochVariable).value_or(""), &epoch) &&
-      epoch > 0;
   base::File input = ShellChannel(false);
   base::File output = ShellChannel(true);
-  if (!assigned || !input.IsValid() || !output.IsValid()) {
-    LOG(ERROR) << "engine ipc: the shell gave no " << kEpochVariable
-               << " or no channel; quitting";
+  const std::string named = env->GetVar("ARDIA_ENGINE_EPOCH").value_or("");
+  if (!base::StringToUint64(named, &epoch) || epoch == 0 ||
+      !input.IsValid() || !output.IsValid()) {
+    LOG(ERROR) << "engine ipc: the shell gave no epoch or no channel";
     base::SequencedTaskRunner::GetCurrentDefault()->PostTask(FROM_HERE,
                                                              std::move(quit));
     return true;
   }
-  g_ardia_external_protocol_dialog = &RefuseExternalApp;
+  g_ardia_external_protocol_dialog = [](const auto&, auto*, bool, const auto&,
+                                        auto, const auto&) { return true; };
   static IpcHost* host = new IpcHost(epoch, std::move(input), std::move(output),
                                      std::move(quit));
   host->Start();
