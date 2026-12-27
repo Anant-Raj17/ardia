@@ -547,17 +547,11 @@ mod appkit {
             "nothing asks, so the window gets the keyboard",
         )?;
         let session = app.beginModalSessionForWindow(&question);
-        let in_front = app.isActive();
         let (shown, given) = (show(), give());
         unsafe { app.endModalSession(session) };
-        let expected: &[&str] = if in_front {
-            &["question"]
-        } else {
-            &["window", "question"]
-        };
         ensure(
-            shown == expected,
-            format!("in front {in_front}: {shown:?} asked for the keyboard, not {expected:?}"),
+            shown == ["window", "question"],
+            format!("{shown:?} asked for the keyboard; the question must be last"),
         )?;
         ensure(given == ["question"], format!("{given:?} got the keyboard"))?;
         question.orderOut(None);

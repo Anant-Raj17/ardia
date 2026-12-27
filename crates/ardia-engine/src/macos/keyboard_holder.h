@@ -11,11 +11,7 @@ inline NSWindow *QuestionOver(NSWindow *window) {
 
 inline void ShowInFront(NSWindow *window) {
   NSWindow *question = QuestionOver(window);
-  if (question && NSApp.active) {
-    [window orderFront:nil];
-  } else {
-    [window makeKeyAndOrderFront:nil];
-  }
+  [window makeKeyAndOrderFront:nil];
   [question makeKeyAndOrderFront:nil];
 }
 
