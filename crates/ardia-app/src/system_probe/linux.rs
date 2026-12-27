@@ -76,3 +76,11 @@ pub fn set_open_at_login(on: bool) -> bool {
     };
     linux_set_open_at_login_in(&dir, &exe, true)
 }
+
+#[test]
+fn a_flatpak_neither_offers_nor_counts_the_default_browser() {
+    crate::platform::browser_settings::assert_default_browser_is_left_out_with(
+        "FLATPAK_ID",
+        "dev.ardia.Ardia",
+    );
+}
