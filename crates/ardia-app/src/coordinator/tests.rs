@@ -1177,7 +1177,7 @@ fn ardia_asks_about_downloads_itself_where_the_engine_does_not() {
 
 #[test]
 fn a_repeated_system_quit_shows_the_open_question_and_never_asks_or_quits_again() {
-    let _unanswered = crate::close_warnings::WarningCaptureGuard::new();
+    let warnings = crate::close_warnings::WarningCaptureGuard::new();
     let repeated = || EngineEvent::MenuCommand {
         command: "terminateRepeated".into(),
         arg: None,
@@ -1201,12 +1201,14 @@ fn a_repeated_system_quit_shows_the_open_question_and_never_asks_or_quits_again(
                 .all(|effect| *effect == ShellEffect::ComeForwardToAsk { window: None }),
             "{effects:?}"
         );
+        assert!(warnings.take_reply().is_none(), "it never asks again");
         effects.len()
     };
     assert_eq!(repeat(), 0, "no quit is open");
     mock.emit(system_quit());
     app.pump();
     assert!(comes_forward(&app), "the question itself");
+    let _unanswered = warnings.take_reply().expect("the quit asks");
     let asking = current_attempt(&app);
     for _ in 0..2 {
         assert_eq!(repeat(), 1, "the open question comes forward");
