@@ -59,7 +59,8 @@ impl Prompt {
         let mut started = false;
         loop {
             let DefaultRequest::Started(confirm) = request() else {
-                return probe() == Some(true) && started;
+                let status = probe();
+                return started && status == Some(true);
             };
             started = true;
             opened();
@@ -67,10 +68,10 @@ impl Prompt {
                 return probe() == Some(true);
             };
             *self.state.lock() = State::Waiting(std::thread::current());
-            let confirmed = confirm(&|| matches!(*self.state.lock(), State::Waiting(_)));
+            confirm(&|| matches!(*self.state.lock(), State::Waiting(_)));
             let status = probe();
             let mut state = self.state.lock();
-            if confirmed || status != Some(false) {
+            if status != Some(false) {
                 *state = State::Opening;
                 return status == Some(true);
             }
@@ -342,41 +343,58 @@ fn a_retry_wakes_the_chooser_and_checks_for_acceptance_before_reopening() {
 }
 
 #[test]
-fn a_retry_during_the_final_check_requires_an_eligible_nondefault_browser() {
-    for confirmed in [false, true] {
-        for status in [Some(false), Some(true), None] {
-            let state = Arc::new(Mutex::new(State::Idle));
-            let mut prompt = Prompt::request(&state).unwrap();
-            let mut opens = 0;
-            let checks = std::cell::Cell::new(0);
-            let result = prompt.choose(
-                || {
-                    opens += 1;
-                    assert!(opens <= 2);
-                    DefaultRequest::Started(Some(|_: &dyn Fn() -> bool| confirmed))
-                },
-                || {},
-                || {
-                    checks.set(checks.get() + 1);
-                    if checks.get() == 1 {
-                        assert!(Prompt::request(&state).is_none());
-                    }
-                    status
-                },
-            );
-            assert_eq!(result, status == Some(true));
-            let retry = !confirmed && status == Some(false);
-            assert_eq!(opens, if retry { 2 } else { 1 });
-            let next = Prompt::request(&state);
-            assert_eq!(next.is_some(), retry);
-            drop(prompt);
-            if next.is_some() {
-                assert!(Prompt::request(&state).is_none());
+fn only_the_final_status_decides_retries_at_every_prompt_transition() {
+    for clicks in 0u8..=255 {
+        for confirmed in [false, true] {
+            for status in [Some(false), Some(true), None] {
+                check_retries(clicks, confirmed, status);
             }
-            drop(next);
-            assert!(Prompt::request(&state).is_some());
         }
     }
+}
+
+#[cfg(test)]
+fn check_retries(clicks: u8, confirmed: bool, status: Option<bool>) {
+    let state = Arc::new(Mutex::new(State::Idle));
+    let mut prompt = Prompt::request(&state).unwrap();
+    let pending = std::cell::Cell::new(clicks);
+    let click = || {
+        let bits = pending.get();
+        pending.set(bits >> 1);
+        if bits & 1 != 0 {
+            assert!(Prompt::request(&state).is_none());
+        }
+    };
+    let mut launches = 0;
+    let accepted = prompt.choose(
+        || {
+            click();
+            launches += 1;
+            assert!(launches <= 3);
+            DefaultRequest::Started(Some(|_: &dyn Fn() -> bool| {
+                click();
+                confirmed
+            }))
+        },
+        click,
+        || {
+            click();
+            status
+        },
+    );
+    let eligible = status == Some(false);
+    let retry = eligible && clicks & 0b0000_1100 != 0;
+    let again = retry && clicks & 0b1100_0000 != 0;
+    assert_eq!(launches, 1 + usize::from(retry) + usize::from(again));
+    assert_eq!(accepted, status == Some(true));
+    let next = Prompt::request(&state);
+    assert_eq!(next.is_some(), eligible);
+    drop(prompt);
+    if next.is_some() {
+        assert!(Prompt::request(&state).is_none());
+    }
+    drop(next);
+    assert!(Prompt::request(&state).is_some());
 }
 
 #[test]
@@ -399,6 +417,7 @@ fn only_a_successful_synchronous_request_counts_as_opened() {
             let state = Arc::new(Mutex::new(State::Idle));
             let mut prompt = Prompt::request(&state).unwrap();
             let mut opened = 0;
+            let probes = std::cell::Cell::new(0);
             let accepted = prompt.choose(
                 || -> DefaultRequest {
                     if started {
@@ -408,8 +427,12 @@ fn only_a_successful_synchronous_request_counts_as_opened() {
                     }
                 },
                 || opened += 1,
-                || Some(is_default),
+                || {
+                    probes.set(probes.get() + 1);
+                    Some(is_default)
+                },
             );
+            assert_eq!(probes.get(), 1);
             assert_eq!(opened, usize::from(started));
             assert_eq!(accepted, started && is_default);
         }
