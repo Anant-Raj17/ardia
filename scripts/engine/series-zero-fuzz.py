@@ -256,19 +256,37 @@ def offset_hunks(output):
     return found
 
 
+def export_series(ref, scratch, repo=series_base.REPO):
+    def run(*command):
+        made = subprocess.run(command, capture_output=True, text=True)
+        if made.returncode:
+            raise series_base.Problem(f"couldn't export {ref}: {made.stderr.strip()}")
+        return made.stdout
+
+    tracked = dict.fromkeys(run("git", "-C", str(repo), "ls-tree", "-r", "--name-only", ref).splitlines())
+    paths = ["engine", "scripts/engine"]
+    for listed in tracked:
+        if re.fullmatch(r"engine/[^/]+/copies\.tsv", listed):
+            sources = [line.split("\t")[0] for line in run("git", "-C", str(repo), "show", f"{ref}:{listed}").splitlines()]
+            paths += [source for source in sources if source in tracked and not source.startswith("engine/")]
+    packed = os.path.join(scratch, "ref.tar")
+    run("git", "-C", str(repo), "archive", "--format=tar", "-o", packed, ref, *dict.fromkeys(paths))
+    run("tar", "-xf", packed, "-C", scratch)
+
+
 def offsets_at(ref, options, repo=series_base.REPO):
     with tempfile.TemporaryDirectory(prefix="ac-series-since-") as scratch:
-        packed = os.path.join(scratch, "ref.tar")
-        for step in (["git", "-C", str(repo), "archive", "--format=tar", "-o", packed, ref, "engine", "scripts/engine"],
-                     ["tar", "-xf", packed, "-C", scratch]):
-            made = subprocess.run(step, capture_output=True, text=True)
-            if made.returncode:
-                raise series_base.Problem(f"couldn't export {ref}: {made.stderr.strip()}")
+        export_series(ref, scratch, repo)
         result = subprocess.run([sys.executable, "-B", os.path.join(scratch, "scripts/engine/series-zero-fuzz.py"), *options],
                                 capture_output=True, text=True)
     if result.returncode not in (0, 1, 2) or not result.stdout.startswith("== "):
         raise series_base.Problem(f"the check of {ref} stopped: {(result.stderr or result.stdout).strip()}")
-    if "not judging where hunks land" in result.stdout or (result.returncode == 2 and "STALE BASE" not in result.stdout):
+    started = re.findall(r"^== (\w+)/", result.stdout, re.M)
+    if started != re.findall(r"^(\w+): all \d+ steps apply with zero fuzz$", result.stdout, re.M):
+        for line in re.findall(r"^(?:error: |STALE BASE|FAIL (?:chromium|layer) ).*(?:\n {7}.*)*", result.stdout, re.M):
+            print(f"{ref}: {line}")
+        if result.stderr:
+            print(f"{ref}: {result.stderr.strip()}")
         return None
     return offset_hunks(result.stdout)
 
@@ -615,7 +633,7 @@ def main():
         except series_base.Problem as error:
             series_base.die(str(error), 2)
         if before is None:
-            print(f"the series at {args.strict_since} couldn't be checked, so a patch this change shifts is only listed")
+            print(f"the series at {args.strict_since} doesn't apply cleanly, so a patch this change shifts is only listed")
         else:
             shifted, warned = split_shifted(warned, before)
             failing.update(shifted)

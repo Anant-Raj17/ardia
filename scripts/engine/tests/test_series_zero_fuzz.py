@@ -1009,6 +1009,7 @@ class Workflow(unittest.TestCase):
 
 class ShiftedPatches(unittest.TestCase):
     PATH = "chrome/f.cc"
+    SERIES = "chromium early.patch linux\nchromium late.patch linux\nlayer engine/ardiacore-linux linux\n"
 
     def setUp(self):
         self.dir = tempfile.mkdtemp(prefix="ac-shifted-test-")
@@ -1020,7 +1021,12 @@ class ShiftedPatches(unittest.TestCase):
         for name in (*series_base.STEP3_FILES, "pathguard.py"):
             self.copy(series_base.BUILD / name, f"engine/patches/build/{name}")
         self.write("engine/patches/build/ardia_resources.txt", "")
-        self.write("engine/patches/series", "chromium early.patch linux\nchromium late.patch linux\n")
+        self.write("engine/patches/series", self.SERIES)
+        self.copy(series_base.REPO / "engine/ardiacore-linux/apply.sh", "engine/ardiacore-linux/apply.sh")
+        self.write("engine/ardiacore-linux/copies.tsv", "packages/shared/page.js\tardia/core/page.js\n")
+        for name in ("packages/shared/page.js", "engine/ardiacore-linux/src/ardia/linux/a.cc",
+                     "engine/ardiacore-linux/src/ardia/core/a.h"):
+            self.write(name, "text\n")
         (self.base / "chrome").mkdir(parents=True)
         (self.base / self.PATH).write_text(ORIGINAL)
         self.git("init", "-q")
@@ -1034,6 +1040,7 @@ class ShiftedPatches(unittest.TestCase):
         shutil.copy2(source, target)
 
     def write(self, name, text):
+        (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
         (self.repo / name).write_text(text)
 
     def git(self, *args):
@@ -1093,7 +1100,7 @@ class ShiftedPatches(unittest.TestCase):
         self.early(4)
         self.late(4)
         self.commit()
-        self.write("engine/patches/series", "chromium late.patch linux\nchromium early.patch linux\n")
+        self.write("engine/patches/series", "\n".join(sorted(self.SERIES.splitlines(), key=lambda line: "early" in line)))
         self.commit()
         code, text = self.check()
         self.assertEqual(code, 1, text)
@@ -1111,12 +1118,45 @@ class ShiftedPatches(unittest.TestCase):
 
     def test_a_start_whose_base_is_missing_only_lists_the_shift(self):
         warned = {"late.patch": [("chrome/f.cc", 1, {"linux": (12, 3)})]}
-        answers = [mock.Mock(returncode=0, stderr=""), mock.Mock(returncode=0, stderr=""),
-                   mock.Mock(returncode=2, stderr="", stdout="== linux/x64: 2 steps\nerror: no series base\n")]
-        with mock.patch.object(checker.subprocess, "run", side_effect=answers):
+        answer = mock.Mock(returncode=2, stderr="", stdout="== linux/x64: 2 steps\nerror: no series base\n")
+        out = io.StringIO()
+        with mock.patch.object(checker, "export_series"), contextlib.redirect_stdout(out), \
+                mock.patch.object(checker.subprocess, "run", return_value=answer):
             self.assertIsNone(checker.offsets_at("HEAD^", []))
+        self.assertEqual(out.getvalue(), "HEAD^: error: no series base\n")
         self.assertEqual(checker.split_shifted(warned, set()), (warned, {}))
         self.assertEqual(checker.split_shifted(warned, {("late.patch", "chrome/f.cc", 1)}), ({}, warned))
+
+    def test_a_start_with_a_failing_step_names_it_and_only_lists_the_shift(self):
+        for broken, said in (("packages/shared/gone.js\tardia/core/page.js\n", "FAIL layer engine/ardiacore-linux (series:3)\n"),
+                             ("packages/shared/page.js\n", "engine/ardiacore-linux/apply.sh --paths: error: copies.tsv:1")):
+            with self.subTest(said):
+                self.early(1)
+                self.write("engine/ardiacore-linux/copies.tsv", broken)
+                self.commit()
+                self.write("engine/ardiacore-linux/copies.tsv", "packages/shared/page.js\tardia/core/page.js\n")
+                self.early(4)
+                self.commit()
+                code, text = self.check()
+                self.assertEqual(code, 0, text)
+                self.assertRegex(text, r"(?m)^HEAD\^: .*" + re.escape(said))
+                self.assertIn("the series at HEAD^ doesn't apply cleanly", text)
+
+    def test_the_export_holds_everything_the_real_linux_layer_copies(self):
+        layer = "engine/ardiacore-linux"
+        rows = [line.split("\t") for line in (series_base.REPO / layer / "copies.tsv").read_text().splitlines() if line]
+        self.assertTrue([source for source, _ in rows if not source.startswith("engine/")])
+        exported, tree = pathlib.Path(self.dir, "exported"), pathlib.Path(self.dir, "tree")
+        exported.mkdir()
+        checker.export_series("HEAD", str(exported))
+        for source, target in rows:
+            if source.startswith("engine/chromium/src/"):
+                (tree / target).parent.mkdir(parents=True, exist_ok=True)
+                (tree / target).write_text("")
+        for mode in ([], ["--check"]):
+            result = subprocess.run([str(exported / layer / "apply.sh"), *mode], env=dict(os.environ, CHROMIUM_SRC=str(tree)),
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_only_the_hunks_this_change_shifts_fail(self):
         old, new = ("chrome/f.cc", 1, {"linux": (12, 3)}), ("chrome/f.cc", 2, {"linux": (30, 5)})
