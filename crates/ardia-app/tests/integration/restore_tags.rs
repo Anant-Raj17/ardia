@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use ardia_engine::mock::MockCall;
@@ -12,6 +14,7 @@ use crate::common::{Harness, poll_until};
 
 const PAGE: &str = "https://page.example/";
 const LINK: &str = "https://link.example/";
+const EARLIER: &str = "https://page.example/earlier";
 
 fn service_args(h: &Harness, wanted: &str) -> Vec<Value> {
     h.engine
@@ -34,6 +37,21 @@ fn tags_of(h: &Harness, page: EngineTabId) -> Vec<Value> {
         .collect()
 }
 
+fn keep_tagged_histories(h: &Harness) {
+    let tagged = Arc::new(Mutex::new(HashSet::new()));
+    let kept = tagged.clone();
+    h.engine
+        .set_service_handler("ac_tab_restore_tag", move |_, args| {
+            tagged.lock().unwrap().insert(args["key"].to_string());
+            Ok(json!({ "ok": true }))
+        });
+    h.engine
+        .set_service_handler("ac_tab_restore_take", move |_, args| {
+            let found = kept.lock().unwrap().contains(&args["key"].to_string());
+            Ok(json!({ "state": found.then(|| json!([EARLIER, PAGE]).to_string()) }))
+        });
+}
+
 fn duplicate(h: &Harness, tab: &TabId) -> TabId {
     h.act(Action::DuplicateTab {
         tab: tab.clone(),
@@ -47,6 +65,7 @@ fn duplicate(h: &Harness, tab: &TabId) -> TabId {
 fn a_duplicated_tab_reopens_with_its_own_history() {
     let _scope = ardia_app::control_scope::ControlScope::isolated();
     let h = Harness::new("restore-tag-copy");
+    keep_tagged_histories(&h);
     let original = h.open_active(PAGE);
     let copy = duplicate(&h, &original);
     assert_eq!(tags_of(&h, h.live(&original)), [json!(original.as_str())]);
@@ -62,6 +81,17 @@ fn a_duplicated_tab_reopens_with_its_own_history() {
         .map(|args| args["key"].clone())
         .collect();
     assert_eq!(asked, [json!(copy.as_str())]);
+    let reopened = h.active(&h.window());
+    assert!(reopened != original && reopened != copy);
+    let pages: Vec<String> = h
+        .engine
+        .navigation_entries(h.live(&reopened))
+        .unwrap()
+        .into_iter()
+        .map(|entry| entry.url)
+        .collect();
+    assert_eq!(pages, [EARLIER, PAGE]);
+    assert!(h.state().tabs[&reopened].live.can_go_back);
 }
 
 #[test]
