@@ -221,7 +221,7 @@ fn a_change_behind_the_apps_own_linked_hooks_file_is_told_on_every_system() {
     std::fs::create_dir_all(store.join("package/share")).unwrap();
     let real = store.join("rules.json");
     std::fs::write(&real, "{}").unwrap();
-    link_file(&real, root.join("own/ardia/hooks.json")).expect("this system lets a test make a link");
+    link_file(&real, root.join("own/ardia/hooks.json")).unwrap();
     let theme = Arc::new(theme(&root, &root.join("own/ardia")));
     let told = Arc::new(AtomicUsize::new(0));
     let tell = Arc::clone(&told);
