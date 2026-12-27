@@ -117,8 +117,8 @@ A Downloads row finds its file by name, then size, then the time it was made (`s
 name has the same number in `received_bytes` and `expected_bytes`. Two rare cases are accepted (#17898), since telling them
 apart would need a new saved field:
 
-- Rows from before #17898 can hold a length the server announced wrongly. If that is so for two rows with one name, and one
-  row's wrong length is the size of the other's file, the first row opens that file.
+- Rows from before #17898 can hold a length the server announced wrongly. If such a row's file is exactly as long as another
+  row with its name says, the other row opens it, whether that row's own length is right or wrong.
 - A file that was edited to exactly the size of another download with its name opens from that download's row.
 
 ## Download addresses
