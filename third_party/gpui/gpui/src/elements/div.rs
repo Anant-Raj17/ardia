@@ -4767,6 +4767,11 @@ impl Element for Div {
             *handle.last_origin.borrow_mut() = bounds.origin - window.element_offset();
         }
         let content_size = if child_layout_ids.is_empty() {
+            if let Some(scroll_handle) = interactivity.tracked_scroll_handle.as_ref() {
+                let mut state = scroll_handle.0.borrow_mut();
+                state.bounds_are_uniform = false;
+                state.child_bounds.clear();
+            }
             Size::default()
         } else if let Some(lazy) = extra
             .scroll_cull
@@ -10279,12 +10284,15 @@ mod tests {
         };
         cx.simulate_event(scroll.clone());
         assert_eq!(handle.offset().y, px(-20.));
+        assert_eq!(handle.children_count(), 1);
 
         view.update(cx, |view, cx| {
             view.has_child = false;
             cx.notify();
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(handle.children_count(), 0);
+        assert_eq!(handle.bounds_for_item(0), None);
         assert_eq!(handle.max_offset(), Point::default());
         assert_eq!(handle.offset(), Point::default());
 
