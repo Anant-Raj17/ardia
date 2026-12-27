@@ -364,6 +364,81 @@ pub(crate) fn backdrop_rgb(background: Hsla) -> [u32; 3] {
     [channel(color.r), channel(color.g), channel(color.b)]
 }
 
+const SPARE: i32 = 4;
+
+fn nearest_whole_pixels(length: i32, scale: f32, step: i32) -> i32 {
+    let scale = (f64::from(scale) * 120.).round() / 120.;
+    if !scale.is_finite() || scale <= 0. {
+        return length;
+    }
+    let off = |length: i32| {
+        let pixels = f64::from(length) * scale;
+        (pixels - pixels.round()).abs()
+    };
+    (1..=SPARE)
+        .map(|steps| length.saturating_add(steps * step))
+        .filter(|length| *length > 0)
+        .fold(length, |best, length| {
+            if off(length) + 0.01 < off(best) {
+                length
+            } else {
+                best
+            }
+        })
+}
+
+fn on_whole_pixels(
+    pages: &[NativeViewFrame],
+    index: usize,
+    window: Option<Bounds<i32>>,
+) -> NativeViewFrame {
+    let placement = pages[index];
+    let (frame, visible) = (placement.frame, placement.visible);
+    let others = || {
+        pages
+            .iter()
+            .enumerate()
+            .filter(|(other, _)| *other != index)
+    };
+    if others().any(|(_, page)| page.visible.intersects(&visible)) {
+        return placement;
+    }
+    let (width, height) = (frame.size.width, frame.size.height);
+    let nearest = |length, step| nearest_whole_pixels(length, placement.scale, step);
+    let grown = gpui::size(nearest(width, 1) - width, nearest(height, 1) - height);
+    let hidden = |by: gpui::Size<i32>| {
+        let shown = Bounds::new(visible.origin, visible.size + by);
+        window.is_none_or(|window| {
+            shown.right() <= window.right() && shown.bottom() <= window.bottom()
+        }) && !others().any(|(_, page)| page.visible.intersects(&shown))
+    };
+    let size = gpui::size(
+        if hidden(gpui::size(grown.width, 0)) {
+            width + grown.width
+        } else {
+            nearest(width, -1)
+        },
+        if hidden(gpui::size(0, grown.height)) {
+            height + grown.height
+        } else {
+            nearest(height, -1)
+        },
+    );
+    let whole = Bounds::new(frame.origin, size);
+    let edge = |shown: i32, was: i32, is: i32| if shown == was { is } else { shown.min(is) };
+    let right = edge(visible.right(), frame.right(), whole.right());
+    let bottom = edge(visible.bottom(), frame.bottom(), whole.bottom());
+    let shown = gpui::size(right - visible.left(), bottom - visible.top());
+    if shown.width <= 0 || shown.height <= 0 {
+        return placement;
+    }
+    NativeViewFrame {
+        frame: whole,
+        visible: Bounds::new(visible.origin, shown),
+        ..placement
+    }
+}
+
 fn crop_where_uncovered(
     pages: &[NativeViewFrame],
     index: usize,
@@ -691,6 +766,9 @@ impl WaylandNativeViews {
         let pages: Vec<NativeViewFrame> =
             placed.iter().map(|(_, placement, _)| *placement).collect();
         let window = self.window_area.get();
+        let pages: Vec<NativeViewFrame> = (0..pages.len())
+            .map(|index| on_whole_pixels(&pages, index, window))
+            .collect();
         for (index, (_, placement, _)) in placed.iter_mut().enumerate() {
             let cropped = crop_where_uncovered(&pages, index, window);
             let own = square_where_no_page_is_beneath(&pages, index);
@@ -1144,6 +1222,13 @@ impl WaylandNativeViews {
             }
         }
         let area = backdrop_area(placements.iter().map(|(_, placement)| placement.visible));
+        let area = match (area, self.window_area.get()) {
+            (Some(area), Some(window)) if self.scale.get().fract() != 0. => {
+                let spare = Bounds::new(area.origin, area.size + gpui::size(SPARE, SPARE));
+                Some(area.union(&spare.intersect(&window)))
+            }
+            _ => area,
+        };
         let area = match self.window_shape.get() {
             Some(shape) => area
                 .map(|area| area.intersect(&shape.square_area))
@@ -3856,6 +3941,71 @@ mod tests {
             "a dark page keeps a dark backdrop"
         );
         assert_eq!(backdrop_rgb(gpui::transparent_black()), [u32::MAX; 3]);
+    }
+
+    #[test]
+    fn a_page_is_never_a_pixel_off_what_the_compositor_makes_of_its_edges() {
+        for scale in [4. / 3., 1.2, 1.25, 1.4, 1.5, 1.6, 1.75, 1.8, 2.25, 2.5] {
+            for (x, width) in (0..120).flat_map(|x| (300..420).map(move |width| (x, width))) {
+                for spare in [0, 3, 8] {
+                    let frame = rect(x, 0, width, 400);
+                    let window = rect(0, 0, x + width + spare, 400 + spare);
+                    let page = NativeViewFrame {
+                        scale,
+                        ..page(frame, frame)
+                    };
+                    let placed = super::on_whole_pixels(&[page], 0, Some(window));
+                    let edge = |logical: i32| (logical as f32 * scale).round() as i32;
+                    assert_eq!(
+                        edge(placed.visible.right()) - edge(placed.visible.left()),
+                        edge(placed.frame.size.width),
+                        "{width} wide at {x}, scale {scale}: a buffer of another size is resampled"
+                    );
+                    assert_eq!(placed.visible, placed.frame);
+                    assert_eq!(placed.frame.origin, frame.origin);
+                    assert!(placed.frame.right() <= window.right());
+                    assert!(placed.frame.bottom() <= window.bottom());
+                    let changed = placed.frame.size.width - width;
+                    assert!(changed.abs() <= super::SPARE);
+                    assert!(
+                        spare < super::SPARE || changed >= 0,
+                        "the frame hides the rest"
+                    );
+                }
+            }
+        }
+        for scale in [1., 2., 3., 0., -1., f32::NAN, f32::INFINITY] {
+            assert_eq!(super::nearest_whole_pixels(801, scale, 1), 801, "{scale}");
+        }
+    }
+
+    #[test]
+    fn a_page_keeps_its_size_while_it_slides_and_stays_off_the_pages_beside_and_above_it() {
+        let at = |frame, visible| NativeViewFrame {
+            scale: 1.25,
+            ..page(frame, visible)
+        };
+        let whole = rect(200, 50, 622, 461);
+        for (window, resting) in [
+            (rect(0, 0, 830, 519), rect(200, 50, 624, 464)),
+            (rect(0, 0, 822, 511), rect(200, 50, 620, 460)),
+        ] {
+            let placed = super::on_whole_pixels(&[at(whole, whole)], 0, Some(window));
+            assert_eq!((placed.frame, placed.visible), (resting, resting));
+            for moved in [1, 3, 200, 621] {
+                let frame = rect(200 + moved, 50, 622, 461);
+                let shown = rect(200 + moved, 50, 622 - moved, 461);
+                let sliding = super::on_whole_pixels(&[at(frame, shown)], 0, Some(window));
+                assert_eq!(sliding.frame.size, resting.size, "moved by {moved}");
+            }
+        }
+        let window = Some(rect(0, 0, 1400, 700));
+        let beside = rect(822, 50, 400, 464);
+        let docked = super::on_whole_pixels(&[at(whole, whole), at(beside, beside)], 0, window);
+        assert_eq!(docked.visible, rect(200, 50, 620, 464));
+        let popup = rect(300, 100, 301, 201);
+        let stacked = [at(whole, whole), at(popup, popup)];
+        assert_eq!(super::on_whole_pixels(&stacked, 1, window), stacked[1]);
     }
 
     #[test]
