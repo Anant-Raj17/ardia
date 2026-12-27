@@ -11,8 +11,8 @@ const KEEPS_A_DEADLINE = {
   "StoppedRedirectTests.swift": "a load from a silent server ends by itself in the end, so a Stop that does nothing would pass",
 };
 const hasDeadline = (code) => /\bDate(?:\.now|\(\))\s*\.addingTimeInterval\(|\b(?:Continuous|Suspending)Clock(?:\.now|\(\)\.now)\s*(?:\+|\.advanced)/.test(code);
-const hasNoLimit = (code) => /\bwait(?:ForPage|Until)\(/.test(code) && code.split(/^(?=@Suite\b)/m).some((suite) =>
-  suite.startsWith("@Suite") && /\bwait(?:ForPage|Until)\(/.test(suite) && !/\.timeLimit\(/.test(suite.split(/\b(?:struct|class|actor|enum)\b/, 1)[0]));
+const hasNoLimit = (code) => code.split(/^\}\s*$/m).some((type) =>
+  /@Test\b/.test(type) && /\bwait(?:ForPage|Until)\(/.test(type) && !/\.timeLimit\(/.test(type.split(/^(?:@?\w+ )*(?:struct|class|actor|enum|extension)\b/m, 1)[0]));
 
 test("iPhone page tests wait for the page and leave giving up to the suite's time limit (#16083)", () => {
   const files = execFileSync("git", ["-C", root, "ls-files", "-z", "--", "apps/iphone/ArdiaRuntime/Tests/*.swift"], { encoding: "utf8" }).split("\0").filter(Boolean);
@@ -26,6 +26,11 @@ test("the wait check tells a deadline and a missing time limit from a plain wait
   assert.ok(hasDeadline("let deadline = Date.now.addingTimeInterval(30)"));
   assert.ok(hasDeadline("let end = ContinuousClock.now + .seconds(5)"));
   assert.ok(!hasDeadline('try await waitForPage("it") { true }'));
-  assert.ok(hasNoLimit('@Suite("a", .serialized)\nstruct A { func b() async throws { try await waitForPage("it") { true } } }'));
-  assert.ok(!hasNoLimit('@Suite("a", .timeLimit(.minutes(5)))\nstruct A { func b() async throws { try await waitForPage("it") { true } } }'));
+  const waits = (name) => `struct ${name} {\n  @Test func b() async throws { try await waitForPage("it") { true } }\n}\n`;
+  const limited = '@Suite("a struct of pages", .timeLimit(.minutes(5)))\n';
+  assert.ok(hasNoLimit(`@Suite("a", .serialized)\n${waits("A")}`));
+  assert.ok(!hasNoLimit(limited + waits("A")));
+  assert.ok(hasNoLimit(waits("A")), "Swift Testing runs a type with @Test methods without @Suite, too");
+  assert.ok(hasNoLimit(`${limited}${waits("A")}\n@MainActor final class B {\n  @Test func c() async throws { try await waitUntil("it") { true } }\n}\n`), "each type needs its own limit");
+  assert.ok(!hasNoLimit('enum Helper {\n  static func d() async throws { try await waitForPage("it") { true } }\n}\n'), "a helper without tests has no limit to set");
 });

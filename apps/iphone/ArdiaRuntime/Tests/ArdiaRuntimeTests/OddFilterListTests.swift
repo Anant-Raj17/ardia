@@ -47,7 +47,12 @@ struct OddFilterListTests {
 
     let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 320, height: 480), configuration: configuration)
     view.load(URLRequest(url: try #require(URL(string: "\(PageServer.scheme)://page.example/"))))
-    try await waitForPage("the page's script", seen: { ", the title is \(view.title ?? "")" }) { view.title == "ran" }
+    do {
+      try await waitForPage("the page's script", seen: { ", the title is \(view.title ?? "")" }) { view.title == "ran" }
+    } catch {
+      await runtime.close()
+      throw error
+    }
     #expect(server.asked.contains("fine.example"))
     #expect(!server.asked.contains("ads.example"))
     await runtime.close()
