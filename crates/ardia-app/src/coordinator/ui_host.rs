@@ -588,8 +588,8 @@ impl UiHost for AppCoordinator {
         let consent = ardia_telemetry::counts::consent_in_scope();
         if !self.config.background {
             let coordinator = self.weak();
-            crate::system_probe::make_default_browser(move || {
-                if crate::system_probe::reprobe_default_browser() {
+            crate::system_probe::make_default_browser(move |accepted| {
+                if accepted {
                     ardia_telemetry::counts::add_for(
                         consent.as_ref(),
                         "default_browser_prompts_accepted",

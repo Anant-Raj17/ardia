@@ -49,7 +49,8 @@ pub fn is_default_browser() -> bool {
     }
 }
 
-pub fn make_default_browser(done: impl FnOnce() + Send + 'static) {
+pub fn make_default_browser(done: impl FnOnce(bool) + Send + 'static) {
+    let done = move || done(crate::system_probe::reprobe_default_browser());
     ardia_telemetry::counts::count("default_browser_prompts_opened");
     let Some(app) = bundle_url() else {
         return done();

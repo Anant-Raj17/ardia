@@ -22,7 +22,10 @@ enum State {
     Reopen,
 }
 
-struct Prompt(Arc<Mutex<State>>);
+struct Prompt {
+    state: Arc<Mutex<State>>,
+    released: bool,
+}
 
 impl Prompt {
     fn request(state: &Arc<Mutex<State>>) -> Option<Self> {
@@ -30,7 +33,10 @@ impl Prompt {
         match &*current {
             State::Idle => {
                 *current = State::Opening;
-                Some(Self(Arc::clone(state)))
+                Some(Self {
+                    state: Arc::clone(state),
+                    released: false,
+                })
             }
             State::Waiting(worker) => {
                 worker.unpark();
@@ -41,28 +47,43 @@ impl Prompt {
         }
     }
 
-    fn choose<F>(&self, mut request: impl FnMut() -> Option<F>)
+    fn choose<F>(
+        &mut self,
+        mut request: impl FnMut() -> Option<F>,
+        probe: impl Fn() -> bool,
+    ) -> bool
     where
         F: FnOnce(&dyn Fn() -> bool) -> bool,
     {
         while let Some(confirm) = request() {
-            *self.0.lock() = State::Waiting(std::thread::current());
-            let accepted = confirm(&|| matches!(*self.0.lock(), State::Waiting(_)));
-            let finished = std::mem::replace(&mut *self.0.lock(), State::Opening);
-            if accepted || !matches!(finished, State::Reopen) {
-                break;
+            *self.state.lock() = State::Waiting(std::thread::current());
+            let confirmed = confirm(&|| matches!(*self.state.lock(), State::Waiting(_)));
+            let accepted = probe();
+            let mut state = self.state.lock();
+            if confirmed || accepted {
+                *state = State::Opening;
+                return accepted;
             }
+            if !matches!(*state, State::Reopen) {
+                *state = State::Idle;
+                self.released = true;
+                return false;
+            }
+            *state = State::Opening;
         }
+        probe()
     }
 }
 
 impl Drop for Prompt {
     fn drop(&mut self) {
-        *self.0.lock() = State::Idle;
+        if !self.released {
+            *self.state.lock() = State::Idle;
+        }
     }
 }
 
-pub fn make_default_browser(done: impl FnOnce() + Send + 'static) {
+pub fn make_default_browser(done: impl FnOnce(bool) + Send + 'static) {
     make_default_browser_with(done, || {
         if cfg!(test) {
             return None;
@@ -72,24 +93,26 @@ pub fn make_default_browser(done: impl FnOnce() + Send + 'static) {
 }
 
 fn make_default_browser_with(
-    done: impl FnOnce() + Send + 'static,
+    done: impl FnOnce(bool) + Send + 'static,
     request: impl FnMut() -> Option<crate::system_setup::ConfirmDefault> + Send + 'static,
 ) {
     static STATE: PerScope<Arc<Mutex<State>>> = PerScope::new();
-    let Some(prompt) = STATE.with(|state| Prompt::request(state)) else {
+    let Some(mut prompt) = STATE.with(|state| Prompt::request(state)) else {
         return;
     };
     let started = crate::counted::thread_under(
         "ardia-default-browser",
         crate::counted::token(),
         move || {
-            if crate::system_probe::settings_can_change_system() {
+            let accepted = if crate::system_probe::settings_can_change_system() {
                 if !cfg!(test) {
                     ardia_telemetry::counts::count("default_browser_prompts_opened");
                 }
-                prompt.choose(request);
-            }
-            done();
+                prompt.choose(request, crate::system_probe::reprobe_default_browser)
+            } else {
+                false
+            };
+            done(accepted);
             drop(prompt);
         },
     );
@@ -123,13 +146,13 @@ fn settings_is_offered_the_default_browser_and_login_item_on_linux_and_windows()
     let (wrote, writes) = std::sync::mpsc::channel();
     let (done, finished) = std::sync::mpsc::channel();
     make_default_browser_with(
-        move || done.send(()).unwrap(),
+        move |accepted| done.send(accepted).unwrap(),
         move || {
             wrote.send(()).unwrap();
             None
         },
     );
-    finished.recv().unwrap();
+    assert!(!finished.recv().unwrap());
     assert_eq!(writes.into_iter().count(), usize::from(offered));
     let probed = reprobe_login_item();
     assert!(login_item_probed());
@@ -198,7 +221,7 @@ fn repeated_requests_share_one_worker_and_only_reopen_while_waiting() {
         for accepted in [false, true] {
             for clicks in 0..=2 {
                 let state = Arc::new(Mutex::new(State::Idle));
-                let prompt = Prompt::request(&state).unwrap();
+                let mut prompt = Prompt::request(&state).unwrap();
                 let mut opens = 0;
                 let waits = std::cell::Cell::new(0);
                 let confirm = |waiting: &dyn Fn() -> bool| {
@@ -212,15 +235,20 @@ fn repeated_requests_share_one_worker_and_only_reopen_while_waiting() {
                     }
                     accepted
                 };
-                prompt.choose(|| {
-                    opens += 1;
-                    assert!(opens <= 2);
-                    assert!(Prompt::request(&state).is_none());
-                    opened.then_some(confirm)
-                });
+                prompt.choose(
+                    || {
+                        opens += 1;
+                        assert!(opens <= 2);
+                        assert!(Prompt::request(&state).is_none());
+                        opened.then_some(confirm)
+                    },
+                    || accepted,
+                );
                 assert_eq!(opens, 1 + usize::from(opened && !accepted && clicks > 0));
                 assert_eq!(waits.get(), if opened { opens } else { 0 });
-                assert!(Prompt::request(&state).is_none());
+                if !opened || accepted {
+                    assert!(Prompt::request(&state).is_none());
+                }
                 drop(prompt);
                 assert!(Prompt::request(&state).is_some());
             }
@@ -235,7 +263,7 @@ fn a_retry_wakes_the_chooser_and_checks_for_acceptance_before_reopening() {
 
     for accepted in [false, true] {
         let state = Arc::new(Mutex::new(State::Idle));
-        let prompt = Prompt::request(&state).unwrap();
+        let mut prompt = Prompt::request(&state).unwrap();
         let (ready, waiting) = channel();
         let (done, result) = channel();
         crate::counted::thread_under("test-chooser", crate::counted::token(), move || {
@@ -257,10 +285,13 @@ fn a_retry_wakes_the_chooser_and_checks_for_acceptance_before_reopening() {
                     },
                 )
             };
-            prompt.choose(|| {
-                opens += 1;
-                (opens == 1).then_some(confirm)
-            });
+            prompt.choose(
+                || {
+                    opens += 1;
+                    (opens == 1).then_some(confirm)
+                },
+                || accepted,
+            );
             drop(prompt);
             done.send(opens).unwrap();
         })
@@ -271,6 +302,40 @@ fn a_retry_wakes_the_chooser_and_checks_for_acceptance_before_reopening() {
             result.recv_timeout(Duration::from_secs(5)).unwrap(),
             if accepted { 1 } else { 2 }
         );
+        assert!(Prompt::request(&state).is_some());
+    }
+}
+
+#[test]
+fn a_retry_during_the_final_check_is_kept_unless_the_choice_was_accepted() {
+    for accepted in [false, true] {
+        let state = Arc::new(Mutex::new(State::Idle));
+        let mut prompt = Prompt::request(&state).unwrap();
+        let mut opens = 0;
+        let checks = std::cell::Cell::new(0);
+        let result = prompt.choose(
+            || {
+                opens += 1;
+                assert!(opens <= 2);
+                Some(|_: &dyn Fn() -> bool| false)
+            },
+            || {
+                checks.set(checks.get() + 1);
+                if checks.get() == 1 {
+                    assert!(Prompt::request(&state).is_none());
+                }
+                accepted
+            },
+        );
+        assert_eq!(result, accepted);
+        assert_eq!(opens, if accepted { 1 } else { 2 });
+        let next = Prompt::request(&state);
+        assert_eq!(next.is_some(), !accepted);
+        drop(prompt);
+        if next.is_some() {
+            assert!(Prompt::request(&state).is_none());
+        }
+        drop(next);
         assert!(Prompt::request(&state).is_some());
     }
 }
