@@ -6,7 +6,7 @@ use super::glass_holes::{
 use super::underlay::{GlassShape, fold_underlay};
 use super::{
     Bounds, ContentMask, Corners, DrawOrder, HitboxId, LiquidGlassRegion, NativeViewId,
-    PaintNativeView, PaintOperation, Primitive, PrimitiveBatch, ScaledPixels, Scene,
+    PaintNativeView, PaintOperation, Point, Primitive, PrimitiveBatch, ScaledPixels, Scene,
     VisualEffectRegion, point, size,
 };
 use crate::{LiquidGlassStyle, Rgba, SceneSnapshot};
@@ -54,7 +54,15 @@ pub struct NativeGlassSurface {
 pub struct LayerSlide {
     pub key: u64,
     pub clip: Bounds<ScaledPixels>,
+    pub page: Bounds<ScaledPixels>,
     pub offset: ScaledPixels,
+}
+
+impl LayerSlide {
+    pub(crate) fn texture(&self) -> Bounds<ScaledPixels> {
+        let origin = point(ScaledPixels(0.), self.page.origin.y);
+        Bounds::new(origin, self.page.size)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -66,16 +74,39 @@ pub(crate) struct GroupStyle {
 }
 
 impl SceneSnapshot {
-    pub(crate) fn fits_sliding_layer(&self) -> bool {
-        let stays_put = |operation: &PaintOperation| match operation {
-            PaintOperation::StartGroup(style) => style.surface.is_some(),
-            PaintOperation::Primitive(primitive) => matches!(primitive, Primitive::NativeView(_)),
-            PaintOperation::StartLayer(_) | PaintOperation::EndLayer | PaintOperation::EndGroup => {
-                false
+    pub(crate) fn slide(
+        &self,
+        key: u64,
+        rest: Point<ScaledPixels>,
+        clip: Bounds<ScaledPixels>,
+        offset: ScaledPixels,
+    ) -> Option<LayerSlide> {
+        let mut painted = Bounds::default();
+        for operation in &self.paint_operations {
+            match operation {
+                PaintOperation::Primitive(Primitive::NativeView(_)) => return None,
+                PaintOperation::Primitive(primitive) => {
+                    painted = primitive.clipped_bounds().join(&painted);
+                }
+                PaintOperation::StartGroup(style) if style.surface.is_none() => {}
+                PaintOperation::StartLayer(_)
+                | PaintOperation::EndLayer
+                | PaintOperation::EndGroup => {}
+                _ => return None,
             }
-            _ => true,
+        }
+        let left = (painted.left() + rest.x).0.floor();
+        let width = (painted.right() + rest.x).0.ceil() - left;
+        let page = Bounds {
+            origin: point(ScaledPixels(left), clip.origin.y),
+            size: size(ScaledPixels(width), clip.size.height),
         };
-        self.animations.is_empty() && !self.paint_operations.iter().any(stays_put)
+        self.animations.is_empty().then_some(LayerSlide {
+            key,
+            clip,
+            page,
+            offset,
+        })
     }
 }
 
@@ -225,7 +256,7 @@ impl Scene {
     }
 
     pub(crate) fn try_push_sliding_layer(&mut self, slide: LayerSlide) -> bool {
-        let pixels = |slide: &LayerSlide| slide.clip.size.width.0 * slide.clip.size.height.0;
+        let pixels = |slide: &LayerSlide| slide.page.size.width.0 * slide.page.size.height.0;
         let mut spent = pixels(&slide);
         for operation in &self.paint_operations {
             if let PaintOperation::StartGroup(style) = operation {
@@ -233,6 +264,7 @@ impl Scene {
             }
         }
         let admitted = !slide.clip.is_empty()
+            && !slide.page.is_empty()
             && spent <= MAX_SLIDING_PIXELS
             && !self.effects_active()
             && !self.composites_without_effects();
@@ -1355,7 +1387,7 @@ impl Scene {
             return Some(CompositedGroup {
                 index,
                 key,
-                bounds: group.bounds,
+                bounds: slide.map_or(group.bounds, |slide| slide.texture()),
                 alpha: 1.,
                 effects: Vec::new(),
                 glass: None,
@@ -1589,6 +1621,7 @@ mod tests {
         LayerSlide {
             key,
             clip,
+            page: clip,
             offset: ScaledPixels(5.),
         }
     }
@@ -1640,7 +1673,11 @@ mod tests {
         let fits = |build: &dyn Fn(&mut Scene)| {
             let mut scene = Scene::default();
             build(&mut scene);
-            scene.into_snapshot().fits_sliding_layer()
+            let clip = square(0., 40.);
+            let slide = scene
+                .into_snapshot()
+                .slide(1, Point::default(), clip, ScaledPixels(0.));
+            slide.is_some()
         };
         assert!(fits(&|scene| overlapping_group(scene, 0.5)));
         assert!(!fits(&|scene| scene.insert_liquid_glass(glass(0.))));

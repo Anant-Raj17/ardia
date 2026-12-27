@@ -227,3 +227,95 @@ fn a_window_without_layer_motion_paints_the_page_where_the_curve_is(cx: &mut Tes
         })
         .unwrap();
 }
+
+#[derive(Clone, Copy, Debug)]
+struct Slid {
+    page_width: f32,
+    moved: f32,
+    offset: f32,
+}
+
+const CLIP_LEFT: f32 = 100.;
+const PAGE_COLOR: u32 = 0x5500aa;
+
+impl Render for Slid {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let slid = *self;
+        canvas(
+            |_, _, _| {},
+            move |_, _, window, cx| {
+                let at = |left: f32, width: f32| {
+                    Bounds::new(point(px(left), px(20.)), size(px(width), px(50.)))
+                };
+                window.with_opacity(Some(0.5), true, |window| {
+                    window.paint_quad(crate::fill(at(0., 10.), rgb(0xffffff)));
+                });
+                let page = at(CLIP_LEFT, slid.page_width);
+                let snapshot = window.capture_scene_snapshot(page, |window| {
+                    window.paint_quad(crate::fill(page, rgb(PAGE_COLOR)));
+                });
+                window.paint_sliding_layer(
+                    &layer_at(px(slid.offset)),
+                    &snapshot,
+                    point(px(slid.moved), px(0.)),
+                    at(CLIP_LEFT, PAGE),
+                    cx,
+                );
+            },
+        )
+        .size_full()
+    }
+}
+
+fn shown_span(cx: &mut TestAppContext, slid: Slid, layered: bool) -> (f32, f32) {
+    let window = cx.add_window(|_, _| slid);
+    cx.test_window(window.into())
+        .set_supports_layer_motion(layered);
+    window.update(cx, |_, window, _| window.refresh()).unwrap();
+    cx.run_until_parked();
+    window
+        .update(cx, |_, window, _| {
+            let color = crate::Background::from(rgb(PAGE_COLOR));
+            let span = |scene: &crate::Scene| {
+                let quad = scene.quads.iter().find(|quad| quad.background == color);
+                quad.map(|quad| quad.bounds.intersect(&quad.content_mask.bounds))
+            };
+            let scene = &window.rendered_frame.scene;
+            let group = scene.groups.iter().find(|group| group.slide.is_some());
+            assert_eq!(group.is_some(), layered, "{slid:?}");
+            let shown = match group {
+                Some(group) => {
+                    let slide = group.slide.unwrap();
+                    let layer = scene.composited_groups().pop().expect("its own layer");
+                    let mut page = span(&group.content.borrow()).expect("page content");
+                    assert_eq!(page.intersect(&layer.bounds), page, "{slid:?}");
+                    page.origin.x += slide.page.origin.x + slide.offset;
+                    page.intersect(&slide.clip)
+                }
+                None => span(scene).expect("page content"),
+            };
+            let scale = window.scale_factor();
+            (shown.left().0 / scale, shown.right().0 / scale)
+        })
+        .unwrap()
+}
+
+#[crate::test]
+fn a_page_resting_outside_the_clip_slides_into_it_whole(cx: &mut TestAppContext) {
+    let slid = |page_width: f32, moved: f32, offset: f32| Slid {
+        page_width,
+        moved,
+        offset,
+    };
+    for (slid, left, right) in [
+        (slid(PAGE, 0., 0.), 0., PAGE),
+        (slid(PAGE, PAGE, -PAGE), 0., PAGE),
+        (slid(PAGE, PAGE, -120.), 180., PAGE),
+        (slid(PAGE, -PAGE, 40.), 0., 40.),
+        (slid(2. * PAGE, 0., -100.), 0., PAGE),
+    ] {
+        let expected = (CLIP_LEFT + left, CLIP_LEFT + right);
+        assert_eq!(shown_span(cx, slid, false), expected, "redrawn {slid:?}");
+        assert_eq!(shown_span(cx, slid, true), expected, "in a layer {slid:?}");
+    }
+}

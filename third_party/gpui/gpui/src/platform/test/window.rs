@@ -108,6 +108,7 @@ pub(crate) struct TestWindowState {
     native_view_corner_radii: Vec<(NativeViewId, Corners<Pixels>)>,
     composites_visual_effects: bool,
     composites_opacity_groups: bool,
+    supports_layer_motion: bool,
     visual_effects: Vec<VisualEffectRegion>,
     pub(crate) fast_popup_host: crate::fast::beyond_window::test_host::TestPopupHost,
 }
@@ -239,6 +240,7 @@ impl TestWindow {
             native_view_corner_radii: Vec::new(),
             composites_visual_effects: false,
             composites_opacity_groups: true,
+            supports_layer_motion: false,
             visual_effects: Vec::new(),
             fast_popup_host: Default::default(),
         })))
@@ -638,6 +640,11 @@ impl TestWindow {
         self.0.lock().composites_opacity_groups = composites;
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_supports_layer_motion(&self, supports: bool) {
+        self.0.lock().supports_layer_motion = supports;
+    }
+
     pub fn set_composites_visual_effects(&self, composites: bool) {
         self.0.lock().composites_visual_effects = composites;
     }
@@ -841,6 +848,10 @@ impl PlatformWindow for TestWindow {
 
     fn composites_opacity_groups(&self) -> bool {
         self.0.lock().composites_opacity_groups
+    }
+
+    fn supports_layer_motion(&self) -> bool {
+        self.0.lock().supports_layer_motion
     }
 
     fn blurs_painted_frame(&self) -> bool {

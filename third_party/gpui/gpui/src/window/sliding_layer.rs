@@ -1,4 +1,4 @@
-use crate::{App, Bounds, LayerSlide, Pixels, Point, SceneSnapshot, Window, point, px};
+use crate::{App, Bounds, Pixels, Point, SceneSnapshot, Window, point, px};
 use scheduler::Instant;
 use std::{sync::Arc, time::Duration};
 
@@ -116,11 +116,10 @@ impl Window {
         self.invalidator.debug_assert_paint();
         let now = cx.background_executor().now();
         let offset = px(layer.motion.offset(now));
-        let slide = LayerSlide {
-            key: layer.key,
-            clip: clip.scale(self.scale_factor()),
-            offset: offset.scale(self.scale_factor()),
-        };
+        let scale = self.scale_factor();
+        let rest = moved.scale(scale);
+        let slide = snapshot.slide(layer.key, rest, clip.scale(scale), offset.scale(scale));
+        let widest = self.viewport_size().width.scale(scale);
         if layer.motion.animation(now).is_some() {
             let (key, view) = (layer.key, self.current_view());
             crate::fast::layers::invalidate::note_animation_frame(self, view);
@@ -132,12 +131,14 @@ impl Window {
         }
         if self.supports_layer_motion()
             && self.fast_layers.painting.is_none()
-            && snapshot.fits_sliding_layer()
+            && let Some(slide) = slide.filter(|slide| slide.page.size.width <= widest)
             && self.next_frame.scene.try_push_sliding_layer(slide)
         {
             self.move_sliding_layer(layer);
-            self.replay_scene_snapshot_translated(snapshot, moved, clip);
-            self.next_frame.scene.pop_group();
+            let rest = point(rest.x - slide.page.origin.x, rest.y);
+            let scene = &mut self.next_frame.scene;
+            scene.replay_snapshot_translated(snapshot, rest, slide.texture());
+            scene.pop_group();
         } else {
             self.replay_scene_snapshot_translated(snapshot, moved + point(offset, px(0.)), clip);
         }
