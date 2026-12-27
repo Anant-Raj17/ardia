@@ -49,17 +49,17 @@ impl<D: SnapshotDisk> Worker<D> {
                 self.remove(gone);
             }
             Job::Remove(name) => self.remove(vec![name]),
-            Job::Sweep(keep) => {
-                if !self.disk.sweep(&keep) {
-                    self.stuck.push(Job::Sweep(keep));
-                }
-            }
+            Job::Sweep(keep) if self.disk.sweep(&keep) => {}
+            Job::Sweep(keep) => self.stuck.push(Job::Sweep(keep)),
             Job::Settle(done) => done.send(()).unwrap_or_default(),
         }
     }
 
     fn remove(&mut self, names: Vec<String>) {
-        let refused = names.into_iter().filter(|name| !self.disk.remove(name));
-        self.stuck.extend(refused.map(Job::Remove));
+        for name in names.into_iter().filter(|name| !self.disk.remove(name)) {
+            self.stuck
+                .retain(|job| !matches!(job, Job::Remove(same) if *same == name));
+            self.stuck.push(Job::Remove(name));
+        }
     }
 }

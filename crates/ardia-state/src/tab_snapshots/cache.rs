@@ -168,12 +168,15 @@ impl TabSnapshots {
     }
 
     pub fn cached(&self, tab: &Tab) -> Option<Arc<[u8]>> {
-        let index = self.index.lock();
+        let mut index = self.index.lock();
         let mut entries = index.oldest_first.iter();
-        match &entries.find(|e| e.page.is_shown_by(tab))?.held {
-            Held::Ready(picture) => Some(Arc::clone(picture)),
-            Held::Reading | Held::Writing(_) | Held::Stored => None,
-        }
+        let at = entries.position(|e| e.page.is_shown_by(tab))?;
+        let Held::Ready(picture) = &index.oldest_first[at].held else {
+            return None;
+        };
+        let picture = Arc::clone(picture);
+        index.oldest_first[at..].rotate_left(1);
+        Some(picture)
     }
 
     pub fn live(&self, tab: &TabId) {

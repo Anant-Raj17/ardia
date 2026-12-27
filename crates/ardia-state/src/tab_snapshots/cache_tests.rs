@@ -335,6 +335,22 @@ fn a_shown_page_outlasts_one_nobody_looked_at() {
 }
 
 #[test]
+fn a_picture_that_was_read_outlasts_one_nobody_read() {
+    let two = SnapshotLimits { count: 2, ..ROOMY };
+    let mut rig = Rig::new(open_tabs(3), FakeDisk::default(), &[], two);
+    assert!(rig.store(&id(0), PageTrust::Ordinary, b"0"));
+    assert!(rig.store(&id(1), PageTrust::Ordinary, b"1"));
+    rig.drain();
+    let mut rig = rig.relaunch(&[id(0), id(1)], two);
+    assert_eq!(rig.cached(&id(0)).as_deref(), Some(&b"0"[..]));
+    assert!(rig.store(&id(2), PageTrust::Ordinary, b"2"));
+    rig.drain();
+    let kept = BTreeSet::from([b"0".to_vec(), b"2".to_vec()]);
+    assert_eq!(rig.worker.disk.pictures(), kept);
+    assert_eq!(rig.cached(&id(0)).as_deref(), Some(&b"0"[..]));
+}
+
+#[test]
 fn an_oversized_or_empty_picture_is_refused() {
     for (each, total) in [(HEADER_LEN + 4, 4096), (4096, HEADER_LEN + 4)] {
         let limits = SnapshotLimits {
@@ -392,6 +408,25 @@ fn nothing_new_is_written_until_a_refused_removal_goes_through() {
     rig.drain();
     let kept = BTreeSet::from([b"1".to_vec()]);
     assert_eq!(rig.worker.disk.pictures(), kept, "the refused one is gone");
+}
+
+#[test]
+fn a_file_that_stays_refused_waits_in_the_retry_list_once() {
+    let mut rig = Rig::new(open_tabs(1), FakeDisk::default(), &[], ROOMY);
+    assert!(rig.store(&id(0), PageTrust::Ordinary, b"old"));
+    rig.drain();
+    rig.worker.disk.refuse_removals.set(true);
+    for _ in 0..5 {
+        assert!(rig.store(&id(0), PageTrust::Ordinary, b"new"));
+        rig.drain();
+        assert_eq!(rig.worker.stuck.len(), 1);
+    }
+    rig.worker.disk.refuse_removals.set(false);
+    assert!(rig.store(&id(0), PageTrust::Ordinary, b"new"));
+    rig.drain();
+    assert!(rig.worker.stuck.is_empty());
+    let kept = BTreeSet::from([b"new".to_vec()]);
+    assert_eq!(rig.worker.disk.pictures(), kept);
 }
 
 #[test]
