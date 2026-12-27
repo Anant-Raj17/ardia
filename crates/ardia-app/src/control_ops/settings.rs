@@ -384,7 +384,8 @@ fn apply(
         .filter(|(k, _)| !RULED.contains(&k.as_str()))
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
-    let base = with_values(settings, &from_rules);
+    let mut base = with_values(settings, &from_rules);
+    base.extension_search_engines = before.extension_search_engines(&before.last_active_profile());
     let checked = crate::config_settings::checked(label, &plain, &base, &before.profile_order);
     let mut problems = checked.problems;
     problems.extend(rule_problems.into_iter().map(|p| format!("{label}: {p}")));
