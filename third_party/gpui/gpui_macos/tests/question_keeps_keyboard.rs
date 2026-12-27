@@ -9,42 +9,43 @@ fn main() {
     };
     use gpui_macos::MacPlatform;
     use objc2::{
-        DefinedClass as _, MainThreadMarker, MainThreadOnly, define_class, msg_send,
+        MainThreadMarker, MainThreadOnly, define_class, msg_send,
         rc::Retained,
         runtime::{AnyClass, AnyObject, ClassBuilder, Sel},
         sel,
     };
-    use objc2_app_kit::{NSApplication, NSBackingStoreType, NSView, NSWindow, NSWindowStyleMask};
-    use objc2_foundation::{NSDate, NSPoint, NSRect, NSRunLoop, NSSize};
-    use raw_window_handle::RawWindowHandle;
-    use std::{
-        cell::Cell,
-        sync::{
-            OnceLock,
-            atomic::{AtomicUsize, Ordering},
-        },
+    use objc2_app_kit::{
+        NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSEventMask, NSView,
+        NSWindow, NSWindowStyleMask,
     };
+    use objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSPoint, NSRect, NSSize};
+    use raw_window_handle::RawWindowHandle;
+    use std::sync::{Mutex, OnceLock};
+
+    if std::env::var_os("CI").is_none() && std::env::var_os("ARDIA_TEST_DESKTOP").is_none() {
+        println!("skipped: takes the keyboard; set ARDIA_TEST_DESKTOP=1 on a Mac nobody is using");
+        return;
+    }
+
+    static ASKED: Mutex<Vec<&str>> = Mutex::new(Vec::new());
+    static WINDOW_CLASS: OnceLock<&'static AnyClass> = OnceLock::new();
 
     define_class!(
         #[unsafe(super(NSWindow))]
         #[thread_kind = MainThreadOnly]
-        #[ivars = Cell<usize>]
         struct Question;
 
         impl Question {
             #[unsafe(method(makeKeyAndOrderFront:))]
             fn make_key_and_order_front(&self, sender: Option<&AnyObject>) {
-                self.ivars().set(self.ivars().get() + 1);
+                ASKED.lock().unwrap().push("question");
                 let _: () = unsafe { msg_send![super(self), makeKeyAndOrderFront: sender] };
             }
         }
     );
 
-    static WINDOW_ASKED: AtomicUsize = AtomicUsize::new(0);
-    static WINDOW_CLASS: OnceLock<&'static AnyClass> = OnceLock::new();
-
     extern "C" fn counted(this: &AnyObject, _: Sel, sender: *mut AnyObject) {
-        WINDOW_ASKED.fetch_add(1, Ordering::Relaxed);
+        ASKED.lock().unwrap().push("window");
         let above = *WINDOW_CLASS.get().unwrap();
         let _: () = unsafe { msg_send![super(this, above), makeKeyAndOrderFront: sender] };
     }
@@ -97,7 +98,7 @@ fn main() {
     }
     let question: Retained<Question> = unsafe {
         msg_send![
-            super(Question::alloc(main_thread).set_ivars(Cell::new(0))),
+            super(Question::alloc(main_thread).set_ivars(())),
             initWithContentRect: NSRect::new(NSPoint::new(0., 0.), NSSize::new(260., 218.)),
             styleMask: NSWindowStyleMask::Titled,
             backing: NSBackingStoreType::Buffered,
@@ -105,35 +106,59 @@ fn main() {
         ]
     };
     unsafe { question.setReleasedWhenClosed(false) };
-    let given_keyboard_by_activating = || {
-        let before = question.ivars().get();
-        window.activate();
-        NSRunLoop::mainRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.3));
-        question.ivars().get() - before
+    let pump = |seconds| {
+        let end = NSDate::dateWithTimeIntervalSinceNow(seconds);
+        while let Some(event) = app.nextEventMatchingMask_untilDate_inMode_dequeue(
+            NSEventMask::Any,
+            Some(&end),
+            unsafe { NSDefaultRunLoopMode },
+            true,
+        ) {
+            app.sendEvent(&event);
+        }
     };
-    assert_eq!(given_keyboard_by_activating(), 0, "nothing asks");
+    let asked_when_activated = || {
+        ASKED.lock().unwrap().clear();
+        window.activate();
+        pump(0.3);
+        std::mem::take(&mut *ASKED.lock().unwrap())
+    };
+    assert_eq!(asked_when_activated(), ["window"], "nothing asks");
     let session = app.beginModalSessionForWindow(&question);
     assert!(app.modalWindow().is_some(), "the question blocks the app");
-    for _ in 0..2 {
-        let asked = WINDOW_ASKED.load(Ordering::Relaxed);
-        let in_background = !app.isActive();
+    let mut held_keyboard = 0;
+    for bring_forward in [false, false, true, true] {
+        if bring_forward {
+            app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+            #[allow(deprecated)]
+            app.activateIgnoringOtherApps(true);
+            pump(1.);
+        }
+        let expected: &[&str] = if app.isActive() {
+            &["question"]
+        } else {
+            &["window", "question"]
+        };
         assert_eq!(
-            given_keyboard_by_activating(),
-            1,
-            "the question keeps the keyboard"
+            asked_when_activated(),
+            expected,
+            "a background app needs its window to ask, and the question always asks last"
         );
-        assert_eq!(
-            WINDOW_ASKED.load(Ordering::Relaxed) - asked,
-            usize::from(in_background),
-            "only a window that asks for the keyboard brings a background app forward"
-        );
+        if app.isActive() {
+            let holder = app.keyWindow().expect("an active app has a key window");
+            assert!(
+                std::ptr::eq(&*holder, &**question),
+                "the question has the keyboard"
+            );
+            assert!(!native.isKeyWindow(), "the window doesn't");
+            held_keyboard += 1;
+        }
     }
     unsafe { app.endModalSession(session) };
     question.orderOut(None);
-    assert_eq!(
-        given_keyboard_by_activating(),
-        0,
+    assert!(
+        !asked_when_activated().contains(&"question"),
         "the question is answered"
     );
-    println!("a question that blocks the app keeps the keyboard");
+    println!("the question kept the keyboard; checked in an active app {held_keyboard} times");
 }
