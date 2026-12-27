@@ -77,7 +77,7 @@ impl CompositionHost {
     }
 }
 
-impl PlatformExternalSurface for CompositionHost {
+unsafe impl PlatformExternalSurface for CompositionHost {
     fn native_view(&self) -> NonNull<c_void> {
         self.view
     }
