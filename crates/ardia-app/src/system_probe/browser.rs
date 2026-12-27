@@ -96,8 +96,32 @@ fn make_default_browser_with(
     done: impl FnOnce(bool) + Send + 'static,
     request: impl FnMut() -> Option<crate::system_setup::ConfirmDefault> + Send + 'static,
 ) {
+    start_prompt(done, move |mut prompt, finish| {
+        crate::counted::thread_under(
+            "ardia-default-browser",
+            crate::counted::token(),
+            move || {
+                let accepted = if crate::system_probe::settings_can_change_system() {
+                    if !cfg!(test) {
+                        ardia_telemetry::counts::count("default_browser_prompts_opened");
+                    }
+                    prompt.choose(request, crate::system_probe::reprobe_default_browser_status)
+                } else {
+                    false
+                };
+                finish(accepted);
+                drop(prompt);
+            },
+        )
+    });
+}
+
+fn start_prompt(
+    done: impl FnOnce(bool) + Send + 'static,
+    start: impl FnOnce(Prompt, Box<dyn FnOnce(bool) + Send>) -> std::io::Result<()>,
+) {
     static STATE: PerScope<Arc<Mutex<State>>> = PerScope::new();
-    let Some(mut prompt) = STATE.with(|state| Prompt::request(state)) else {
+    let Some(prompt) = STATE.with(|state| Prompt::request(state)) else {
         return;
     };
     let completion = Arc::new(Mutex::new(Some(done)));
@@ -107,23 +131,7 @@ fn make_default_browser_with(
             done(accepted);
         }
     };
-    let worker_finished = finish.clone();
-    let started = crate::counted::thread_under(
-        "ardia-default-browser",
-        crate::counted::token(),
-        move || {
-            let accepted = if crate::system_probe::settings_can_change_system() {
-                if !cfg!(test) {
-                    ardia_telemetry::counts::count("default_browser_prompts_opened");
-                }
-                prompt.choose(request, crate::system_probe::reprobe_default_browser_status)
-            } else {
-                false
-            };
-            worker_finished(accepted);
-            drop(prompt);
-        },
-    );
+    let started = start(prompt, Box::new(finish.clone()));
     if let Err(problem) = started {
         log::warn!("[system] Ardia wasn't made the default browser: {problem}");
         finish(false);
@@ -349,5 +357,18 @@ fn a_retry_during_the_final_check_requires_an_eligible_nondefault_browser() {
             drop(next);
             assert!(Prompt::request(&state).is_some());
         }
+    }
+}
+
+#[test]
+fn a_failed_worker_start_completes_once_and_releases_the_next_click() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    for _ in 0..2 {
+        let (done, result) = std::sync::mpsc::channel();
+        start_prompt(
+            move |accepted| done.send(accepted).unwrap(),
+            |_, _| Err(std::io::Error::other("worker unavailable")),
+        );
+        assert_eq!(result.into_iter().collect::<Vec<_>>(), [false]);
     }
 }

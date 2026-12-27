@@ -124,10 +124,22 @@ impl<T: Copy + PartialEq + Send + 'static> ProbeCache<T> {
         generation
     }
 
-    pub fn reprobe(&self, probe: fn() -> T) -> T {
-        let generation = self.forget();
+    pub fn reprobe(&self, probe: impl FnOnce() -> T) -> T {
+        let generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
         let value = probe();
-        self.store_if_current(value, generation);
+        let mut known = self.known.lock();
+        if self
+            .generation
+            .compare_exchange(
+                generation,
+                generation + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+        {
+            Self::replace(&mut known, value);
+        }
         value
     }
 
