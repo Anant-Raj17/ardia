@@ -1007,6 +1007,123 @@ class Workflow(unittest.TestCase):
         self.assertEqual(missing, [], "add these to engine-series.yml's paths")
 
 
+class ShiftedPatches(unittest.TestCase):
+    PATH = "chrome/f.cc"
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="ac-shifted-test-")
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.repo, self.base = pathlib.Path(self.dir, "repo"), pathlib.Path(self.dir, "base")
+        for name in ("series-zero-fuzz.py", "series_base.py", "series-base-pack.py"):
+            self.copy(ENGINE / name, f"scripts/engine/{name}")
+        self.copy(series_base.REPO / "engine/patches/series.py", "engine/patches/series.py")
+        for name in (*series_base.STEP3_FILES, "pathguard.py"):
+            self.copy(series_base.BUILD / name, f"engine/patches/build/{name}")
+        self.write("engine/patches/build/ardia_resources.txt", "")
+        self.write("engine/patches/series", "chromium early.patch linux\nchromium late.patch linux\n")
+        (self.base / "chrome").mkdir(parents=True)
+        (self.base / self.PATH).write_text(ORIGINAL)
+        self.git("init", "-q")
+        self.early(1)
+        self.late(1)
+        self.commit()
+
+    def copy(self, source, name):
+        target = self.repo / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
+
+    def write(self, name, text):
+        (self.repo / name).write_text(text)
+
+    def git(self, *args):
+        return subprocess.run(["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@example.test", *args],
+                              check=True, capture_output=True, text=True).stdout
+
+    def commit(self):
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "change")
+
+    def early_text(self, added):
+        return edited(ORIGINAL, l5="line 5\n" + "early\n" * added)
+
+    def early(self, added):
+        with tempfile.TemporaryDirectory(dir=self.dir) as scratch:
+            made = make_patch(scratch, "early.patch", self.PATH, ORIGINAL, self.early_text(added))
+            shutil.copy2(made, self.repo / "engine/patches/early.patch")
+
+    def late(self, added):
+        before = self.early_text(added)
+        after = before.replace("line 12\n", "twelve\n").replace("line 30\n", "thirty\n")
+        with tempfile.TemporaryDirectory(dir=self.dir) as scratch:
+            made = make_patch(scratch, "late.patch", self.PATH, before, after)
+            shutil.copy2(made, self.repo / "engine/patches/late.patch")
+
+    def check(self, base=None):
+        result = subprocess.run([sys.executable, "-B", str(self.repo / "scripts/engine/series-zero-fuzz.py"), "--platform",
+                                 "linux", "--base", str(base or self.base), "--offsets", "warn", "--strict-since", "HEAD^"],
+                                capture_output=True, text=True, cwd=self.dir)
+        return result.returncode, result.stdout + result.stderr
+
+    def test_growing_a_patch_fails_when_a_later_one_it_does_not_edit_shifts(self):
+        self.early(4)
+        self.commit()
+        code, text = self.check()
+        self.assertEqual(code, 1, text)
+        self.assertIn("this change shifts 1 patches it doesn't edit", text)
+        self.assertIn("FAIL offset late.patch\n       chrome/f.cc hunk #1 lands at an offset on linux (+3)\n"
+                      "       chrome/f.cc hunk #2 lands at an offset on linux (+3)\n", text)
+        self.late(4)
+        self.git("add", "-A")
+        self.git("commit", "-q", "--amend", "-m", "refreshed")
+        code, text = self.check()
+        self.assertEqual(code, 0, text)
+        self.assertNotIn("offset late.patch", text)
+
+    def test_an_offset_from_before_stays_a_warning_for_the_next_change(self):
+        self.early(4)
+        self.commit()
+        self.write("engine/patches/notes.txt", "unrelated\n")
+        self.commit()
+        code, text = self.check()
+        self.assertEqual(code, 0, text)
+        self.assertIn("== warning: 1 patches you didn't change land 2 hunks", text)
+
+    def test_reordering_the_series_counts_as_a_shift(self):
+        self.early(4)
+        self.late(4)
+        self.commit()
+        self.write("engine/patches/series", "chromium late.patch linux\nchromium early.patch linux\n")
+        self.commit()
+        code, text = self.check()
+        self.assertEqual(code, 1, text)
+        self.assertIn("FAIL offset late.patch", text)
+
+    def test_a_start_whose_checker_stops_is_an_error_not_a_pass(self):
+        self.write("engine/patches/build/helium-pins.ini", "")
+        self.commit()
+        self.copy(series_base.BUILD / "helium-pins.ini", "engine/patches/build/helium-pins.ini")
+        self.early(4)
+        self.commit()
+        code, text = self.check()
+        self.assertEqual(code, 2, text)
+        self.assertIn("the check of HEAD^ stopped", text)
+
+    def test_a_start_whose_base_is_missing_only_lists_the_shift(self):
+        warned = {"late.patch": [("chrome/f.cc", 1, {"linux": (12, 3)})]}
+        answers = [mock.Mock(returncode=0, stderr=""), mock.Mock(returncode=0, stderr=""),
+                   mock.Mock(returncode=2, stderr="", stdout="== linux/x64: 2 steps\nerror: no series base\n")]
+        with mock.patch.object(checker.subprocess, "run", side_effect=answers):
+            self.assertIsNone(checker.offsets_at("HEAD^", []))
+        self.assertEqual(checker.split_shifted(warned, set()), (warned, {}))
+        self.assertEqual(checker.split_shifted(warned, {("late.patch", "chrome/f.cc", 1)}), ({}, warned))
+
+    def test_only_the_hunks_this_change_shifts_fail(self):
+        old, new = ("chrome/f.cc", 1, {"linux": (12, 3)}), ("chrome/f.cc", 2, {"linux": (30, 5)})
+        self.assertEqual(checker.split_shifted({"late.patch": [old, new]}, {("late.patch", "chrome/f.cc", 1)}),
+                         ({"late.patch": [new]}, {"late.patch": [old]}))
+
+
 class RealSeries(unittest.TestCase):
     def test_every_patch_path_is_safe_to_pack(self):
         series = series_base.load_series()
