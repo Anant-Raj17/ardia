@@ -13,8 +13,9 @@ and signed once per key and then only has its executable swapped:
   warm (every run): Contents/MacOS/ardia is a hard link to the cargo binary, swapped in with ln and mv -f
        whenever it is another file, so current_exe() stays inside Ardia.app and the linker's ad hoc signature
        is kept; with --entitlements it is a copy-on-write clone signed with Ardia.entitlements instead
-The key is rebuilt when Info.plist, Ardia.entitlements, scripts/build-gpui-macos.sh, the prebuilt engine table
-or engine/patches/series is newer than it, when the bundled engine is gone, or with --rebundle.
+The key is rebuilt when Info.plist, Ardia.entitlements, scripts/build-gpui-macos.sh, the prebuilt engine table,
+engine/patches/series or ArdiaCore.h is newer than it, when the bundled engine is gone, or with --rebundle. The
+engine is then picked again, so one built with another ArdiaCore.h is never kept.
 
 Builds link with -C link-arg=-Wl,-no_deduplicate (dev only; release builds keep deduplication), use
 [profile.dev-fast] when Cargo.toml has it and the ardia-app dev-dylib feature when it exists (ardia-app's
@@ -161,7 +162,8 @@ bundle_current() {
   [[ -x "$app/Contents/Frameworks/Chromium Framework.framework/Chromium Framework" ]] || return 1
   local input
   for input in "$resources/Info.plist" "$entitlements_file" "$repo/scripts/build-gpui-macos.sh" \
-    "$repo/packages/ardiacore/prebuilt-engines.tsv" "$repo/engine/patches/series"; do
+    "$repo/packages/ardiacore/prebuilt-engines.tsv" "$repo/engine/patches/series" \
+    "$repo/engine/ardiacore/src/ardia/core/public/ArdiaCore.h"; do
     [[ ! "$input" -nt "$stamp" ]] || return 1
   done
 }
@@ -264,7 +266,7 @@ link_dylib() {
   [[ -L "$linked" || ! -f "$built" ]] || ln -s "$built" "$linked"
 }
 
-if ! bundle_current && [[ -z "$framework" || ! -x "$framework/Chromium Framework" ]]; then
+if ! bundle_current; then
   framework="$(bash "$repo/scripts/build-gpui-macos.sh" --print-framework)" || fail "couldn't resolve Chromium Framework.framework"
 fi
 [[ $skip_build -eq 1 ]] || build
