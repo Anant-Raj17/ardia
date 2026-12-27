@@ -109,7 +109,7 @@ pub mod desktop {
             xdg_settings(&["check", "default-web-browser", &id]).is_some_and(|out| says_yes(&out))
                 && (!xdg_settings_has_no_backend_for(&current_desktop())
                     || links_open_in(&id, &WEB_SCHEMES.map(desktop_link_handler), |resolver| {
-                        answer(Command::new(resolver))
+                        ask(Command::new(resolver))
                     }))
         }
 
