@@ -367,23 +367,14 @@ pub(crate) fn backdrop_rgb(background: Hsla) -> [u32; 3] {
 const SPARE: i32 = 4;
 
 fn grown_to_whole_pixels(length: i32, scale: f32) -> i32 {
-    let scale = (f64::from(scale) * 120.).round() / 120.;
     if !scale.is_finite() || scale <= 0. {
         return length;
     }
-    let off = |length: i32| {
-        let pixels = f64::from(length) * scale;
-        (pixels - pixels.round()).abs()
-    };
-    (1..=SPARE)
+    let steps = (f64::from(scale) * 120.).round() as i64;
+    (0..=SPARE)
         .map(|spare| length.saturating_add(spare))
-        .fold(length, |best, length| {
-            if off(length) + 0.01 < off(best) {
-                length
-            } else {
-                best
-            }
-        })
+        .find(|length| i64::from(*length).saturating_mul(steps) % 120 == 0)
+        .unwrap_or(length)
 }
 
 fn on_whole_pixels(
@@ -3971,6 +3962,26 @@ mod tests {
                 }
             }
         }
+        for steps in [132, 138, 156, 204] {
+            let scale = steps as f32 / 120.;
+            for (x, width) in (0..120).flat_map(|x| (300..420).map(move |width| (x, width))) {
+                let frame = rect(x, 40, width, 400);
+                let page = NativeViewFrame {
+                    scale,
+                    ..page(frame, frame)
+                };
+                let window = Some(rect(0, 0, 800, 800));
+                let placed = super::on_whole_pixels(&[page], 0, window, false).frame;
+                let edge = |logical: i32| (logical * steps + 60).div_euclid(120);
+                assert!(
+                    placed.size.width == width
+                        || edge(placed.right()) - edge(placed.left()) == edge(placed.size.width),
+                    "{width} wide at {x}, scale {scale}: grew to a size that is resampled"
+                );
+            }
+        }
+        assert_eq!(super::grown_to_whole_pixels(304, 1.1), 304);
+        assert_eq!(super::grown_to_whole_pixels(306, 1.1), 310);
         for scale in [1., 2., 3., 0., -1., f32::NAN, f32::INFINITY] {
             assert_eq!(super::grown_to_whole_pixels(801, scale), 801, "{scale}");
         }
