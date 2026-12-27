@@ -381,6 +381,38 @@ void TheEngineBeforeThisNoteKeepsNewLists() {
   }
 }
 
+void ANoteThatCanNotBeShortenedCostsNoLists() {
+  for (bool disk_full : {true, false}) {
+    World world;
+    base::g_disk.files[kMarker] = "before";
+    world.Restart();
+    Finish();
+    world.Save();
+    Finish();
+    base::g_disk.stuck = {kFirst};
+    if (disk_full) {
+      base::g_disk.writes_left = 2;
+    } else {
+      base::g_disk.stuck_once_written = {kNote};
+    }
+    world.Clear();
+    Finish();
+    base::g_disk.writes_left.reset();
+    assert(world.OnDisk(kNote).empty() == disk_full && world.OldFileLeft());
+    world.Save();
+    Finish();
+    assert(world.Generation() && world.kept.contains(kSecond));
+    world.Restart();
+    Finish();
+    assert(world.kept.contains(kSecond));
+    world.Check("a restart with a note that could not be shortened");
+    base::g_disk.stuck.clear();
+    world.Retry();
+    Finish();
+    world.CheckAllGone("a note that could not be shortened, freed");
+  }
+}
+
 void AProfileThatCanNotBeLookedAtIsNotTakenForDeleted() {
   World world;
   world.Save();
@@ -455,6 +487,7 @@ int main() {
   NothingIsSavedThatTheNextStartWouldClear();
   AnOlderEnginesClearIsNotClearedAgain();
   TheEngineBeforeThisNoteKeepsNewLists();
+  ANoteThatCanNotBeShortenedCostsNoLists();
   AProfileThatCanNotBeLookedAtIsNotTakenForDeleted();
   ItWaitsLongerEachTimeAndANewerClearTakesOver();
   ADeletedProfileIsNotBroughtBack();
