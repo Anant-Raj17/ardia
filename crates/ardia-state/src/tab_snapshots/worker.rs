@@ -39,10 +39,7 @@ impl<D: SnapshotDisk> Worker<D> {
             Job::Write(name, ticket) => {
                 let unwritten = self.index.lock().unwritten(ticket);
                 let Some(picture) = unwritten else { return };
-                let written = self.disk.write(&name, &picture);
-                if written {
-                    self.stuck.retain(|stuck| *stuck != name);
-                }
+                let written = self.stuck.is_empty() && self.disk.write(&name, &picture);
                 let gone = self.index.lock().written(name, ticket, written);
                 self.remove(gone);
             }

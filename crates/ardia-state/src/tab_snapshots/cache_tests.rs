@@ -373,27 +373,23 @@ fn a_refused_write_leaves_no_older_picture() {
 }
 
 #[test]
-fn a_refused_removal_is_tried_again_and_never_takes_a_newer_picture() {
-    let mut rig = Rig::new(open_tabs(1), FakeDisk::default(), &[], ROOMY);
-    assert!(rig.store(&id(0), PageTrust::Ordinary, b"old"));
+fn nothing_new_is_written_until_a_refused_removal_goes_through() {
+    let one = SnapshotLimits { count: 1, ..ROOMY };
+    let mut rig = Rig::new(open_tabs(3), FakeDisk::default(), &[], one);
+    assert!(rig.store(&id(0), PageTrust::Ordinary, b"0"));
     rig.drain();
     rig.worker.disk.refuse_removals.set(true);
-    rig.snapshots.forget_profile(&work());
-    rig.drain();
-    assert_eq!(rig.worker.disk.pictures().len(), 1, "still held open");
-    assert!(rig.store(&id(0), PageTrust::Ordinary, b"new"));
-    rig.drain();
+    for n in [1, 2, 0] {
+        assert!(rig.store(&id(n), PageTrust::Ordinary, b"later"));
+        rig.drain();
+        let kept = BTreeSet::from([b"0".to_vec()]);
+        assert_eq!(rig.worker.disk.pictures(), kept, "never over one file");
+    }
     rig.worker.disk.refuse_removals.set(false);
-    rig.snapshots.retain_open(&rig.state);
-    rig.worker.perform(Job::Remove("unrelated".to_owned()));
-    let kept = BTreeSet::from([b"new".to_vec()]);
-    assert_eq!(rig.worker.disk.pictures(), kept);
-    rig.worker.disk.refuse_removals.set(true);
-    rig.snapshots.forget_profile(&work());
+    assert!(rig.store(&id(1), PageTrust::Ordinary, b"1"));
     rig.drain();
-    rig.worker.disk.refuse_removals.set(false);
-    rig.worker.perform(Job::Remove("unrelated".to_owned()));
-    assert!(rig.worker.disk.pictures().is_empty(), "removed in the end");
+    let kept = BTreeSet::from([b"1".to_vec()]);
+    assert_eq!(rig.worker.disk.pictures(), kept, "the refused one is gone");
 }
 
 #[test]
