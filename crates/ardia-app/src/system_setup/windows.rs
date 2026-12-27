@@ -4,18 +4,22 @@ const CONFIRM_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
 const CONFIRM_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
 
 pub(crate) fn confirmed_default(calls: &PlatformSystem) -> bool {
-    confirm_while(calls, &|| true)
+    confirm_while(calls, &|| true, std::thread::sleep)
 }
 
 pub(crate) fn set_default_from_settings() -> Option<crate::system_setup::ConfirmDefault> {
     if desktop::open_default_apps() {
-        Some(|waiting| confirm_while(&PlatformSystem, waiting))
+        Some(|waiting| confirm_while(&PlatformSystem, waiting, std::thread::park_timeout))
     } else {
         None
     }
 }
 
-fn confirm_while(calls: &PlatformSystem, waiting: &dyn Fn() -> bool) -> bool {
+fn confirm_while(
+    calls: &PlatformSystem,
+    waiting: &dyn Fn() -> bool,
+    wait: fn(std::time::Duration),
+) -> bool {
     use crate::system_setup::SystemCalls;
     let started = std::time::Instant::now();
     while started.elapsed() < CONFIRM_WAIT {
@@ -25,7 +29,7 @@ fn confirm_while(calls: &PlatformSystem, waiting: &dyn Fn() -> bool) -> bool {
         if !waiting() {
             return false;
         }
-        std::thread::sleep(CONFIRM_EVERY);
+        wait(CONFIRM_EVERY);
     }
     false
 }
