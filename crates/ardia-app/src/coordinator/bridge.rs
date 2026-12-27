@@ -331,7 +331,8 @@ pub struct Bridge {
         HashMap<EngineTabId, crate::counted::Counted<crate::little_downloads::LittleDownload>>,
     pub(crate) little_page_downloads:
         HashMap<EngineTabId, crate::little_downloads::LittlePageDownloads>,
-    pub(crate) adopting_offers: HashMap<EngineTabId, Option<WindowId>>,
+    pub(crate) adopting_offers: HashSet<EngineTabId>,
+    pub(crate) web_app_links: HashMap<EngineTabId, WindowId>,
     pub(crate) new_tab_offers: HashSet<EngineTabId>,
     pub(crate) link_keys_applied: Option<(&'static str, &'static str)>,
     pub(crate) pages_peeking_other_sites: Vec<EngineTabId>,

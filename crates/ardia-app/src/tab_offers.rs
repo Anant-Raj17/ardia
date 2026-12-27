@@ -1,6 +1,6 @@
 use ardia_engine::{EngineBackend, EngineWindowId, OfferClick, TabOffer};
-use ardia_state::WindowId;
 use ardia_state::windows::WindowKind;
+use ardia_state::{TabId, WindowId};
 
 use crate::coordinator::{AppCoordinator, ShellEffect};
 
@@ -56,6 +56,7 @@ impl AppCoordinator {
             let mut bridge = self.bridge.lock();
             if !inserted {
                 bridge.extension_windows.placements.remove(&tab);
+                bridge.web_app_links.remove(&tab);
             }
             let adopted = bridge.adopting_offers.remove(&tab);
             let new_tab_page = if inserted {
@@ -65,18 +66,26 @@ impl AppCoordinator {
             };
             (adopted, new_tab_page)
         };
-        let Some(behind_a_web_app) = adopted.filter(|_| inserted) else {
+        if adopted && inserted {
+            ardia_telemetry::counts::count(if new_tab_page {
+                rerouted_count(self.backend())
+            } else {
+                adopted_count(self.backend())
+            });
+        }
+    }
+
+    pub(crate) fn come_forward_for_web_app_link(
+        &self,
+        listed: &TabId,
+        tab: ardia_engine::EngineTabId,
+    ) {
+        let Some(window) = self.bridge.lock().web_app_links.remove(&tab) else {
             return;
         };
-        ardia_telemetry::counts::count(if new_tab_page {
-            rerouted_count(self.backend())
-        } else {
-            adopted_count(self.backend())
-        });
-        if let Some(window) = behind_a_web_app
-            .filter(|window| crate::host_window::behind_an_engine_window(self, window))
-        {
-            self.effect(ShellEffect::FocusWindow { window });
+        let state = self.store().snapshot();
+        if (state.window(window.as_str())).is_some_and(|w| w.active_tab() == Some(listed)) {
+            self.effect(ShellEffect::FocusWindowBehindWebApp { window });
         }
     }
 
@@ -112,10 +121,7 @@ impl AppCoordinator {
             refuse("no window");
             return;
         };
-        let behind_a_web_app = self
-            .is_behind_its_web_app(&offer, &window)
-            .then(|| window.clone());
-        let from_a_page_here = behind_a_web_app.is_none();
+        let from_a_page_here = !self.is_behind_its_web_app(&offer, &window);
         if from_a_page_here {
             self.note_offered_link_click(&offer);
         }
@@ -127,7 +133,10 @@ impl AppCoordinator {
                     self.note_clicked_outside_ardia(tab);
                 }
                 let mut bridge = self.bridge.lock();
-                bridge.adopting_offers.insert(tab, behind_a_web_app);
+                bridge.adopting_offers.insert(tab);
+                if !from_a_page_here {
+                    bridge.web_app_links.insert(tab, window.clone());
+                }
                 if new_tab_page {
                     bridge.new_tab_offers.insert(tab);
                 }
@@ -156,6 +165,7 @@ impl AppCoordinator {
 
     fn is_behind_its_web_app(&self, offer: &TabOffer, window: &WindowId) -> bool {
         offer.foreground
+            && offer.user_gesture
             && offer
                 .opener
                 .is_none_or(|page| offer.click != OfferClick::None && self.page_left_its_tab(page))
@@ -283,7 +293,7 @@ mod tests {
         name: &'static str,
         comes_forward: bool,
         peeks: bool,
-        behind_the_web_app: &'static [bool],
+        behind_the_web_app: bool,
         offer: fn(TabOffer, Pages, EngineWindowId) -> TabOffer,
     }
 
@@ -293,7 +303,7 @@ mod tests {
                 name: "a link in a web app",
                 comes_forward: false,
                 peeks: false,
-                behind_the_web_app: &[true],
+                behind_the_web_app: true,
                 offer: |offer, _, _| offer,
             }
         }
@@ -307,12 +317,15 @@ mod tests {
             },
             Case {
                 name: "no web app covers Ardia",
-                behind_the_web_app: &[false],
+                behind_the_web_app: false,
                 ..Case::default()
             },
             Case {
-                name: "another window came to the front while Chromium moved the tab",
-                behind_the_web_app: &[true, false],
+                name: "an extension or a timer opened it",
+                offer: |offer, _, _| TabOffer {
+                    user_gesture: false,
+                    ..offer
+                },
                 ..Case::default()
             },
             Case {
@@ -328,7 +341,6 @@ mod tests {
             Case {
                 name: "a link clicked in the page Ardia shows",
                 peeks: true,
-                behind_the_web_app: &[false],
                 offer: |offer, pages, _| TabOffer {
                     opener: Some(pages.shown),
                     click: OfferClick::PlainMouse,
@@ -340,6 +352,7 @@ mod tests {
                 name: "a page in Ardia opened it by itself",
                 offer: |offer, pages, _| TabOffer {
                     opener: Some(pages.moved_to_an_app),
+                    user_gesture: false,
                     ..offer
                 },
                 ..Case::default()
@@ -406,6 +419,7 @@ mod tests {
                     id: "ardiacore:80".into(),
                     url: "https://linked.test/".into(),
                     foreground: true,
+                    user_gesture: true,
                     profile_id: Some(profile),
                     window: Some(engine_window),
                     ..TabOffer::default()
@@ -450,13 +464,62 @@ mod tests {
                 );
                 let raised: Vec<_> = (app.take_effects().into_iter())
                     .filter_map(|effect| match effect {
-                        ShellEffect::FocusWindow { window } => Some(window),
+                        ShellEffect::FocusWindowBehindWebApp { window } => Some(window),
                         _ => None,
                     })
                     .collect();
                 let expected = Vec::from_iter(case.comes_forward.then_some(first));
                 assert_eq!(raised, expected, "{name}");
             }
+        }
+    }
+
+    #[test]
+    fn a_web_app_link_a_rule_cancels_never_brings_ardia_forward() {
+        for (url, opens) in [("https://a.test/", true), ("https://b.test/", false)] {
+            let _scope = crate::control_scope::ControlScope::isolated();
+            let bridge = FakeHostWindowBridge::for_profile(DesktopProfile::LinuxX11);
+            bridge.set_behind_an_engine_window(true);
+            let _bridge = crate::host_window::install_test_bridge(bridge);
+            let dir = tempfile::tempdir().unwrap();
+            let engine = std::sync::Arc::new(
+                ardia_engine::MockBrowserEngine::started().reporting(EngineBackend::Linux),
+            );
+            let app = crate::launch_open::tests::app_with_hooks_on(
+                dir.path(),
+                serde_json::json!({ "hooks": [
+                    { "name": "Block", "on": "tab.opening", "match": ["*://b.test/*"], "cancel": true }
+                ] }),
+                engine.clone(),
+            );
+            let window = app.store().snapshot().window_order[0].clone();
+            let page = new_tab(&app, &window, "https://mail.test/");
+            new_tab(&app, &window, "https://shown.test/");
+            let state = app.store().snapshot();
+            let profile = state.window(window.as_str()).unwrap().profile_id.clone();
+            let profile = app.engine_profile(&profile).unwrap();
+            app.take_effects();
+            let before = state.tabs.len();
+            engine.offer_tab(
+                TabOffer {
+                    id: "ardiacore:81".into(),
+                    url: url.into(),
+                    foreground: true,
+                    user_gesture: true,
+                    profile_id: Some(profile),
+                    opener: app.engine_tab(&page),
+                    click: OfferClick::PlainMouse,
+                    window: app.engine_window(&window),
+                    ..TabOffer::default()
+                },
+                profile,
+            );
+            settle(&app);
+            assert_eq!(app.store().snapshot().tabs.len() > before, opens, "{url}");
+            let raised = (app.take_effects().iter())
+                .any(|effect| matches!(effect, ShellEffect::FocusWindowBehindWebApp { .. }));
+            assert_eq!(raised, opens, "{url}");
+            assert!(app.bridge.lock().web_app_links.is_empty(), "{url}");
         }
     }
 
