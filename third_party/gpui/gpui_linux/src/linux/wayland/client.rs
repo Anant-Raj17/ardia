@@ -1921,11 +1921,12 @@ impl WaylandClientStatePtr {
     fn handle_modifiers_changed(&self) {
         let client = self.get_client();
         let mut state = client.borrow_mut();
-        let Some(keymap_state) = &state.keymap.state else {
-            return;
-        };
-        let modifiers = modifiers_from_xkb(keymap_state);
-        let capslock = capslock_from_xkb(keymap_state);
+        let (modifiers, capslock) = state
+            .keymap
+            .state
+            .as_ref()
+            .map(|keymap| (modifiers_from_xkb(keymap), capslock_from_xkb(keymap)))
+            .unwrap_or_default();
         state.modifiers = modifiers;
         state.capslock = capslock;
         let input = PlatformInput::ModifiersChanged(ModifiersChangedEvent {
@@ -3468,21 +3469,15 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                     state.keymap.load(format, fd, size, &mut state.repeat)
                 };
                 state.compose.keymap_changed();
-                if loaded.log_err().is_none() {
-                    state.modifiers = Modifiers::none();
-                    state.capslock = Capslock::default();
-                    let window = state.keyboard_focused_window.clone();
-                    let clear_pre_edit = state.pre_edit_text.take().is_some();
-                    drop(state);
-                    if clear_pre_edit && let Some(window) = window {
-                        window.handle_ime(ImeInput::DeleteText);
-                    }
-                    this.handle_keyboard_layout_change();
-                    return;
-                }
-                let has_modifiers = state.keymap.mask.is_some();
+                let failed = loaded.log_err().is_none();
+                let notify_modifiers = failed || state.keymap.mask.is_some();
+                let window = state.keyboard_focused_window.clone();
+                let clear_pre_edit = failed && state.pre_edit_text.take().is_some();
                 drop(state);
-                if has_modifiers {
+                if clear_pre_edit && let Some(window) = window {
+                    window.handle_ime(ImeInput::DeleteText);
+                }
+                if notify_modifiers {
                     this.handle_modifiers_changed();
                 }
                 this.handle_keyboard_layout_change();

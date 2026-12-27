@@ -14,6 +14,8 @@ test("a Wayland keyboard event never assumes a usable keymap (#17817)", () => {
   const client = source("gpui_linux/src/linux/wayland/client.rs");
   assert.doesNotMatch(client, /keymap(?:_state|\.state)\s*\.as_(?:ref|mut)\(\)\s*\.(?:unwrap|expect)\(/, "keys and modifiers can arrive before a keymap, or after one that failed to load");
   assert.doesNotMatch(client, /expect\("Failed to create keymap"\)/);
+  assert.match(client, /let notify_modifiers = failed \|\| [\s\S]*?if notify_modifiers \{\s*this\.handle_modifiers_changed\(\);/, "a keymap that fails to load tells the window its held modifiers are gone");
+  assert.doesNotMatch(functionBody(client, "handle_modifiers_changed"), /\breturn\b/, "the window hears about modifiers without a keymap too");
 });
 
 test("Windows calls whose BOOL isn't an error never log the last error (#17817)", () => {
