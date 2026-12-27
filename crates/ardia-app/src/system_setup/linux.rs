@@ -136,7 +136,7 @@ pub mod desktop {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::process::Command;
     use std::time::{Duration, Instant};
 
@@ -159,14 +159,14 @@ mod tests {
         assert!(removed("").is_empty());
     }
 
-    struct Holder(libc::pid_t);
+    pub(crate) struct Holder(libc::pid_t);
 
     impl Holder {
-        fn named(text: &str) -> Self {
+        pub(crate) fn named(text: &str) -> Self {
             Self(text.trim().parse().expect("the helper names its child"))
         }
 
-        fn runs(&self) -> bool {
+        pub(crate) fn runs(&self) -> bool {
             crate::posix::read_lossy(format!("/proc/{}/stat", self.0)).is_some_and(|stat| {
                 let (_, state) = stat.rsplit_once(')').unwrap();
                 !state.starts_with(" Z")
