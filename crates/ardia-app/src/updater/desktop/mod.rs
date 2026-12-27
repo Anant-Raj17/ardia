@@ -1920,25 +1920,15 @@ pub(super) mod tests {
 
     #[derive(Debug, PartialEq)]
     struct ClickState {
+        flags: [(&'static str, bool); 11],
         gate: crate::updater::lifecycle::Gate,
-        wanted: bool,
-        has_limit: bool,
-        undelivered: bool,
-        lost: bool,
         ready: Option<(UpdateChannel, FakeReady)>,
         fetches: Vec<(UpdateChannel, bool)>,
         checks: usize,
         installs: Vec<(UpdateChannel, FakeReady)>,
         offered: Option<(UpdateChannel, FakeOffer)>,
-        installing: bool,
         deferred: usize,
-        refuses_timer: bool,
         button: Option<PendingUpdate>,
-        asked: bool,
-        asked_of_this_session: bool,
-        quitting: bool,
-        owed: bool,
-        click_has_limit: bool,
         newest: Option<u64>,
     }
 
@@ -2002,25 +1992,30 @@ pub(super) mod tests {
                 (state.offered.clone(), state.installing)
             });
             ClickState {
+                flags: [
+                    ("wanted", worker.check.wanted),
+                    ("has_limit", worker.check.read_until.is_some()),
+                    ("undelivered", worker.check.undelivered),
+                    ("lost", worker.check.lost),
+                    ("installing", installing),
+                    ("refuses_timer", REFUSE_NEXT_TIMER.get()),
+                    ("asked", updater::install_when_ready()),
+                    (
+                        "asked_of_this_session",
+                        updater::install_when_ready_for(Some(worker.gate.session)),
+                    ),
+                    ("quitting", self.coordinator.is_shutting_down()),
+                    ("owed", self.owed),
+                    ("click_has_limit", self.limit.is_some()),
+                ],
                 gate: worker.gate,
-                wanted: worker.check.wanted,
-                has_limit: worker.check.read_until.is_some(),
-                undelivered: worker.check.undelivered,
-                lost: worker.check.lost,
                 ready: worker.ready.clone(),
                 fetches: inner.started_fetches.clone(),
                 checks: inner.checks.len(),
                 installs: inner.install_calls.clone(),
                 offered,
-                installing,
                 deferred: DEFERRED_JOBS.with(|jobs| jobs.borrow().len()),
-                refuses_timer: REFUSE_NEXT_TIMER.get(),
                 button: updater::pending_update(),
-                asked: updater::install_when_ready(),
-                asked_of_this_session: updater::install_when_ready_for(Some(worker.gate.session)),
-                quitting: self.coordinator.is_shutting_down(),
-                owed: self.owed,
-                click_has_limit: self.limit.is_some(),
                 newest: self.newest,
             }
         }
