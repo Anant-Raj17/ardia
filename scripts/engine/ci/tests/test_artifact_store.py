@@ -123,7 +123,7 @@ def clearing():
         return wait(*args, **kwargs)
 
     def write_late(unpacker):
-        aborting.wait()
+        aborting.wait(60)
         time.sleep(1)
         (unpacker.root / "late").write_text("late")
         print("worker ended", flush=True)
