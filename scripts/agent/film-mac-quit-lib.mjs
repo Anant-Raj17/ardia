@@ -9,6 +9,8 @@ import {
   CONTROL_PROTOCOL, SOCKET_NAME, UsageError, assertSomethingMoves, buildConcatArgs, buildSessionSeed, buildSideBySideArgs, checkDataDir, connectControlSocket, inspectFootage, makeBadgePng,
 } from "./film-flow-lib.mjs";
 import { onHostedRunner } from "./film-flow-windows.mjs";
+import { waitForStart } from "../lib/control-start.mjs";
+import { testCopyArgs } from "../lib/launchEnv.mjs";
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const FRAMEWORK = "Contents/Frameworks/Chromium Framework.framework";
@@ -18,7 +20,7 @@ export const QUITS = ["cli", "dock"];
 export const KEYS = Object.freeze({ escape: 53, return: 36 });
 export const SIDES = ["before", "after"];
 export const FPS = 30;
-export const LEAD_MS = 5000;
+export const LEAD_MS = 10_000;
 export const SCHEDULE = Object.freeze({ quit: 1000, asked: 4000, back: 4500, behind: 6000, again: 6500, end: 9500, key: 9750, answered: 11_500 });
 export const filmMs = (key) => (key ? 12_000 : 10_000);
 export const recordSeconds = (key) => Math.ceil((LEAD_MS + filmMs(key)) / 1000) + 3;
@@ -39,17 +41,20 @@ export function parseArgs(argv) {
     else options[names[flag]] = value;
   }
   for (const needed of ["before", "after", "out"]) if (!options[needed]) throw new UsageError(`--${needed} is missing; see --help`);
-  options.cases = options.cases.split(",").map((one) => {
+  options.cases = options.cases.split(",").map((one, at, all) => {
     const [question, quit, key, more] = one.split(":");
     if (!QUESTIONS.includes(question) || !QUITS.includes(quit) || (key !== undefined && !Object.hasOwn(KEYS, key)) || more !== undefined) {
       throw new UsageError(`${one} isn't a case: use ${QUESTIONS.join("|")}:${QUITS.join("|")}, and :${Object.keys(KEYS).join("|")} to press a key at the end`);
     }
-    return { question, quit, key, name: one.replaceAll(":", "-") };
+    if (question === "warning" && quit === "cli") throw new UsageError(`${one} can't be filmed: \`ardia quit\` never shows the quit warning, so use warning:dock`);
+    const round = all.slice(0, at + 1).filter((other) => other === one).length;
+    return { question, quit, key, name: `${one.replaceAll(":", "-")}${round > 1 ? `-round-${round}` : ""}` };
   });
   options.expect = options.expect.split(",").filter(Boolean).map((one) => {
     const [side, wanted, more] = one.split("=");
     const about = Object.keys(OUTCOMES).find((name) => OUTCOMES[name].includes(wanted));
     if (!SIDES.includes(side) || !about || more !== undefined) throw new UsageError(`${one} isn't an expectation: use before or after with ${Object.values(OUTCOMES).flat().join("|")}, such as after=front`);
+    if (about === "answer" && !options.cases.some(({ key }) => key)) throw new UsageError(`${one} needs a case that presses a key, such as page:cli:escape`);
     return { side, about, wanted };
   });
   return options;
@@ -97,13 +102,17 @@ export async function quitTwice({ at, quit, bringBack, look, press }) {
   return { asked, behind, again, pressed, answers: await Promise.all([first, second]) };
 }
 
-export function verdict(start, { asked, behind, again, pressed }) {
+export function verdict(start, { asked, behind, again, pressed, answers }) {
+  const isQuestion = (window) => !start.windows.includes(window);
+  const refused = answers.findIndex((answer) => answer !== true && answer?.quitting !== true);
   if (!asked.running) throw new Error("the first quit ended Ardia, so there was no question to film");
-  if (asked.windows <= start.windows) throw new Error(`the first quit opened no question: Ardia had ${start.windows} windows before it and ${asked.windows} after`);
+  if (refused >= 0) throw new Error(`the ${["first", "second"][refused]} quit wasn't accepted: ${JSON.stringify(answers[refused])}`);
+  if (!asked.windows.some(isQuestion)) throw new Error(`the first quit opened no question: Ardia had ${start.windows.length} windows before it and ${asked.windows.length} after`);
   if (behind.front !== "other") throw new Error(`the other app didn't come back to the front: ${behind.front} was there`);
   if (!again.running) throw new Error("the second quit ended Ardia");
-  const answer = pressed && (!pressed.running ? "quit" : pressed.windows > start.windows ? "open" : "cancelled");
-  return { place: again.front === "ardia" ? "front" : "behind", answer };
+  if (!again.windows.some(isQuestion)) throw new Error("the question was gone after the second quit");
+  const answer = pressed && (!pressed.running ? "quit" : pressed.windows.some(isQuestion) ? "open" : "cancelled");
+  return { place: again.front === "ardia" && isQuestion(again.windows[0]) ? "front" : "behind", answer };
 }
 
 export async function writeInPage({ write, written, wait, tries = 5 }) {
@@ -199,6 +208,12 @@ addEventListener("beforeunload",(event)=>{navigator.sendBeacon("/asked");event.p
   return site;
 }
 
+export function engineId(said) {
+  const id = /^UUID: ([0-9A-F-]{36}) /m.exec(said)?.[1];
+  if (!id) throw new Error(`no engine in this app: ${said.trim() || "dwarfdump found no UUID"}`);
+  return id;
+}
+
 function sha256Of(path) {
   const [hash, part, file] = [createHash("sha256"), Buffer.alloc(1 << 22), openSync(path, "r")];
   for (let size = readSync(file, part); size > 0; size = readSync(file, part)) hash.update(part.subarray(0, size));
@@ -214,7 +229,7 @@ function prepareApp(side, given, wanted, work) {
   else if (given.endsWith(".zip")) run("ditto", ["-x", "-k", given, dir]);
   else run("ditto", [given, app]);
   if (!existsSync(join(app, "Contents/Info.plist"))) throw new UsageError(`--${side}: ${given} holds no Ardia.app`);
-  const engine = () => sha256Of(join(app, FRAMEWORK, "Chromium Framework"));
+  const engine = () => engineId(run("xcrun", ["dwarfdump", "--uuid", join(app, FRAMEWORK, "Chromium Framework")]));
   const own = engine();
   if (!wanted) return { app, engine: own, from: "its own" };
   let archive = resolve(wanted);
@@ -249,7 +264,7 @@ async function filmOne({ side, app, question, quit, key, name, desk, site, work,
   for (const [file, content] of Object.entries(seeds)) writeFileSync(join(data, `${file}.json`), JSON.stringify(content));
   const log = openSync(join(out, `${side}-${name}.log`), "w");
   const binary = run("plutil", ["-extract", "CFBundleExecutable", "raw", join(app, "Contents/Info.plist")]).trim();
-  const child = spawn(join(app, "Contents/MacOS", binary), ["--no-onboarding", "--use-mock-keychain", "--data-dir", data], { stdio: ["ignore", log, log], env: { ...process.env, ARDIA_DATA_DIR: data } });
+  const child = spawn(join(app, "Contents/MacOS", binary), testCopyArgs(["--no-onboarding", "--use-mock-keychain", "--data-dir", data]), { stdio: ["ignore", log, log], env: { ...process.env, ARDIA_DATA_DIR: data } });
   const running = () => child.exitCode === null && child.signalCode === null;
   const mine = [];
   let control;
@@ -257,7 +272,7 @@ async function filmOne({ side, app, question, quit, key, name, desk, site, work,
     control = await until("Ardia's control socket", () => connectControlSocket(join(data, SOCKET_NAME)));
     let id = 0;
     const call = (method, params = {}, limit = 30_000) => control.request((id += 1), method, params, limit);
-    await call("hello", { protocol: CONTROL_PROTOCOL });
+    await waitForStart({ request: call, protocol: CONTROL_PROTOCOL, alive: () => { if (!running()) throw new Error("Ardia ended while it was starting"); } });
     await until("Ardia's first page", () => site.ready && ask("windows", child.pid).length > 0, 90_000);
     let tries = 0;
     if (question === "download") {
@@ -280,7 +295,7 @@ async function filmOne({ side, app, question, quit, key, name, desk, site, work,
     await pause(1000);
     const look = () => {
       const { pid, name: front } = ask("front");
-      return { front: pid === child.pid ? "ardia" : pid === other.pid ? "other" : front, windows: ask("windows", child.pid).length, running: running(), leaving: site.asked };
+      return { front: pid === child.pid ? "ardia" : pid === other.pid ? "other" : front, windows: ask("windows", child.pid).map(({ id }) => id), running: running(), leaving: site.asked };
     };
     const start = look();
     const mark = async () => {
@@ -309,9 +324,7 @@ async function filmOne({ side, app, question, quit, key, name, desk, site, work,
     await mark();
     await until("the end of the recording", () => recorder.exitCode !== null, 20_000);
     if (!existsSync(movie)) throw new Error("screencapture wrote no film");
-    const result = verdict(start, seen);
-    if (question === "page" && seen.again.leaving !== 1) throw new Error(`the page was asked to leave ${seen.again.leaving} times, not once`);
-    return { side, name, key, ...result, tries, start, ...seen, movie };
+    return { side, name, question, key, tries, start, ...seen, movie };
   } finally {
     control?.close();
     for (const pid of [child.pid, ...mine]) try { process.kill(pid, "SIGKILL"); } catch { continue; }
@@ -329,9 +342,10 @@ function cut({ side, name, key, movie, work }) {
     writeFileSync(image, makeBadgePng(text, { scale: 3 }));
     return { image, from: SCHEDULE[from] ?? from, to: SCHEDULE[to] ?? to };
   });
-  const out = join(work, `${side}-${name}.mp4`);
-  run("ffmpeg", sideArgs({ movie, start: filmStart(markerFrames(rgb), length), length, captions, out }));
-  return { out, footage: inspectFootage(out, { side, fps: FPS }) };
+  const [out, bare, start] = [join(work, `${side}-${name}.mp4`), join(work, `${side}-${name}-bare.mp4`), filmStart(markerFrames(rgb), length)];
+  run("ffmpeg", sideArgs({ movie, start, length, captions: [], out: bare }));
+  run("ffmpeg", sideArgs({ movie, start, length, captions, out }));
+  return { out, footage: inspectFootage(bare, { side, fps: FPS }), lateMs: Math.round(LEAD_MS - start * 1000) };
 }
 
 export async function filmQuits({ before, after, out, cases, engines, expect }) {
@@ -339,6 +353,7 @@ export async function filmQuits({ before, after, out, cases, engines, expect }) 
     throw new UsageError("this takes over the screen, mouse and keyboard, so it runs only on GitHub's own Macs: scripts/agent/run --ci --runner macos-26");
   }
   if (run("ioreg", ["-n", "Root", "-d1"]).includes("CGSSessionScreenIsLocked")) throw new Error("the screen is locked, so nothing can be filmed");
+  if (run("ps", ["-axo", "comm="]).split("\n").some((command) => command.endsWith("/TextEdit"))) throw new Error("TextEdit is already open, and this would close it: quit it first");
   try {
     run("ffmpeg", ["-version"]);
   } catch {
@@ -351,8 +366,11 @@ export async function filmQuits({ before, after, out, cases, engines, expect }) 
   const apps = {};
   for (const [side, given] of [["before", before], ["after", after]]) {
     apps[side] = prepareApp(side, resolve(given), engines[side], work);
-    note(`${side} has the engine ${apps[side].engine.slice(0, 16)}, ${apps[side].from}`);
+    note(`${side} has the engine ${apps[side].engine}, ${apps[side].from}`);
   }
+  const rehearsal = join(work, "rehearsal.mov");
+  run("screencapture", ["-v", "-x", "-V", 1, rehearsal], { timeout: 60_000 });
+  if (!existsSync(rehearsal)) throw new Error("screencapture can't record this screen");
   const site = await testSite();
   const [films, clips] = [[], []];
   try {
@@ -360,13 +378,16 @@ export async function filmQuits({ before, after, out, cases, engines, expect }) 
       const pair = {};
       for (const side of SIDES) {
         const film = await filmOne({ ...one, side, app: apps[side].app, desk, site, work, out });
-        note(`${one.name} ${side}: the question is ${film.place === "front" ? "in front" : "behind the other app"} after the second quit${film.answer ? `, and ${{ open: "still open", cancelled: "cancelled", quit: "gone with Ardia" }[film.answer]} after ${film.key}` : ""}${film.tries ? ` (typed at try ${film.tries})` : ""}`);
         try {
+          Object.assign(film, verdict(film.start, film));
+          if (film.question === "page" && film.again.leaving !== 1) throw new Error(`the page was asked to leave ${film.again.leaving} times, not once`);
           pair[side] = cut({ ...film, work });
+          film.lateMs = pair[side].lateMs;
         } catch (error) {
           cpSync(film.movie, join(out, basename(film.movie)));
           throw new Error(`${one.name} ${side}: ${error.message}; its recording is kept in ${out}`);
         }
+        note(`${one.name} ${side}: the question is ${film.place === "front" ? "in front" : "behind the other app"} after the second quit${film.answer ? `, and ${{ open: "still open", cancelled: "cancelled", quit: "gone with Ardia" }[film.answer]} after ${film.key}` : ""}${film.tries ? ` (typed at try ${film.tries})` : ""}`);
         films.push({ ...film, movie: undefined });
       }
       assertSomethingMoves(pair.before.footage, pair.after.footage);

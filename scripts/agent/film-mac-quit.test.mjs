@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { makeBadgePng } from "./film-flow-lib.mjs";
 import {
-  FPS, LEAD_MS, SCHEDULE, engineNamed, filmMs, filmStart, markerFrames, parseArgs, quitTwice, recordSeconds, schedule, sideArgs, surprises, testSite, verdict, writeInPage,
+  FPS, LEAD_MS, SCHEDULE, engineId, engineNamed, filmMs, filmStart, markerFrames, parseArgs, quitTwice, recordSeconds, schedule, sideArgs, surprises, testSite, verdict, writeInPage,
 } from "./film-mac-quit-lib.mjs";
 
 const script = fileURLToPath(new URL("./film-mac-quit", import.meta.url));
@@ -25,9 +25,13 @@ test("the command line names its cases, engines and expectations, and refuses an
   const full = parseArgs([...NEEDED, "--case", "page:dock,page:cli:escape", "--after-engine", "2222222", "--expect", "before=behind,after=cancelled"]);
   assert.deepEqual(full.cases, [{ question: "page", quit: "dock", key: undefined, name: "page-dock" }, { question: "page", quit: "cli", key: "escape", name: "page-cli-escape" }]);
   assert.deepEqual([full.engines, full.expect], [{ after: "2222222" }, [{ side: "before", about: "place", wanted: "behind" }, { side: "after", about: "answer", wanted: "cancelled" }]]);
+  const rounds = parseArgs([...NEEDED, "--case", "page:cli,page:dock,page:cli,page:cli"]).cases.map(({ name }) => name);
+  assert.deepEqual(rounds, ["page-cli", "page-dock", "page-cli-round-2", "page-cli-round-3"], "each round keeps its own film");
   for (const [extra, says] of [
     [["--case", "page:menu"], /page:menu isn't a case/],
     [["--case", "page:cli:tab"], /page:cli:tab isn't a case/],
+    [["--case", "warning:cli"], /never shows the quit warning/],
+    [["--expect", "after=cancelled"], /after=cancelled needs a case that presses a key/],
     [["--expect", "after=gone"], /after=gone isn't an expectation/],
     [["--engine", "x"], /--engine isn't an option/],
     [["--case", "--expect"], /--case needs a value/],
@@ -55,6 +59,9 @@ test("an engine is picked by its key from the table, and an unclear one is refus
   assert.equal(url("2222222"), `v0.2.33/ArdiaCore-${TWO.slice(0, 12)}.tar.xz`, "a release of the app");
   assert.equal(engineNamed(ONE, TABLE).sha256, "sum-1");
   assert.throws(() => engineNamed("1111111", TABLE), /names 2 engines/);
+  const said = (id) => `UUID: ${id} (arm64) /x/Chromium Framework\n`;
+  assert.equal(engineId(said("4C4C44E4-5555-3144-A1D2-0123456789AB")), "4C4C44E4-5555-3144-A1D2-0123456789AB");
+  assert.throws(() => engineId(""), /no engine in this app/);
   for (const unknown of ["5555555", "222", "../x", ""]) assert.throws(() => engineNamed(unknown, TABLE), /names 0 engines/);
 });
 
@@ -91,25 +98,30 @@ test("both sides follow the same clock, however long each step takes", async () 
 });
 
 test("a film counts only when the first quit asked and the other app came back", () => {
-  const ardia = { front: "ardia", windows: 2, running: true };
-  const other = { front: "other", windows: 2, running: true };
-  const start = { front: "other", windows: 1, running: true };
-  const seen = { asked: ardia, behind: other, again: ardia };
+  const [page, question] = [11, 12];
+  const ardia = { front: "ardia", windows: [question, page], running: true };
+  const other = { front: "other", windows: [question, page], running: true };
+  const start = { front: "other", windows: [page], running: true };
+  const seen = { asked: ardia, behind: other, again: ardia, answers: [true, { quitting: true }] };
   assert.deepEqual(verdict(start, seen), { place: "front", answer: undefined });
-  assert.equal(verdict(start, { asked: other, behind: other, again: other }).place, "behind");
+  assert.equal(verdict(start, { ...seen, asked: other, again: other }).place, "behind");
+  assert.equal(verdict(start, { ...seen, again: { ...ardia, windows: [page, question] } }).place, "behind", "Ardia is in front, but its page covers the question");
   const after = (pressed) => verdict(start, { ...seen, pressed }).answer;
-  assert.deepEqual([after(ardia), after({ ...ardia, windows: 1 }), after({ ...ardia, windows: 0, running: false })], ["open", "cancelled", "quit"]);
+  assert.deepEqual([after(ardia), after({ ...ardia, windows: [page] }), after({ ...ardia, windows: [], running: false })], ["open", "cancelled", "quit"]);
   for (const [change, says] of [
     [{ asked: { ...ardia, running: false } }, /first quit ended Ardia/],
-    [{ asked: { ...ardia, windows: 1 } }, /opened no question: Ardia had 1 windows before it and 1 after/],
+    [{ asked: { ...ardia, windows: [page] } }, /opened no question: Ardia had 1 windows before it and 1 after/],
     [{ behind: ardia }, /other app didn't come back/],
     [{ again: { ...ardia, running: false } }, /second quit ended Ardia/],
-  ]) assert.throws(() => verdict(start, { asked: ardia, behind: other, again: ardia, ...change }), says);
+    [{ again: { ...ardia, windows: [page] } }, /question was gone after the second quit/],
+    [{ answers: [true, "control RPC quit timed out"] }, /second quit wasn't accepted: "control RPC quit timed out"/],
+    [{ answers: [false, true] }, /first quit wasn't accepted: false/],
+  ]) assert.throws(() => verdict(start, { ...seen, ...change }), says);
 });
 
 test("an expectation is checked only on its own side and where it applies", () => {
   const films = [{ name: "a", side: "before", place: "behind" }, { name: "a", side: "after", place: "front" }, { name: "b", side: "after", place: "front", answer: "open" }];
-  const expect = (text) => parseArgs([...NEEDED, "--expect", text]).expect;
+  const expect = (text) => parseArgs([...NEEDED, "--case", "page:cli:escape", "--expect", text]).expect;
   assert.deepEqual(surprises(films, expect("before=behind,after=front")), []);
   assert.deepEqual(surprises(films, expect("after=cancelled,before=front")), ["a before: expected front, but it was behind", "b after: expected cancelled, but it was open"]);
 });
@@ -132,6 +144,8 @@ test("each side is cut to the same length with a caption for every step", () => 
   assert.match(graph, /trim=start=1\.800,.*trim=duration=12,/);
   assert.match(graph, /between\(t,0,0\.999\).*between\(t,1,4\.499\)/);
   assert.deepEqual([args[args.indexOf("-map") + 1], args.at(-1)], ["[v2]", "out.mp4"]);
+  const bare = sideArgs({ movie: "in.mov", start: 1.8, length: 12_000, captions: [], out: "bare.mp4" });
+  assert.ok(!bare.join(" ").includes("overlay") && bare.includes("[v0]"), "motion is looked for without captions");
   assert.notDeepEqual(makeBadgePng("Q"), makeBadgePng(" "), "the captions need a Q");
 });
 

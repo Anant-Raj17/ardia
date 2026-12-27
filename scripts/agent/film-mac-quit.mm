@@ -64,7 +64,7 @@ int main(int argc, char **argv) {
         CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)one[(id)kCGWindowBounds], &box);
         int layer = [one[(id)kCGWindowLayer] intValue];
         if ([one[(id)kCGWindowOwnerPID] intValue] != atoi(argv[2]) || layer < 0 || layer >= 20 || box.size.width < 40 || box.size.height < 40) continue;
-        [found addObject:@{@"x" : @(box.origin.x), @"y" : @(box.origin.y), @"width" : @(box.size.width), @"height" : @(box.size.height)}];
+        [found addObject:@{@"id" : one[(id)kCGWindowNumber], @"x" : @(box.origin.x), @"y" : @(box.origin.y), @"width" : @(box.size.width), @"height" : @(box.size.height)}];
       }
       Answer(found);
     } else if ([what isEqual:@"press"] && argc == 3) {
