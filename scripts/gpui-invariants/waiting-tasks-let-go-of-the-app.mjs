@@ -9,11 +9,8 @@ const STOPS_SOON = {
   "control_ops/challenge.rs look_with": [1, "ends at the call's deadline"],
   "control_ops/challenge.rs open": [2, "ends at the call's deadline"],
   "control_ops/devtools_inspect.rs open": [1, "ends at OPEN_TIMEOUT"],
-  "control_ops/focus.rs focus": [1, "ends at FOCUS_CONFIRM_LIMIT"],
-  "control_ops/logpoints.rs held_for": [2, "ends at OPENING_WAIT, and after SCRIPTS_SETTLE"],
   "hidden_windows/reservation.rs reserve_hidden": [1, "ends at the caller's deadline"],
   "live/session.rs run_on_coordinator": [1, "ends after LOAD_MAX_TRIES"],
-  "webkit/site_sync.rs on_site_gate": [1, "ends at GATE_DEADLINE"],
 };
 const unlisted = (found, listed) => found.filter(({ name }) => found.filter((one) => one.name === name).length > (listed[name]?.[0] ?? 0)).map(({ at }) => at);
 const outdated = (found, listed) => Object.keys(listed).filter((name) => found.filter((one) => one.name === name).length < listed[name][0]);
@@ -75,6 +72,24 @@ const HELD = [
   task(`${UP}\nlet later = async move { ${WAIT} };\nif ready { later.await; }\napp.look();`),
   task(`${UP}\nlet later = async move { ${WAIT} };\nif ready { drop(app); later.await; return; }\nlater.await;\napp.look();`),
   task(`${UP}\nlet later = async move { ${WAIT} };\nif ready { let later = other(); later.await; }\nlater.await;`),
+  task(`let app = async move { weak.upgrade() }.await;\n${WAIT}`),
+  task(`${UP}\nlet app = async move { if ready { return app; } app }.await;\n${WAIT}`),
+  task(`${UP}\nmatch app { ref seen => seen.look() }\n${WAIT}`),
+  task(`${UP}\nconsume(app, sleep(WAIT).await);`),
+  task(`consume((weak.upgrade(), sleep(WAIT).await));`),
+  task(`${UP}\nconsume([app, sleep(WAIT).await]);`),
+  task(`${UP}\nlet card = Card { app, seen: sleep(WAIT).await };`),
+  task(`${UP}\nlet given = Some(app).or(sleep(WAIT).await);`),
+  task(`${UP}\nlet ref seen = app;\n${WAIT}`),
+  task(`${UP}\nfor one in [app] { ${WAIT} one.look(); }`),
+  task(`${UP}\nfor tab in tabs { ${WAIT} }`),
+  task(`${UP}\nlet mut later = Box::pin(async move { ${WAIT} app.look(); });\nlater.as_mut().await;`),
+  task(`${UP}\nlet mut kept = Vec::new();\nkept.push(app);\n${WAIT}`),
+  task(`${UP}\nlet names = tabs.map(|tab| { if tab.closed { return None; } Some(tab) });\n${WAIT}`),
+  task(`${UP}\n'scope: { if ready { break 'scope; } look(); }\n${WAIT}`),
+  task(`let app = 'found: { if ready { break 'found weak.upgrade(); } None };\n${WAIT}`),
+  task(`let app = loop { if let Some(app) = weak.upgrade() { break app; } };\n${WAIT}`),
+  task(`${UP}\nlet later = async { ${WAIT} app.look(); };\nlater.await;`),
   task(`let mut app = None;\nloop {\n${WAIT}\napp = weak.upgrade();\n}`),
 ];
 const LET_GO = [
@@ -100,6 +115,16 @@ const LET_GO = [
   around(`self.spawn(async move { ${WAIT} view.app.look(); show(Card { app: 1 }); });`),
   around(`let other = app.clone();\nlet other = other.weak();\nself.spawn(async move { ${WAIT} other.upgrade(); });`),
   task(`${UP}\nlet later = async move { drop(app); ${WAIT} };\nlater.await;`),
+  task(`${UP}\nlet later = async { drop(app); ${WAIT} };\nlater.await;`),
+  task(`${UP}\nasync { drop(app); }.await;\n${WAIT}`),
+  task(`${UP}\nlet mut later = Box::pin(async move { drop(app); ${WAIT} });\nlater.as_mut().await;`),
+  task(`${UP}\nlet mut later = Box::pin(async move { drop(app); ${WAIT} });\n(&mut later).await;`),
+  task(`${UP}\nfor one in [app] { one.look(); }\n${WAIT}`),
+  task(`${UP}\n'scope: { drop(app); if ready { break 'scope; } look(); }\n${WAIT}`),
+  task(`${UP}\nconsume(app, ready);\n${WAIT}`),
+  task(`${UP}\nlet names = tabs.map(|tab| { drop(tab); 1 });\ndrop(app);\n${WAIT}`),
+  task(`loop {\nlet Some(app) = weak.upgrade() else { return };\napp.look();\ndrop(app);\nselect(moved, timer(left)).await;\n}`),
+  task(`let Some(mut app) = weak.upgrade() else { return };\nloop {\napp.look();\ndrop(app);\n${WAIT}\nlet Some(again) = weak.upgrade() else { return };\napp = again;\n}`),
   task(`${UP}\nlet weak = app.weak();\nlet later = async move { ${WAIT} weak.upgrade(); };\ndrop(app);\nlater.await;`),
   task(`${UP}\nlet later = async move { ${WAIT} };\nif ready { let later = other(); later.await; }`),
   task(`${UP}\nlet later = async move { ${WAIT} };\nspawn(later);`),
@@ -127,7 +152,7 @@ function generated(count) {
   };
   const holds = ({ all }) => all.some((one) => one.live && one.strong);
   const steps = (scope, most) => Array.from({ length: roll(most) }, () => {
-    const [to, from, kind] = [anyName(), anyName(), roll(8)];
+    const [to, from, kind] = [anyName(), anyName(), roll(12)];
     const source = scope.named[from]?.live ? scope.named[from] : null;
     const bind = (strong, value) => {
       scope.all.push((scope.named[to] = { strong, live: true }));
@@ -136,11 +161,18 @@ function generated(count) {
     if (kind === 0) return bind(true, "weak.upgrade().unwrap()");
     if (kind === 1) return bind(false, "weak.upgrade().map(|app| app.ready())");
     if (kind === 2) return bind(true, "match weak.upgrade() { Some(app) => { app } None => return }");
+    if (kind === 8) return "let count = tabs.map(|tab| { if tab.closed { return 1; } 2 });";
     if (!source) return "look();";
     if (kind === 3) return bind(source.strong, `${from}.clone()`);
     if (kind === 4) return source.strong ? bind(false, `${from}.weak()`) : "look();";
     if (kind === 5) return `let _ = ${from};`;
+    if (kind === 9) return `match ${from} { ref seen => seen.look() }`;
     source.live = false;
+    if (kind === 10) return bind(source.strong, `async move { ${from} }.await`);
+    if (kind === 11) {
+      const made = bind(source.strong, "Vec::new()");
+      return to === from ? made.replace("Vec::new()", from) : `${made} ${to}.push(${from});`;
+    }
     return kind === 6 ? bind(source.strong, from) : `drop(${from});`;
   });
   return Array.from({ length: count }, () => {
@@ -152,11 +184,15 @@ function generated(count) {
     const mine = used.filter((name) => name !== own || dropped.includes(name));
     const inside = mine.some((name) => scope.named[name].strong && !dropped.includes(name));
     const body = [...dropped.map((name) => `drop(${name});`), own ? `let ${own} = 1;` : "", WAIT, ...used.filter((name) => !dropped.includes(name)).map((name) => `${name}.look();`)].join(" ");
-    const shape = roll(5);
+    const shape = roll(6);
+    if (shape === 5) {
+      const given = NAMES.filter((name) => scope.named[name]?.live && roll(2));
+      return { code: task([...lines, `consume(${[...given, "sleep(WAIT).await"].join(", ")});`].join("\n")), want: holds(scope) };
+    }
     if (shape === 0) return { code: task([...lines, WAIT].join("\n")), want: holds(scope) };
     if (shape === 1) return { code: task([...lines, `spawn(async move { ${body} });`].join("\n")), want: inside };
     for (const name of mine) scope.named[name].live = false;
-    if (shape === 2) return { code: task([...lines, `async move { ${body} }.await;`].join("\n")), want: inside || holds(scope) };
+    if (shape === 2) return { code: task([...lines, `${roll(2) ? "async move" : "async"} { ${body} }.await;`].join("\n")), want: inside || holds(scope) };
     lines.push(`let later = async move { ${body} };`);
     if (shape === 3) return { code: task([...lines, ...steps(scope, 4), "spawn(later);"].join("\n")), want: inside };
     const early = copy(scope);
