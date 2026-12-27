@@ -116,15 +116,20 @@ def unpacking():
 
 def clearing():
     aborting = threading.Event()
+    wait = store.concurrent.futures.wait
+
+    def announced_wait(*args, **kwargs):
+        busy.set()
+        return wait(*args, **kwargs)
 
     def write_late(unpacker):
-        busy.set()
-        aborting.wait(30)
+        aborting.wait()
         time.sleep(1)
         (unpacker.root / "late").write_text("late")
         print("worker ended", flush=True)
 
     unpacker = unpacker_running(write_late)
+    store.concurrent.futures.wait = announced_wait
     try:
         unpacker.finish()
     except KeyboardInterrupt:
@@ -1716,7 +1721,7 @@ class FetchTreeFallbackTest(ArtifactStoreTestBase):
             for path in sorted(CI.glob("*.py"))
             for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "join"
-            and (not node.args or isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, (int, float)))
+            and len(node.args) <= 1 and not isinstance(node.func.value, ast.Constant) and ast.unparse(node.func.value) != "os.path"
         ]
         self.assertEqual(joins, [], "wait for a future instead: a Ctrl-C in Thread.join marks a running thread as ended (#17954)")
 
