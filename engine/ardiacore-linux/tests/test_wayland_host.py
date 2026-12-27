@@ -356,11 +356,11 @@ int main() {
             'void WaylandHostedWindow::ExpectCommit(', 'void WaylandHostedWindow::NoteCommitted(',
             'void WaylandHostedWindow::ClipRootSurface(', 'bool CutToWholeUnits('))
         surface = added_lines(text, 'ui/ozone/platform/wayland/host/wayland_surface.cc')
-        self.assertRegex(surface, r'if \(!crop\.IsEmpty\(\) &&\s*CutToWholeUnits\(')
-        self.assertEqual(len(re.findall(r'src_to_set\[[0-3]\] =\s*wl_fixed_from_int\(', surface)), 4)
+        request = surface[surface.index('  if (!crop.IsEmpty() &&'):]
+        request = request[:request.index('\n  }\n') + 4]
         reapply = added_lines(text, 'ui/ozone/platform/wayland/host/wayland_surface.h')
         fixture = (ROOT / 'tests/fixtures/hosted_page_crop.cc').read_text()
-        source = fixture.replace('PATCHED_REAPPLY_CROP', reapply).replace('PATCHED_FUNCTIONS', functions)
+        source = fixture.replace('PATCHED_REAPPLY_CROP', reapply).replace('PATCHED_FUNCTIONS', functions).replace('PATCHED_REQUEST', request)
         self.assertNotIn('PATCHED_', source)
         with tempfile.TemporaryDirectory() as folder:
             path = pathlib.Path(folder) / 'hosted_page_crop.cc'

@@ -32,6 +32,7 @@ struct SizeF {
 Size ScaleToRoundedSize(const Size& size, float x, float y) {
   return {static_cast<int>(std::lround(size.w * x)), static_cast<int>(std::lround(size.h * y))};
 }
+SizeF ScaleSize(const SizeF& size, float by) { return {size.w * by, size.h * by}; }
 struct Rect {
   int l = 0, t = 0, w = 0, h = 0;
   Rect() = default;
@@ -382,6 +383,82 @@ void WithoutAViewportNothingIsCut() {
   Expect(window, 1000, 800);
 }
 
+using wl_fixed_t = int32_t;
+wl_fixed_t wl_fixed_from_int(int value) { return value * 256; }
+wl_fixed_t wl_fixed_from_double(double value) {
+  return static_cast<wl_fixed_t>(std::lround(value * 256));
+}
+
+struct Request {
+  wl_fixed_t source[4];
+  float destination[2] = {-1, -1};
+};
+
+struct SurfaceState {
+  float scale;
+};
+float GetWaylandScale(const SurfaceState& state) { return state.scale; }
+
+Request Ask(const gfx::SizeF& buffer_px, const gfx::RectF& crop, gfx::SizeF viewport_px,
+            const SurfaceState& pending_state_) {
+  const gfx::SizeF bounds =
+      viewport_px.IsEmpty() ? ScaleSize(buffer_px, 1.f / GetWaylandScale(pending_state_)) : buffer_px;
+  gfx::RectF viewport_src_dip(crop.x() * bounds.width(), crop.y() * bounds.height(),
+                              crop.width() * bounds.width(), crop.height() * bounds.height());
+  Request request;
+  wl_fixed_t* src_to_set = request.source;
+  src_to_set[0] = wl_fixed_from_double(viewport_src_dip.x());
+  src_to_set[1] = wl_fixed_from_double(viewport_src_dip.y());
+  src_to_set[2] = wl_fixed_from_double(viewport_src_dip.width());
+  src_to_set[3] = wl_fixed_from_double(viewport_src_dip.height());
+PATCHED_REQUEST
+  const gfx::SizeF shown = viewport_px.IsEmpty()
+                               ? viewport_src_dip.size()
+                               : gfx::ScaleSize(viewport_px, 1.f / GetWaylandScale(pending_state_));
+  if (shown != viewport_src_dip.size()) {
+    request.destination[0] = shown.width();
+    request.destination[1] = shown.height();
+  }
+  return request;
+}
+
+void EveryRequestForACutIsOneWaylandAccepts() {
+  int unscaled = 0, scaled = 0;
+  for (float scale : {1.f, 1.25f, 1.5f, 1.75f, 2.f, 3.f}) {
+    for (bool sized : {true, false}) {
+      for (float width = 1; width <= 701; width += 3.078125f) {
+        const gfx::SizeF buffer(701 * scale, 841 * scale);
+        const gfx::RectF crop((701 - width) / 701, 0, width / 701, 700.5f / 841);
+        const gfx::SizeF cut(buffer.width() * crop.width(), buffer.height() * crop.height());
+        const Request request = Ask(buffer, crop, sized ? cut : gfx::SizeF(), {scale});
+        const float sent_width = request.source[2] / 256.f, sent_height = request.source[3] / 256.f;
+        const float units = sized ? scale : 1.f;
+        if (request.destination[0] < 0) {
+          ++unscaled;
+          assert(request.destination[1] < 0 && "both sides of the destination are unset together");
+          for (wl_fixed_t side : request.source) {
+            assert(side % 256 == 0 && side >= 0 && "without a destination only whole units are accepted");
+          }
+          assert(units == 1 && "a cut in buffer pixels needs a destination on a scaled screen");
+          assert(sent_width >= 1 && sent_width <= width + 0.02f && width - sent_width < 1 &&
+                 700.5f - sent_height < 1 && "at most one unit is lost");
+        } else {
+          ++scaled;
+          assert(units != 1 && "a page that isn't scaled needs no destination");
+          assert(std::abs(request.destination[0] - width) < 0.01f &&
+                 std::abs(request.destination[1] - 700.5f) < 0.01f && "the page shows at its own size");
+          assert(std::abs(sent_width - cut.width()) < 0.01f &&
+                 std::abs(sent_height - cut.height()) < 0.01f && "a scaled cut stays exact");
+        }
+        assert(request.source[0] + request.source[2] <=
+                   wl_fixed_from_double(buffer.width() / (sized ? 1.f : scale)) + 1 &&
+               "a cut past the buffer is refused");
+      }
+    }
+  }
+  assert(unscaled > 1000 && scaled > 1000);
+}
+
 void APageThatStillShowsItsOldBufferAfterItsSizeChanged() {
   for (int before = 690; before <= 710; ++before) {
     for (int after : {346, 347, 350, 351, 500}) {
@@ -450,5 +527,6 @@ int main() {
   APageThatStillShowsItsOldBufferAfterItsSizeChanged();
   APaneThatOpensOverAPageDrawnForItsOldSize();
   AnUnscaledCutIsAlwaysWholeAndInsideTheBuffer();
+  EveryRequestForACutIsOneWaylandAccepts();
   std::cout << "ok\n";
 }
