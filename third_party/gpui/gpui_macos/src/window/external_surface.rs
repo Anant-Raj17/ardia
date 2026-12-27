@@ -50,7 +50,7 @@ impl CaContextHost {
     }
 }
 
-impl PlatformExternalSurface for CaContextHost {
+unsafe impl PlatformExternalSurface for CaContextHost {
     fn native_view(&self) -> NonNull<c_void> {
         NonNull::from(&*self.view).cast()
     }

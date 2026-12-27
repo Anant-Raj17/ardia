@@ -24,7 +24,11 @@ pub struct ExternalSurface {
 
 impl ExternalSurface {
     pub fn is_valid(&self) -> bool {
-        self.size.width.0 > 0 && self.size.height.0 > 0 && self.scale.is_finite() && self.scale > 0.
+        let logical = self.logical_size();
+        self.scale.is_finite()
+            && [logical.width, logical.height]
+                .iter()
+                .all(|side| side.0.is_finite() && side.0 > 0.)
     }
 
     pub fn logical_size(&self) -> Size<Pixels> {
@@ -39,7 +43,10 @@ pub struct ExternalSurfaceFrame {
     pub surface: ExternalSurface,
 }
 
-pub trait PlatformExternalSurface {
+/// # Safety
+///
+/// `native_view` must be a live view this platform can attach, in no other hierarchy, while the host lives.
+pub unsafe trait PlatformExternalSurface {
     fn native_view(&self) -> NonNull<c_void>;
 
     /// # Safety
@@ -91,14 +98,12 @@ impl ExternalSurfaceSlot {
         Ok(true)
     }
 
-    pub fn advance(&mut self, generation: u64) -> bool {
-        if generation <= self.generation {
-            return false;
+    pub fn advance(&mut self, generation: u64) {
+        if generation > self.generation {
+            self.generation = generation;
+            self.sequence = None;
+            self.detach();
         }
-        self.generation = generation;
-        self.sequence = None;
-        self.detach();
-        true
     }
 
     pub fn close(&mut self) {
@@ -152,8 +157,8 @@ impl ExternalSurfaceView {
         unsafe { self.slot.borrow_mut().present(frame) }
     }
 
-    pub fn advance(&self, generation: u64) -> bool {
-        self.slot.borrow_mut().advance(generation)
+    pub fn advance(&self, generation: u64) {
+        self.slot.borrow_mut().advance(generation);
     }
 
     pub fn close(&self) {
@@ -167,7 +172,8 @@ mod tests {
     use crate::{self as gpui, Empty, TestAppContext, size};
     use std::cell::Cell;
 
-    const REFUSED_SEQUENCE: u64 = 3;
+    const REFUSED_SEQUENCE: u64 = 2;
+    const LAST_SEQUENCE: u64 = 3;
 
     #[derive(Default)]
     struct RecordingHost {
@@ -175,7 +181,7 @@ mod tests {
         clears: Cell<usize>,
     }
 
-    impl PlatformExternalSurface for RecordingHost {
+    unsafe impl PlatformExternalSurface for RecordingHost {
         fn native_view(&self) -> NonNull<c_void> {
             NonNull::dangling()
         }
@@ -242,8 +248,13 @@ mod tests {
                 } if *generation == newest => Some(*sequence),
                 _ => None,
             })
-            .take_while(|sequence| *sequence != REFUSED_SEQUENCE)
-            .max()
+            .scan(0, |highest, sequence| {
+                let accepted = sequence > *highest;
+                *highest = sequence.max(*highest);
+                Some((accepted && sequence != REFUSED_SEQUENCE).then_some(sequence))
+            })
+            .flatten()
+            .last()
             .map(|sequence| frame(newest, sequence).surface)
     }
 
@@ -252,7 +263,7 @@ mod tests {
         let mut steps = vec![Step::Close];
         steps.extend((1..3).map(|generation| Step::Advance { generation }));
         for generation in 0..3 {
-            steps.extend((1..=REFUSED_SEQUENCE).map(|sequence| Step::Present {
+            steps.extend((1..=LAST_SEQUENCE).map(|sequence| Step::Present {
                 generation,
                 sequence,
             }));
@@ -299,7 +310,15 @@ mod tests {
         let mut slot = ExternalSurfaceSlot::new(host.clone());
         assert!(present(&mut slot, &frame(1, 1)).unwrap());
         let shown = host.shown.get();
-        for (sequence, width, scale) in [(4, 0, 2.), (5, -1, 2.), (6, 8, 0.), (7, 8, f32::NAN)] {
+        for (sequence, width, scale) in [
+            (4, 0, 2.),
+            (5, -1, 2.),
+            (6, 8, 0.),
+            (7, 8, -1.),
+            (8, 8, f32::NAN),
+            (9, 8, f32::INFINITY),
+            (10, 800, f32::MIN_POSITIVE),
+        ] {
             let mut broken = frame(1, sequence);
             broken.surface.size.width = DevicePixels(width);
             broken.surface.scale = scale;
@@ -324,7 +343,7 @@ mod tests {
             .unwrap();
         assert_eq!(platform_window.attached_native_view_count(), 1);
         assert!(unsafe { view.present(&frame(1, 1)) }.unwrap());
-        assert!(view.advance(2));
+        view.advance(2);
         assert_eq!(host.shown.get(), None);
         assert!(unsafe { view.present(&frame(2, 1)) }.unwrap());
 
