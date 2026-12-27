@@ -279,6 +279,7 @@ cancels stops the operation as `refused` and closes the tabs it had opened befor
 the reply, so it can still cancel (close) a tab the reply listed. The first failure stops the batch; the
 operations before it stay (no rollback: each was the user's own complete action). Batches never interleave: a
 second `apply` waits for the first. Turning control off stops a running batch before its next operation.
+That means the operations: a reply that waits for a page (below) may already show what a later batch changed.
 
 Reply: `{"ok", "applied", "results": [{"op", "tabs"?, "group"?, "label"?, "icon"?, "outcomes"?}], "error"?: {"index", "code",
 "message"}, "tabs": [tab], "groups": [group without items, with "tabs"], "windows": [{"id", "activeTab"}]}`: every tab
@@ -286,6 +287,11 @@ and group an operation named or made, as they ended up, and the shown tab of eve
 operation's result also has the group's `label` and `icon` (for `group.ungroup`, `close` and `delete`, as they were
 before it went), so the CLI prints `created group 💼 Work (g-…) with 4 tabs`. A failed operation is a normal reply
 with `ok: false`; only a request that fails the up-front check is an `error` reply.
+
+`tab.activate` on a pinned tab whose page is in another window brings the page over. Its result's `tabs` then names the
+one tab that has the page, which can be another id than the one sent, and `$N` means that tab; the reply's `tabs` and
+`windows` list both sides of the move. The reply waits for such moves, at most 1 s for the whole batch. When control is
+turned off during that wait, the reply shows everything as it was right after the operations.
 
 Ids may be `$N` (N less than the operation's own index): what operation N made, its group in a group field, its
 tabs in a tab field (one tab where only one fits). A group field (`group`, `parent`) also takes a group's name, as a
