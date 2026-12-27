@@ -34,10 +34,24 @@ jobs:
             /scripts/windows/engine/inputs/Ardia.ico
       - name: Tools
         shell: bash
+        env:
+          FFMPEG: https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.7z
+          FFMPEG_SHA256: 835b9a733445ba7a56a37a26cf7bde84e2f3ce7da2a8ec984276bb2abb1b922c
         run: |
-          for tool in zstd:zstandard ffmpeg:ffmpeg; do
-            command -v "${tool%%:*}" >/dev/null || choco install -y "${tool##*:}" --no-progress --limit-output
-          done
+          install() { choco install -y "$1" --no-progress --limit-output; }
+          command -v zstd >/dev/null || install zstandard
+          if ! command -v ffmpeg >/dev/null; then
+            cd "$RUNNER_TEMP"
+            if curl -fsSL --retry 3 --connect-timeout 10 --max-time 60 -o ffmpeg.7z "$FFMPEG"; then
+              echo "$FFMPEG_SHA256  ffmpeg.7z" | sha256sum -c
+              7z e -y -bso0 -otools ffmpeg.7z '*/bin/ffmpeg.exe'
+              tools/ffmpeg.exe -version | sed -n 1p
+              cygpath -w "$PWD/tools" >> "$GITHUB_PATH"
+            else
+              echo "::warning::$FFMPEG didn't download, so Chocolatey installs ffmpeg"
+              install ffmpeg
+            fi
+          fi
           echo "/c/ProgramData/chocolatey/bin" >> "$GITHUB_PATH"
       - name: Ardia and its engine
         shell: pwsh

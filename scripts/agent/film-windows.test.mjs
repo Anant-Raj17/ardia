@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -282,4 +283,43 @@ test("the driver works out an extension's id from its key as Chromium does", { s
   const made = driver.slice(driver.indexOf("function Get-UnpackedId"), driver.indexOf("function Confirm-Extension"));
   const done = spawnSync("pwsh", ["-NoProfile", "-Command", `${made}; Get-UnpackedId '${settings}'`], { encoding: "utf8" });
   assert.equal(done.stdout.trim(), "bnjeokpoejhioagiokhkhmdogkhbnbki", done.stderr);
+});
+
+test("a Windows film gets one checked ffmpeg, falls back to Chocolatey without it, and never runs an altered one", { skip: windows && "drives bash stubs" }, (t) => {
+  const step = workflow.match(/ {6}- name: Tools\n[^]*?\n {8}run: \|\n((?: {10}.*\n)+)/);
+  const [, address] = step[0].match(/^ {10}FFMPEG: (\S+)$/m);
+  const [, pinned] = step[0].match(/^ {10}FFMPEG_SHA256: ([0-9a-f]{64})$/m);
+  assert.match(address, /\/releases\/download\/\d+\.\d+\/ffmpeg-\d+\.\d+-/, "one version, not the newest");
+  assert.ok(pinned);
+  const run = ({ content = "archive", has = "", offline = false } = {}) => {
+    const dir = scratch(t);
+    const stub = (name, body) => writeFileSync(join(dir, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
+    stub("curl", offline ? "exit 6" : `while [ "$1" != -o ]; do shift; done; printf %s "${content}" > "$2"; echo "curl $3" >> "${dir}/log"`);
+    stub("sha256sum", 'exec shasum -a 256 "$@"');
+    stub("7z", `echo "7z" >> "${dir}/log"; mkdir -p tools; printf '#!/bin/bash\\necho ffmpeg version\\n' > tools/ffmpeg.exe; chmod +x tools/ffmpeg.exe`);
+    stub("cygpath", 'echo "$2"');
+    stub("choco", `echo "choco $3" >> "${dir}/log"`);
+    for (const name of has.split(" ").filter(Boolean)) stub(name, "exit 0");
+    for (const name of ["bash", "cat", "chmod", "mkdir", "perl", "sed", "shasum"]) symlinkSync(spawnSync("bash", ["-c", `type -P ${name}`], { encoding: "utf8" }).stdout.trim(), join(dir, name));
+    writeFileSync(join(dir, "log"), "");
+    writeFileSync(join(dir, "path"), "");
+    const ran = spawnSync("/bin/bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", step[1].replace(/^ {10}/gm, "")], {
+      cwd: dir,
+      encoding: "utf8",
+      env: { PATH: dir, RUNNER_TEMP: dir, GITHUB_PATH: join(dir, "path"), FFMPEG: address, FFMPEG_SHA256: createHash("sha256").update("archive").digest("hex") },
+    });
+    const lines = (name) => readFileSync(join(dir, name), "utf8").trim().split("\n").filter(Boolean);
+    return { status: ran.status, said: ran.stdout + ran.stderr, log: lines("log"), path: lines("path").map((line) => line.replace(realpathSync(dir), "TEMP").replace(dir, "TEMP")) };
+  };
+  const chocolatey = "/c/ProgramData/chocolatey/bin";
+  const fresh = run({ has: "zstd" });
+  assert.deepEqual([fresh.status, fresh.log, fresh.path], [0, [`curl ${address}`, "7z"], ["TEMP/tools", chocolatey]], fresh.said);
+  const altered = run({ has: "zstd", content: "altered" });
+  assert.notEqual(altered.status, 0);
+  assert.deepEqual([altered.log, altered.path], [[`curl ${address}`], []], "it isn't even unpacked");
+  const offline = run({ has: "zstd", offline: true });
+  assert.deepEqual([offline.status, offline.log, offline.path], [0, ["choco ffmpeg"], [chocolatey]], offline.said);
+  assert.match(offline.said, /::warning::/);
+  assert.deepEqual(run({ has: "zstd ffmpeg" }).log, [], "nothing to do once the runner has both");
+  assert.deepEqual(run({ has: "ffmpeg" }).log, ["choco zstandard"]);
 });
