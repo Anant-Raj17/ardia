@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 import unittest
 
 
@@ -43,11 +44,12 @@ def outcome(name):
 
 def work(folder, limit):
     sys.path.insert(0, folder)
-    replies = os.fdopen(os.dup(1), "w")
+    asked, replies = os.fdopen(os.dup(0)), os.fdopen(os.dup(1), "w")
+    os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
     log = open(f"{tempfile.gettempdir()}.log", "wb", buffering=0)
     os.dup2(log.fileno(), 1)
     os.dup2(log.fileno(), 2)
-    while name := sys.stdin.readline().strip():
+    while name := asked.readline().strip():
         log.seek(0)
         log.truncate()
         faulthandler.dump_traceback_later(limit, exit=True, file=log)
@@ -80,10 +82,11 @@ class Worker:
         return status, detail, time.monotonic() - self.started
 
     def close(self):
+        self.process.kill()
+        self.process.wait()
+        self.process.stdout.close()
         with contextlib.suppress(BrokenPipeError):
             self.process.stdin.close()
-        self.process.stdout.close()
-        self.process.wait()
 
 
 def run(folder, names, workers, limit, scratch):
@@ -120,7 +123,12 @@ def main():
         p.error("--workers and --limit must be positive")
     folder = os.path.abspath(a.folder)
     if a.worker:
-        return work(folder, a.limit)
+        try:
+            work(folder, a.limit)
+        except BaseException:
+            traceback.print_exc()
+            os._exit(1)
+        os._exit(0)
     started = time.monotonic()
     loader = unittest.TestLoader()
     names = list(each_test(loader.discover(folder)))

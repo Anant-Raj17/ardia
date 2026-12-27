@@ -14,7 +14,7 @@ sys.path.insert(0, str(CI))
 
 import parallel_tests  # noqa: E402
 
-HEAD = "import os, pathlib, sys, tempfile, time, unittest\n"
+HEAD = "import os, pathlib, subprocess, sys, tempfile, threading, time, unittest\n"
 
 
 class RunnerTest(unittest.TestCase):
@@ -64,6 +64,21 @@ class RunnerTest(unittest.TestCase):
                      "passed, but is marked as an expected failure", "skipped 'not here'", "Ran 8 tests in", "FAILED (5)"):
             self.assertIn(text, out)
         self.assertNotIn("quiet", out)
+
+    def test_a_thread_left_running_or_an_interrupt_never_holds_up_the_report(self):
+        code, out = self.run_tests("""
+            class Sample(unittest.TestCase):
+                def test_a_leaves_a_thread(self):
+                    threading.Thread(target=time.sleep, args=(50,)).start()
+                def test_b_leaves_a_thread_and_is_interrupted(self):
+                    threading.Thread(target=time.sleep, args=(50,)).start()
+                    raise KeyboardInterrupt("stopped here")
+                def test_c_starts_a_command_that_reads_its_input(self):
+                    self.assertEqual(subprocess.run(["cat"], stdout=subprocess.PIPE).stdout, b"")
+            """, "--workers", "1")
+        self.assertEqual(code, 1, out)
+        self.assertEqual([status for _, status in self.statuses(out)], ["ok", "FAIL", "ok"], out)
+        self.assertIn("KeyboardInterrupt: stopped here", out)
 
     def test_tests_overlap_and_each_worker_has_its_own_temp_folder(self):
         code, out = self.run_tests("""
