@@ -727,3 +727,32 @@ fn a_clock_correction_survives_going_back_to_the_saved_state_and_a_relaunch() {
     assert_eq!(began(&relaunched), now + 15 * DAY);
     assert_eq!(relaunched.doc.lock().setup_at.unwrap(), now + 15 * DAY);
 }
+
+#[test]
+fn a_setup_time_ahead_of_the_clock_is_saved_as_now_and_waits_a_day_after_a_relaunch() {
+    use super::links::{app_scope_of, ready_to_pair};
+    const HOUR: i64 = 3_600_000;
+    let _quiet = ardia_telemetry::test_client::quiet_unless_counting();
+    let (data, _folder, fs, on) = set_up(RealFs.read_cap());
+    let now = ardia_state::store::now_ms();
+    let at = |wall: i64| Clocks { wall, passed: 0 };
+    {
+        let mut doc = on.doc.lock();
+        doc.joining = true;
+        doc.setup_at = Some(now + 120 * HOUR);
+    }
+    on.save();
+    app_scope_of(&mut on.doc.lock(), &mut super::Scopes::new(), at(now));
+    on.save();
+    drop(on);
+    for (hours, over) in [(1, false), (23, false), (25, true)] {
+        let relaunched = engine(data.path(), fs.clone());
+        let mut doc = relaunched.doc.lock().clone();
+        assert_eq!((doc.joining, doc.setup_at), (true, Some(now)), "{hours}");
+        let mut scopes = super::Scopes::new();
+        let clocks = at(now + hours * HOUR);
+        app_scope_of(&mut doc, &mut scopes, clocks);
+        let ready = ready_to_pair(&doc, &scopes[super::APP_SCOPE], clocks);
+        assert_eq!(ready, over, "{hours}");
+    }
+}
