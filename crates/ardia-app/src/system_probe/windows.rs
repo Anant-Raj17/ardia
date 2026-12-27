@@ -19,7 +19,7 @@ const WINDOWS_STARTUP_APPROVED_KEY: &str =
 const WINDOWS_RUN_VALUE: &str = "Ardia";
 
 pub fn settings_can_change_system() -> bool {
-    true
+    !is_login_item_isolated()
 }
 
 pub fn login_item_supported() -> bool {

@@ -12,7 +12,7 @@ pub use crate::platform::browser_settings::{
 };
 
 pub fn settings_can_change_system() -> bool {
-    !is_flatpak()
+    !is_flatpak() && !is_login_item_isolated()
 }
 
 pub fn login_item_supported() -> bool {

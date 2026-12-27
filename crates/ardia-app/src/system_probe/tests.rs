@@ -726,18 +726,32 @@ fn a_probe_that_crashed_drops_its_waiters_and_lets_the_next_one_answer() {
     assert_eq!(CRASHED.peek(|| 8, || {}), Some(7));
 }
 
-#[cfg(target_os = "linux")]
-#[test]
-fn a_flatpak_neither_offers_nor_counts_the_default_browser() {
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+fn assert_default_browser_is_left_out_with(name: &str, value: &str) {
     let inside = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
             "platform::browser_settings::settings_is_offered_the_default_browser_and_login_item_on_linux_and_windows",
         ])
-        .env("FLATPAK_ID", "dev.ardia.Ardia")
+        .env(name, value)
         .output()
         .unwrap();
     let said = String::from_utf8_lossy(&inside.stdout);
     assert!(inside.status.success(), "{said}");
     assert!(said.contains("1 passed"), "{said}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_flatpak_neither_offers_nor_counts_the_default_browser() {
+    assert_default_browser_is_left_out_with("FLATPAK_ID", "dev.ardia.Ardia");
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[test]
+fn a_scratch_instance_neither_offers_nor_counts_the_default_browser() {
+    assert_default_browser_is_left_out_with(
+        ardia_state::persistence::DATA_DIR_ENV,
+        "a-scratch-data-dir",
+    );
 }

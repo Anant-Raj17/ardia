@@ -32,6 +32,11 @@ pub fn make_default_browser(done: impl FnOnce() + Send + 'static) {
 fn settings_is_offered_the_default_browser_and_login_item_on_linux_and_windows() {
     use crate::system_probe::*;
 
+    assert_eq!(
+        settings_can_change_system(),
+        login_item_supported() && !is_login_item_isolated(),
+        "the row is offered only where its button works"
+    );
     let is_default = reprobe_default_browser();
     let probed = reprobe_login_item();
     assert!(default_browser_probed());
