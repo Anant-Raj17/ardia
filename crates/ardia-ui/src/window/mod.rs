@@ -260,9 +260,10 @@ pub const fn little_ardia_kind_on(
 }
 
 pub fn offers_keep_on_top_button(cx: &App) -> bool {
-    PlatformProfile::current()
-        .capabilities
-        .keeps_windows_on_top(cx.compositor_name() == WAYLAND_COMPOSITOR)
+    offers_keep_on_top_button_on(
+        PlatformProfile::current().platform,
+        cx.compositor_name() == WAYLAND_COMPOSITOR,
+    )
 }
 
 pub const fn offers_keep_on_top_button_on(
