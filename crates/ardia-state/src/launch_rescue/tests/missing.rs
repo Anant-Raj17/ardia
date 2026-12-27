@@ -156,6 +156,110 @@ fn a_session_set_aside_after_the_newest_copy_still_comes_back() {
     }
 }
 
+fn session_on(page: &str) -> Value {
+    let fresh = BrowserState::from_session(
+        crate::persistence::session::SessionData::fresh(LoadOptions::default()),
+        now_ms(),
+    );
+    let action = crate::actions::Action::OpenWindow {
+        kind: crate::windows::WindowKind::Main,
+        profile: None,
+        url: Some(format!("https://{page}.example/")),
+        frame: None,
+    };
+    let ids = crate::ids::IdGen::with_launch(page);
+    let (state, _) = fresh.reduce(action, now_ms(), &ids).unwrap();
+    serde_json::from_str(&state.session_json()).unwrap()
+}
+
+fn in_part(mut session: Value) -> Value {
+    session["tabs"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": 5}));
+    session
+}
+
+fn put_copy(dir: &DataDir, number: usize, hours: i64, session: &str) {
+    let at = now_ms() + hours * 3_600_000;
+    let copy = format!("{{\"backupAt\":{at},\"session\":{session}}}");
+    dir.write_atomic(&format!("{DAILY_BACKUP}{number}.json"), copy.as_bytes())
+        .unwrap();
+}
+
+fn put_aside_hours_ago(dir: &DataDir, hours: u64) {
+    let aside = put_aside(dir, STAMP, session_on("aside").to_string().as_bytes());
+    let made = SystemTime::now() - Duration::from_secs(hours * 3_600);
+    clock::folder_made(aside.parent().unwrap(), made);
+}
+
+#[test]
+fn a_set_aside_session_newer_than_the_copy_that_would_open_comes_back() {
+    let (_folder, dir) = data_dir();
+    put_copy(&dir, 1, -30, &session_on("older").to_string());
+    put_aside_hours_ago(&dir, 10);
+    put_copy(&dir, 2, -5, &in_part(session_on("newer")).to_string());
+    let opened = opened(&dir, UNFINISHED);
+    assert_eq!(opened.report.source, SessionSource::Primary);
+    let shown = addresses(&opened.store.snapshot());
+    assert_eq!(shown, ["https://aside.example/"]);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Copied {
+    No,
+    Whole,
+    InPart,
+    Damaged,
+}
+
+#[test]
+fn nothing_older_than_the_set_aside_session_opens_in_any_mix_of_two_copies() {
+    use Copied::{Damaged, InPart, No, Whole};
+    const ASIDE: i64 = -10;
+    const HOURS: [i64; 5] = [-40, -30, -5, -1, 3];
+    let pages = ["copy1", "copy2"].map(session_on);
+    let mut seen = [0; 3];
+    for index in 0..400 {
+        let copy = |place: usize| {
+            let pick = index / [1, 20][place] % 20;
+            (HOURS[pick % 5], [No, Whole, InPart, Damaged][pick / 5])
+        };
+        let copies = [copy(0), copy(1)];
+        let (_folder, dir) = data_dir();
+        for (place, (hours, copied)) in copies.into_iter().enumerate() {
+            let session = match copied {
+                No => continue,
+                Whole => pages[place].to_string(),
+                InPart => in_part(pages[place].clone()).to_string(),
+                Damaged => "{ cut".to_owned(),
+            };
+            put_copy(&dir, place + 1, hours, &session);
+        }
+        put_aside_hours_ago(&dir, ASIDE.unsigned_abs());
+        let opened = opened(&dir, UNFINISHED);
+        let shown = addresses(&opened.store.snapshot());
+        let case = format!("{copies:?}: {shown:?}");
+        let proves = |place: usize| {
+            let (hours, copied) = copies[place];
+            matches!(copied, Whole | InPart) && hours > ASIDE && hours <= 0
+        };
+        let first = |wanted: Copied| {
+            let found = (0..2).filter(|place| copies[*place].1 == wanted);
+            found.max_by_key(|place| (copies[*place].0, *place))
+        };
+        let chosen = first(Whole).or_else(|| first(InPart));
+        let known_newer = chosen.filter(|place| match copies[*place].0 {
+            hours if hours <= 0 => proves(*place),
+            _ => *place == 1 && proves(0),
+        });
+        let expected = known_newer.map_or("aside", |place| ["copy1", "copy2"][place]);
+        assert_eq!(shown, [format!("https://{expected}.example/")], "{case}");
+        seen[known_newer.unwrap_or(2)] += 1;
+    }
+    assert!(seen.iter().all(|times| *times > 0), "{seen:?}");
+}
+
 #[test]
 fn an_old_set_aside_session_comes_back_when_no_copy_can_be_used() {
     let (_folder, dir) = data_dir();

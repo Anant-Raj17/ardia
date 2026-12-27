@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
-use crate::persistence::session::missing::newest_copy_at;
+use crate::persistence::session::missing::opened_copy_is_from;
 use crate::persistence::session::{LoadOptions, LoadReport, SESSION, SessionFiles};
 use crate::persistence::{DataDir, Limits, PersistError};
 use crate::store::{BrowserStore, load_state, now_ms};
@@ -225,17 +225,22 @@ fn prepare_with(
     }
 }
 
-fn a_copy_is_newer_than_what_was_set_aside(dir: &DataDir, note: GuardNote) -> bool {
+fn a_copy_is_newer_than_what_was_set_aside(
+    dir: &DataDir,
+    options: LoadOptions,
+    note: GuardNote,
+) -> bool {
     if note.settled_before || dir.exists(SESSION) || dir.exists(TRIED) {
         return false;
     }
     let set_aside = set_aside_sessions(dir).into_iter().map(|one| one.made);
-    let copied = newest_copy_at(dir, now_ms()).and_then(|at| u64::try_from(at).ok());
-    let copied = copied.map(|at| UNIX_EPOCH + Duration::from_millis(at));
-    set_aside
-        .max()
-        .zip(copied)
-        .and_then(|(made, copied)| copied.duration_since(made).ok())
+    let Some(made) = set_aside.max() else {
+        return false;
+    };
+    let copied = opened_copy_is_from(dir, options, now_ms()).and_then(|at| u64::try_from(at).ok());
+    copied
+        .map(|at| UNIX_EPOCH + Duration::from_millis(at))
+        .and_then(|copied| copied.duration_since(made).ok())
         .is_some_and(|later| later > GUARD_HAS_SETTLED_AFTER)
 }
 
@@ -252,7 +257,7 @@ pub struct Opened {
 
 pub fn open(dir: DataDir, options: LoadOptions, note: Option<GuardNote>) -> io::Result<Opened> {
     let after_a_crash = note.is_some_and(|note| !note.settled_before);
-    let note = note.filter(|note| !a_copy_is_newer_than_what_was_set_aside(&dir, *note));
+    let note = note.filter(|note| !a_copy_is_newer_than_what_was_set_aside(&dir, options, *note));
     let options = LoadOptions {
         guard_took_session: note.is_some_and(|note| guard_took_the_session(&dir, note)),
         ..options
