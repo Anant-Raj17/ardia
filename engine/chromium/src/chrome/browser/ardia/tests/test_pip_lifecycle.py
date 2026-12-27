@@ -43,7 +43,8 @@ class PipLifecycleTests(unittest.TestCase):
             subprocess.run([compiler, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-I', directory,
                             str(tests / 'pip_fade.cc'), '-o', str(binary)], check=True)
             for control in ('play', 'replay', 'forward', 'seek', 'mute', 'back', 'close'):
-                for scenario in ('before-reset', 'during', 'held', 'reopen', 'player-gone'):
+                for scenario in ('before-reset', 'during', 'held', 'reopen', 'player-gone',
+                                 'tab-closed', 'tab-closed-during-fade'):
                     with self.subTest(control=control, scenario=scenario):
                         subprocess.run([str(binary), control, scenario], check=True, timeout=3)
 

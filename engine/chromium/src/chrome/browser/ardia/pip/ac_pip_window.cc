@@ -434,6 +434,9 @@ gfx::Rect ArdiaVideoOverlayWindow::CalculateAndUpdateWindowBounds() {
 void ArdiaVideoOverlayWindow::SetForcedTucking(bool tuck) {}
 
 void ArdiaVideoOverlayWindow::ShowInactive() {
+  if (IsClosed()) {
+    return;
+  }
   ac_hide_timer_.Stop();
   GetRootView()->SetCanProcessEventsWithinSubtree(true);
   ResetArdiaPictureInPictureFade(GetNativeWindow());
@@ -447,12 +450,23 @@ void ArdiaVideoOverlayWindow::ShowInactive() {
   SetOpacity(1.0f);
 }
 
-void ArdiaVideoOverlayWindow::Hide() {
+void ArdiaVideoOverlayWindow::StopInputAndSaveBounds() {
   GetRootView()->SetCanProcessEventsWithinSubtree(false);
   hide_controls_timer_.Stop();
   OnMouseCaptureLost();
   ReleaseCapture();
   SavePendingBounds();
+}
+
+void ArdiaVideoOverlayWindow::Close() {
+  ac_hide_timer_.Stop();
+  StopInputAndSaveBounds();
+  views::Widget::Hide();
+  VideoOverlayWindowViews::Close();
+}
+
+void ArdiaVideoOverlayWindow::Hide() {
+  StopInputAndSaveBounds();
   RemoveOverlayViewIfExists();
   if (fade_animator_) {
     fade_animator_->CancelAndReset();
