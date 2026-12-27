@@ -280,7 +280,9 @@ fn pump_socket(
         control,
         &|| ctx.alive(),
         &|payload| {
-            ctx.emit_waiting(MODULE, "message", payload, still_open);
+            if !ctx.emit(MODULE, "message", payload) {
+                ctx.emit_waiting(MODULE, "message", payload, still_open);
+            }
         },
     )
 }

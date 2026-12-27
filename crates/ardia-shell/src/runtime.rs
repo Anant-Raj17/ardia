@@ -80,14 +80,14 @@ impl EmitBudget {
         self: &Arc<Self>,
         bytes: usize,
         give_up: Instant,
-        keep_waiting: &dyn Fn() -> bool,
+        wanted: &dyn Fn() -> bool,
     ) -> Result<Held, Emitted> {
         if bytes > MAX_QUEUED_EMIT_BYTES {
             return Err(Emitted::TooLarge);
         }
         let mut queued = self.queued.lock();
         loop {
-            if self.closed.load(Ordering::Acquire) {
+            if self.closed.load(Ordering::Acquire) || !wanted() {
                 return Err(Emitted::Gone);
             }
             if Self::fits(*queued, bytes) {
@@ -96,9 +96,6 @@ impl EmitBudget {
                     budget: Arc::clone(self),
                     bytes,
                 });
-            }
-            if !keep_waiting() {
-                return Err(Emitted::Gone);
             }
             let now = Instant::now();
             if now >= give_up {
@@ -407,12 +404,12 @@ impl HostLink {
         event: &Arc<str>,
         payload: String,
         give_up: Instant,
-        keep_waiting: &dyn Fn() -> bool,
+        wanted: &dyn Fn() -> bool,
     ) -> Emitted {
         match self
             .queue
             .budget
-            .take_waiting(payload.len(), give_up, keep_waiting)
+            .take_waiting(payload.len(), give_up, wanted)
         {
             Ok(held) => self.send_emit(module, event, payload, held),
             Err(outcome) => outcome,

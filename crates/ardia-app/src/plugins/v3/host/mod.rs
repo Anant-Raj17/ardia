@@ -262,7 +262,7 @@ impl PluginCtx {
         module: &str,
         event: &str,
         payload: &Value,
-        keep_waiting: &dyn Fn() -> bool,
+        wanted: &dyn Fn() -> bool,
     ) -> bool {
         if !self.alive() {
             return false;
@@ -275,7 +275,7 @@ impl PluginCtx {
         let Some(emitter) = emitter else {
             return false;
         };
-        let wanted = || self.alive() && keep_waiting();
+        let wanted = || self.alive() && wanted();
         loop {
             match emitter.emit_waiting(payload, Instant::now() + STALL_NOTE, &wanted) {
                 Emitted::Sent => return true,

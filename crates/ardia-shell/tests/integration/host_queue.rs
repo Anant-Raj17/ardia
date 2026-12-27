@@ -202,6 +202,26 @@ fn queued_host_events_stay_inside_their_byte_budget_and_wait_for_room() {
 }
 
 #[test]
+fn an_event_nobody_wants_any_more_isnt_let_in_even_when_there_is_room() {
+    let now = Arc::new(Mutex::new(None));
+    let (runtime, gate, seen) = held_runtime(now);
+    hold_the_worker(&runtime, &gate);
+    let tick = runtime.emitter("ardia/probe", "tick").unwrap();
+    let until = Instant::now() + TIMEOUT;
+    assert_eq!(tick.emit_waiting(&json!(1), until, &|| true), Emitted::Sent);
+    let queued = runtime.queued_emit_bytes();
+    assert_eq!(
+        tick.emit_waiting(&json!(2), until, &|| false),
+        Emitted::Gone
+    );
+    assert_eq!(runtime.queued_emit_bytes(), queued);
+    gate.release.send(()).unwrap();
+    assert!(runtime.barrier(TIMEOUT));
+    assert_eq!(seen.lock().unwrap().len(), 1, "only the wanted event ran");
+    assert!(runtime.shutdown(TIMEOUT));
+}
+
+#[test]
 fn a_single_event_over_the_byte_budget_is_refused_even_on_an_empty_queue() {
     let now = Arc::new(Mutex::new(None));
     let (runtime, _gate, _) = held_runtime(now);
