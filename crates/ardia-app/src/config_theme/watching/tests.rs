@@ -262,11 +262,14 @@ fn save_every_way(setup: &str) {
             });
             seen("an edit of that file", &in_place);
         }
-        _ => seen("a folder made again", &|text| {
-            std::fs::remove_dir_all(&hooks).unwrap();
-            std::fs::create_dir(&hooks).unwrap();
-            in_place(text);
-        }),
+        _ => {
+            seen("a folder made again", &|text| {
+                std::fs::remove_dir_all(&hooks).unwrap();
+                std::fs::create_dir(&hooks).unwrap();
+                in_place(text);
+            });
+            seen("an edit in the folder made again", &in_place);
+        }
     }
     theme.stop();
 }
