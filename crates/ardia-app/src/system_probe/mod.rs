@@ -247,24 +247,30 @@ pub fn set_open_at_login_now(enabled: bool) -> bool {
 
 const DEFAULT_BROWSER_FRESH_FOR: Duration = Duration::from_secs(2);
 
-static DEFAULT_BROWSER: ProbeCache<bool> = ProbeCache::new(DEFAULT_BROWSER_FRESH_FOR);
+static DEFAULT_BROWSER: ProbeCache<Option<bool>> = ProbeCache::new(DEFAULT_BROWSER_FRESH_FOR);
+
+fn default_browser_status() -> Option<bool> {
+    settings_can_change_system().then(is_default_browser)
+}
 
 pub fn cached_default_browser(on_change: impl FnOnce() + Send + 'static) -> Option<bool> {
-    if !settings_can_change_system() {
-        return None;
-    }
-    DEFAULT_BROWSER.peek(is_default_browser, on_change)
+    DEFAULT_BROWSER
+        .peek(default_browser_status, on_change)
+        .flatten()
 }
 
 pub fn prewarm_default_browser_then(on_ready: impl FnOnce(bool) + Send + 'static) {
-    if !settings_can_change_system() {
-        return;
-    }
-    DEFAULT_BROWSER.prewarm_with(is_default_browser, on_ready);
+    DEFAULT_BROWSER.prewarm_with(default_browser_status, move |status| {
+        if let Some(is_default) = status {
+            on_ready(is_default);
+        }
+    });
 }
 
 pub fn reprobe_default_browser() -> bool {
-    DEFAULT_BROWSER.reprobe(is_default_browser)
+    DEFAULT_BROWSER
+        .reprobe(default_browser_status)
+        .unwrap_or(false)
 }
 
 #[cfg(test)]

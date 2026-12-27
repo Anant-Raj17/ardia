@@ -9,15 +9,13 @@ pub fn is_default_browser() -> bool {
 }
 
 pub fn make_default_browser(done: impl FnOnce() + Send + 'static) {
-    if crate::system_probe::is_login_item_isolated() {
-        log::info!("[system] a scratch instance leaves the default browser alone");
-        return done();
-    }
     let started = crate::counted::thread_under(
         "ardia-default-browser",
         crate::counted::token(),
         move || {
-            if !PlatformSystem.set_default_browser() {
+            if crate::system_probe::settings_can_change_system()
+                && !PlatformSystem.set_default_browser()
+            {
                 confirmed_default(&PlatformSystem);
             }
             done();
