@@ -1,8 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use ardia_state::actions::{Action, GroupPatch, NewTab, PageUpdate, ProfilePatch};
 use ardia_state::groups::pinned_group_members;
 use ardia_state::model::TabPin;
+use ardia_state::tabs::Tab;
 use ardia_state::{BrowserState, ProfileId, TabId, WindowId};
 
 use super::open_tabs::closed_open_tabs;
@@ -76,19 +78,62 @@ fn pages(s: &BrowserState) -> BTreeMap<String, Vec<String>> {
 
 fn shared_keys(s: &BrowserState) -> Vec<String> {
     let members = pinned_group_members(&s.groups);
-    let mut holders: BTreeMap<(&str, &str, &str), Vec<bool>> = BTreeMap::new();
+    let mut holders: BTreeMap<(&str, &str, &str), Vec<(bool, &str, Option<&str>)>> =
+        BTreeMap::new();
     for t in s.tabs.values() {
         let pinned = t.pin.is_some() || members.contains(&t.id);
+        let home = t.pinned_url.as_deref().filter(|_| pinned);
         let key = ("tab", t.profile_id.as_str(), t.pin_key());
-        holders.entry(key).or_default().push(pinned);
+        let holder = (pinned, t.window_id.as_str(), home);
+        holders.entry(key).or_default().push(holder);
     }
     for g in s.groups.values() {
         let key = ("group", g.profile_id.as_str(), g.pin_key());
-        holders.entry(key).or_default().push(g.pinned);
+        let holder = (g.pinned, g.window_id.as_str(), Some(g.name.as_str()));
+        holders.entry(key).or_default().push(holder);
     }
-    holders.retain(|_, pinned| pinned.len() > 1 && pinned.contains(&false));
-    let shown = |(key, pinned)| format!("{key:?} pinned {pinned:?}");
+    holders.retain(|_, holders| {
+        let windows: BTreeSet<&str> = holders.iter().map(|(_, window, _)| *window).collect();
+        let homes: BTreeSet<&str> = holders.iter().filter_map(|(.., home)| *home).collect();
+        let copies = holders.iter().all(|(pinned, ..)| *pinned)
+            && windows.len() == holders.len()
+            && homes.len() < 2;
+        holders.len() > 1 && !copies
+    });
+    let shown = |(key, holders)| format!("{key:?} {holders:?}");
     holders.into_iter().map(shown).collect()
+}
+
+#[test]
+fn the_check_tells_copies_of_one_pin_from_two_pins_with_one_key() {
+    let m = mac("pc-check");
+    let window = open_win(&m.store, &default_profile(), Some(OTHER));
+    let pin = |url: &str| {
+        let tab = open(&m, &window, url);
+        let pin = Some(TabPin::Row);
+        edit(
+            &m,
+            Action::SetPin {
+                tab: tab.clone(),
+                pin,
+            },
+        );
+        tab
+    };
+    let (mail, other) = (pin(MAIL), pin("https://news.example/"));
+    open_win(&m.store, &default_profile(), Some(OTHER));
+    let mut s = (*m.store.snapshot()).clone();
+    assert_eq!(shared_keys(&s), Vec::<String>::new(), "copies are fine");
+    let of_mail = |t: &&Arc<Tab>| t.window_id != window && t.pin_key() == mail.as_str();
+    let copy = s.tabs.values().find(of_mail).unwrap().id.clone();
+    let mut two = s.clone();
+    let tabs = Arc::make_mut(&mut two.tabs);
+    Arc::make_mut(tabs.get_mut(&other).unwrap()).pin_key = Some(mail.to_string());
+    assert_eq!(shared_keys(&two).len(), 1, "two pins in one window");
+    let tabs = Arc::make_mut(&mut s.tabs);
+    let copy = Arc::make_mut(tabs.get_mut(&copy).unwrap());
+    copy.pinned_url = Some("https://news.example/".into());
+    assert_eq!(shared_keys(&s).len(), 1, "two addresses");
 }
 
 #[test]

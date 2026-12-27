@@ -509,21 +509,29 @@ fn check_keys(state: &BrowserState) {
     let shares_tabs = state.settings.share_tabs_across_windows;
     let tabs = state.tabs.values().map(|t| {
         let pinned = t.pin.is_some() || members.contains(&t.id);
-        (("tab", &t.profile_id, t.pin_key()), pinned)
+        let home = t.pinned_url.clone().filter(|_| pinned);
+        let key = ("tab", &t.profile_id, t.pin_key());
+        (key, (pinned, &t.window_id, home))
     });
-    let folders = state
-        .groups
-        .values()
-        .map(|g| (("group", &g.profile_id, g.pin_key()), g.pinned));
-    let mut holders: HashMap<_, Vec<bool>> = HashMap::new();
-    for (key, pinned) in tabs.chain(folders) {
-        holders.entry(key).or_default().push(pinned);
+    let folders = state.groups.values().map(|g| {
+        let key = ("group", &g.profile_id, g.pin_key());
+        (key, (g.pinned, &g.window_id, Some(g.name.clone())))
+    });
+    let mut holders: HashMap<_, Vec<_>> = HashMap::new();
+    for (key, holder) in tabs.chain(folders) {
+        holders.entry(key).or_default().push(holder);
     }
-    for (key, pinned) in holders {
-        let copies = pinned.iter().all(|p| *p) || (shares_tabs && !pinned.contains(&true));
+    for (key, holders) in holders.into_iter().filter(|(_, h)| h.len() > 1) {
+        let pinned = holders.iter().filter(|(pinned, ..)| *pinned).count();
+        let alike = pinned == holders.len() || (shares_tabs && pinned == 0);
+        let windows: HashSet<_> = holders.iter().map(|(_, window, _)| window).collect();
+        let homes: HashSet<_> = holders
+            .iter()
+            .filter_map(|(.., home)| home.as_ref())
+            .collect();
         assert!(
-            pinned.len() < 2 || copies,
-            "different entries share a key: {key:?}, pinned {pinned:?}"
+            alike && windows.len() == holders.len() && homes.len() < 2,
+            "different entries share a key: {key:?}, {holders:?}"
         );
     }
 }
