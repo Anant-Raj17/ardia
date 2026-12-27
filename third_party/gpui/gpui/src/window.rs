@@ -91,7 +91,7 @@ mod visual_effect;
 pub use a11y::A11ySubtreeBuilder;
 pub use control_click::ControlClick;
 pub use external_surface::{
-    ExternalSurface, ExternalSurfaceFrame, ExternalSurfaceHandle, ExternalSurfaceSlot,
+    DmaBufPlane, ExternalSurface, ExternalSurfaceFrame, ExternalSurfaceHandle, ExternalSurfaceSlot,
     ExternalSurfaceView, PlatformExternalSurface,
 };
 pub use liquid_glass::{PaintGlassSurface, PaintLiquidGlass};
@@ -6137,6 +6137,11 @@ impl Window {
     pub fn modifiers(&self) -> Modifiers {
         crate::fast::dependencies::read_keys(self);
         self.modifiers
+    }
+
+    #[allow(missing_docs)]
+    pub fn live_modifiers(&self) -> Modifiers {
+        self.platform_window.live_modifiers()
     }
 
     #[allow(missing_docs)]
