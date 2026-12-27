@@ -35,6 +35,9 @@ test("the Rust workflow checks core-rs files that no crate names, each with the 
     "crates/shared/Cargo.toml": '[package]\nname = "shared"\nedition.workspace = true\n',
     "crates/table/Cargo.toml": '[package]\nname = "table"\nedition = { workspace = true }\n',
     "crates/newer/Cargo.toml": '[package]\nname = "newer"\nedition = "2024"\n\n[dependencies]\nserde = "1"\n',
+    "crates/indented/Cargo.toml": '  [ package ]\n  name = "indented"\n  edition = "2018" # not "2024"\n',
+    "crates/quoted/Cargo.toml": "[package]\nname = 'quoted'\nedition = '2024'\n",
+    "crates/spaced/Cargo.toml": '[package]\nname = "spaced"\n\tedition . workspace = true\n\n[package.metadata]\nedition = "2015"\n',
     "crates/silent/Cargo.toml": '[package]\nname = "silent"\nversion = "0.1.0"\n',
     "tests/boringssl/Cargo.toml": '[workspace]\nmembers = ["update"]\n',
     "tests/boringssl/update/Cargo.toml": '[package]\nname = "update"\nedition = "2018"\n',
@@ -44,12 +47,17 @@ test("the Rust workflow checks core-rs files that no crate names, each with the 
     "crates/shared/src/forgotten.rs": "2021",
     "crates/table/src/forgotten.rs": "2021",
     "crates/newer/src/deep/down/forgotten.rs": "2024",
+    "crates/indented/src/forgotten.rs": "2018",
+    "crates/quoted/src/forgotten.rs": "2024",
+    "crates/spaced/src/forgotten.rs": "2021",
     "crates/silent/src/forgotten.rs": "2015",
     "tests/boringssl/update/vectors.rs": "2018",
     "tests/boringssl/café.rs": "2021",
+    "tests/boringssl/update/two\nlines.rs": "2018",
     "forgotten.rs": "2021",
   };
   const files = Object.keys(editions);
+  const oneLine = (file) => file.replace("\n", " and ");
   write(`${core}/crates/shared/src/lib.rs`, "drift, which cargo fmt reports itself\n");
   tool("cargo", 'if [ "$1" = fmt ]; then echo "Formatting $PWD/crates/shared/src/lib.rs"; fi\nexit 0');
   tool("rustfmt", [
@@ -61,7 +69,7 @@ test("the Rust workflow checks core-rs files that no crate names, each with the 
   const git = (...args) => execFileSync("git", ["-C", join(root, "tree"), ...args]);
   git("init", "-q");
   const run = (drifted) => {
-    for (const file of files) write(`${core}/${file}`, `${file}${file === drifted ? " drift" : ""}\n`);
+    for (const file of files) write(`${core}/${file}`, `${oneLine(file)}${file === drifted ? " drift" : ""}\n`);
     git("add", "-A");
     write("log", "");
     const result = spawnSync("bash", ["-c", step.run], {
@@ -72,7 +80,7 @@ test("the Rust workflow checks core-rs files that no crate names, each with the 
   };
   const clean = run(null);
   assert.equal(clean.status, 0, `${clean.stdout}${clean.stderr}`);
-  assert.deepEqual(clean.checked, files.map((file) => `${editions[file]} ${file}`).sort());
+  assert.deepEqual(clean.checked, files.map((file) => `${editions[file]} ${oneLine(file)}`).sort());
   for (const file of files) {
     const result = run(file);
     assert.notEqual(result.status, 0, `${file} drifted unnoticed`);
