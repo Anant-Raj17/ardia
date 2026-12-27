@@ -68,6 +68,19 @@ fn a_held_shortcut_leaves_the_search_bar_open(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_repeat_that_arrives_as_a_new_press_leaves_the_search_bar_open(cx: &mut TestAppContext) {
+    let (browser, bar) = bar(cx, Platform::Linux);
+    gpui::note_key_repeats(true);
+    gpui::dispatch_native_key(gpui::NativeRepeat::Yes, Vec::new(), || {
+        press(cx, bar, "ctrl-alt-k", false);
+    });
+    assert_eq!(ran(&browser), [""; 0], "fcitx5 repeats keys this way");
+    gpui::note_key_repeats(false);
+    press(cx, bar, "ctrl-alt-k", false);
+    assert_eq!(ran(&browser), ["searchWithLittleArdia"], "a new press");
+}
+
+#[gpui::test]
 fn no_other_shortcut_runs_in_the_search_bar(cx: &mut TestAppContext) {
     let (browser, bar) = bar(cx, Platform::Linux);
     for keys in ["ctrl-,", "ctrl-t", "ctrl-n", "k"] {

@@ -12,10 +12,11 @@ pub(super) fn listen<E: InteractiveElement>(root: E, cx: &mut Context<LittleSear
 fn run(
     bar: &mut LittleSearchView,
     action: &RunCommand,
-    _: &mut Window,
+    window: &mut Window,
     _: &mut Context<LittleSearchView>,
 ) {
-    if !gpui::key_repeats() {
+    let held = gpui::key_repeats() || window.last_key_down_held() == Some(true);
+    if !held {
         bar.host.run_app_command(bar.window_id.clone(), &action.id);
     }
 }
