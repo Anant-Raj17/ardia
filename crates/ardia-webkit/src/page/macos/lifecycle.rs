@@ -376,6 +376,7 @@ pub fn drop_held(held: &str) {
 }
 
 pub(super) fn retire(page: Page) {
+    let tab = page.delegate.ivars().tab.borrow().clone();
     for decision in page.delegate.ivars().held_decisions.take() {
         decision.cancel();
     }
@@ -396,7 +397,7 @@ pub(super) fn retire(page: Page) {
     }
     quiet(&page.web);
     *page.delegate.ivars().sink.borrow_mut() = None;
-    complete_retire(page);
+    complete_retire(tab, page);
 }
 
 pub fn is_capturing(tab: &TabId) -> bool {

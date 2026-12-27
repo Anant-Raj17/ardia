@@ -58,7 +58,13 @@ pub(super) fn exit_fullscreen_view(web: &WKWebView) -> bool {
 }
 
 pub fn is_in_fullscreen(tab: &TabId) -> bool {
-    with_page(tab, |page| fullscreen_state_of(&page.web) != 0).unwrap_or(false)
+    with_page(tab, |page| fullscreen_state_of(&page.web) != 0).unwrap_or_else(|| {
+        RETIRING_FULLSCREEN.with(|pages| {
+            pages.borrow().values().any(|(retiring_tab, page)| {
+                retiring_tab.as_ref() == Some(tab) && fullscreen_state_of(&page.web) != 0
+            })
+        })
+    })
 }
 
 pub fn is_held_in_fullscreen(tab: &TabId) -> bool {
@@ -73,7 +79,15 @@ pub fn view_has_fullscreen_window(view: NativeViewHandle) -> bool {
 }
 
 pub fn exit_fullscreen(tab: &TabId) -> bool {
-    with_page(tab, |page| exit_fullscreen_view(&page.web)).unwrap_or(false)
+    with_page(tab, |page| exit_fullscreen_view(&page.web)).unwrap_or_else(|| {
+        RETIRING_FULLSCREEN.with(|pages| {
+            pages
+                .borrow()
+                .values()
+                .find(|(retiring_tab, _)| retiring_tab.as_ref() == Some(tab))
+                .is_some_and(|(_, page)| exit_fullscreen_view(&page.web))
+        })
+    })
 }
 
 pub fn when_fullscreen_exits(tab: &TabId, then: impl FnOnce() + Send + 'static) -> bool {
@@ -184,7 +198,8 @@ pub fn focus_fullscreen_window(
 const FULLSCREEN_RETIRE_TIMEOUT_SECS: f64 = 2.5;
 
 thread_local! {
-    static RETIRING_FULLSCREEN: RefCell<HashMap<u64, Page>> = RefCell::new(HashMap::new());
+    static RETIRING_FULLSCREEN: RefCell<HashMap<u64, (Option<TabId>, Page)>> =
+        RefCell::new(HashMap::new());
     static NEXT_RETIRING_FULLSCREEN: Cell<u64> = const { Cell::new(0) };
 }
 
@@ -215,7 +230,7 @@ impl PageDelegate {
     }
 }
 
-pub(super) fn complete_retire(page: Page) {
+pub(super) fn complete_retire(tab: Option<TabId>, page: Page) {
     let state = fullscreen_state(&page.web);
     let action = page
         .delegate
@@ -227,7 +242,7 @@ pub(super) fn complete_retire(page: Page) {
         RetireAction::RequestExitAndHold | RetireAction::Hold => {
             page.delegate.unwatch_except_fullscreen(&page.web);
             let exit_web = (action == RetireAction::RequestExitAndHold).then(|| page.web.clone());
-            park_retiring_fullscreen(page);
+            park_retiring_fullscreen(tab, page);
             if let Some(web) = exit_web {
                 exit_fullscreen_view(&web);
             }
@@ -240,6 +255,7 @@ pub(super) fn drain_retiring_fullscreen_on_exit() {
         .try_with(|pages| {
             std::mem::take(&mut *pages.borrow_mut())
                 .into_values()
+                .map(|(_, page)| page)
                 .collect()
         })
         .unwrap_or_default();
@@ -264,7 +280,7 @@ fn finish_retire(page: Page) {
     }
 }
 
-fn park_retiring_fullscreen(page: Page) {
+fn park_retiring_fullscreen(tab: Option<TabId>, page: Page) {
     let id = NEXT_RETIRING_FULLSCREEN.with(|next| {
         let id = next.get().wrapping_add(1).max(1);
         next.set(id);
@@ -273,7 +289,7 @@ fn park_retiring_fullscreen(page: Page) {
     page.delegate.ivars().retiring_fullscreen_id.set(id);
     let delegate = page.delegate.clone();
     RETIRING_FULLSCREEN.with(|pages| {
-        pages.borrow_mut().insert(id, page);
+        pages.borrow_mut().insert(id, (tab, page));
     });
     schedule_fullscreen_retire_timeout(&delegate);
 }
@@ -283,7 +299,7 @@ fn take_retiring_fullscreen(delegate: &PageDelegate) -> Option<Page> {
     if id == 0 {
         return None;
     }
-    RETIRING_FULLSCREEN.with(|pages| pages.borrow_mut().remove(&id))
+    RETIRING_FULLSCREEN.with(|pages| pages.borrow_mut().remove(&id).map(|(_, page)| page))
 }
 
 fn cancel_retire_selector(delegate: &PageDelegate, selector: Sel) {
@@ -329,9 +345,9 @@ pub(super) fn fullscreen_retire_state_changed(
     match delegate.track_fullscreen_retire(|retire| retire.on_state_change(state)) {
         RetireAction::RequestExitAndHold => {
             exit_fullscreen_view(web);
+            schedule_fullscreen_retire_timeout(delegate);
         }
         RetireAction::ScheduleTeardown => {
-            cancel_retire_selector(delegate, sel!(ardiaFullscreenRetireTimeout));
             schedule_fullscreen_retire_finish(delegate);
         }
         RetireAction::Hold | RetireAction::None | RetireAction::TeardownNow => {}

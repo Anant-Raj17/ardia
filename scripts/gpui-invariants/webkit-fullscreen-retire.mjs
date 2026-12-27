@@ -2,16 +2,26 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { functionBody, production, read } from "../lib/gpui-source.mjs";
 
-const closesSynchronouslyAfterFullscreenExit = (body) =>
-  /exit_fullscreen_view\s*\([^)]*\)\s*;\s*(?:end_page|page\.web\.removeFromSuperview)\s*\(/.test(body);
+const tearsDownSynchronouslyInRetire = (body) =>
+  /\b(?:end_page|removeFromSuperview)\s*\(/.test(body);
 
 test("retiring a macOS WebKit page defers teardown until fullscreen finishes exiting (#18011)", () => {
   assert.equal(
-    closesSynchronouslyAfterFullscreenExit("exit_fullscreen_view(&page.web);\n    end_page(&page.web);"),
+    tearsDownSynchronouslyInRetire("exit_fullscreen_view(&page.web);\n    end_page(&page.web);"),
     true,
   );
   assert.equal(
-    closesSynchronouslyAfterFullscreenExit("park_retiring_fullscreen(page);\n    exit_fullscreen_view(&web);"),
+    tearsDownSynchronouslyInRetire(
+      "exit_fullscreen_view(&page.web);\n    quiet(&page.web);\n    end_page(&page.web);\n    complete_retire(tab, page);",
+    ),
+    true,
+  );
+  assert.equal(
+    tearsDownSynchronouslyInRetire("quiet(&page.web);\n    page.web.removeFromSuperview();"),
+    true,
+  );
+  assert.equal(
+    tearsDownSynchronouslyInRetire("quiet(&page.web);\n    complete_retire(tab, page);"),
     false,
   );
 
@@ -19,11 +29,11 @@ test("retiring a macOS WebKit page defers teardown until fullscreen finishes exi
   const retireBody = functionBody(lifecycle, "retire") ?? "";
   assert.ok(retireBody.length > 0, "retire exists");
   assert.equal(
-    closesSynchronouslyAfterFullscreenExit(retireBody),
+    tearsDownSynchronouslyInRetire(retireBody),
     false,
-    "retire must never call end_page or removeFromSuperview synchronously after exit_fullscreen_view",
+    "retire must never call end_page or removeFromSuperview directly",
   );
-  assert.match(retireBody, /complete_retire\(page\)/, "retire delegates teardown to complete_retire");
+  assert.match(retireBody, /complete_retire\(/, "retire delegates teardown to complete_retire");
 
   const drainBody = functionBody(lifecycle, "drain_on_exit") ?? "";
   assert.match(drainBody, /drain_retiring_fullscreen_on_exit\(\)/, "drain_on_exit drains deferred fullscreen pages");
@@ -31,9 +41,10 @@ test("retiring a macOS WebKit page defers teardown until fullscreen finishes exi
   const fullscreen = production(read("crates/ardia-webkit/src/page/macos/fullscreen.rs"));
   const completeBody = functionBody(fullscreen, "complete_retire") ?? "";
   assert.match(completeBody, /track_fullscreen_retire\(/, "complete_retire drives FullscreenRetire");
-  assert.match(completeBody, /park_retiring_fullscreen\(page\)/, "complete_retire parks fullscreen pages");
+  assert.match(completeBody, /park_retiring_fullscreen\(/, "complete_retire parks fullscreen pages");
 
   const kvoBody = functionBody(fullscreen, "fullscreen_retire_state_changed") ?? "";
   assert.doesNotMatch(kvoBody, /\bfinish_retire\b/, "KVO handler must never tear down synchronously");
+  assert.doesNotMatch(kvoBody, /cancel_retire_selector/, "KVO handler keeps recovery timeout armed until finish_retire");
   assert.match(kvoBody, /schedule_fullscreen_retire_finish\(/, "KVO handler schedules async teardown");
 });
