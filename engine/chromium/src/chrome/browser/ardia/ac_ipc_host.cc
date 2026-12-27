@@ -255,11 +255,10 @@ bool StartIpcHost(base::OnceClosure quit) {
   if (!ardiacore::OutOfProcessEngine()) {
     return false;
   }
+  std::unique_ptr<base::Environment> env = base::Environment::Create();
   uint64_t epoch = 0;
   const bool assigned =
-      base::StringToUint64(
-          base::Environment::Create()->GetVar(kEpochVariable).value_or(""),
-          &epoch) &&
+      base::StringToUint64(env->GetVar(kEpochVariable).value_or(""), &epoch) &&
       epoch > 0;
   base::File input = ShellInput();
   base::File output = ShellOutput();
