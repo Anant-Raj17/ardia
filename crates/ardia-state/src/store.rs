@@ -4,7 +4,9 @@ use crate::model::Millis;
 use crate::persistence::DataDir;
 use crate::persistence::documents;
 use crate::persistence::pin_guard::{PinBackupOutcome, PinBackupStats, PinGuard};
-use crate::persistence::session::{self, LoadOptions, LoadReport, SessionFiles};
+use crate::persistence::session::{
+    self, LoadOptions, LoadReport, SESSION, SessionFiles, SessionSource,
+};
 use crate::state::BrowserState;
 use ardia_platform::scheduling::BackgroundThread;
 use parking_lot::{Condvar, Mutex, MutexGuard, RwLock};
@@ -292,6 +294,8 @@ impl BrowserStore {
     pub fn open(dir: DataDir, options: LoadOptions) -> std::io::Result<(BrowserStore, LoadReport)> {
         let now = now_ms();
         let (state, report, files) = load_state(&dir, options, now);
+        let replaces_a_missing_session =
+            matches!(report.source, SessionSource::Backup { .. }) && !dir.exists(SESSION);
         let shared = Self::with_shared(
             state,
             IdGen::new(now),
@@ -303,14 +307,19 @@ impl BrowserStore {
         let persister = BackgroundThread::spawn("ardia-state-save", move || {
             persist_loop(&worker, files, pin_guard)
         })?;
-        Ok((
-            BrowserStore {
-                shared,
-                persister: Some(persister),
-                clock: Box::new(now_ms),
-            },
-            report,
-        ))
+        let store = BrowserStore {
+            shared,
+            persister: Some(persister),
+            clock: Box::new(now_ms),
+        };
+        if replaces_a_missing_session {
+            let dirty = Dirty {
+                session: true,
+                ..Dirty::default()
+            };
+            store.mark_dirty(dirty, Duration::ZERO);
+        }
+        Ok((store, report))
     }
 
     pub fn ids(&self) -> &IdGen {
