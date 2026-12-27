@@ -18,8 +18,8 @@ def is_folder(entry):
     return entry.is_dir(follow_symlinks=False)
 
 
-def file_size(entry):
-    return entry.stat(follow_symlinks=False).st_size
+class OutOfTime(Exception):
+    pass
 
 
 class Stats:
@@ -30,15 +30,25 @@ class Stats:
         self.live = defaultdict(set)
         self.hashed = defaultdict(list)
 
-    def entries(self, folder):
+    def check_time(self):
         if time.monotonic() >= self.deadline:
-            raise TimeoutError
+            raise OutOfTime
+
+    def file_size(self, entry):
+        self.check_time()
+        return entry.stat(follow_symlinks=False).st_size
+
+    def entries(self, folder):
+        self.check_time()
+        found = []
         try:
-            with os.scandir(folder) as found:
-                return list(found)
+            with os.scandir(folder) as listing:
+                for entry in listing:
+                    self.check_time()
+                    found.append(entry)
         except OSError:
             self.unreadable += 1
-            return []
+        return found
 
     def folder_size(self, folder):
         size = 0
@@ -48,18 +58,18 @@ class Stats:
                 if is_folder(entry):
                     pending.append(entry.path)
                 else:
-                    size += file_size(entry)
+                    size += self.file_size(entry)
         return size
 
     def size(self, entry):
-        return self.folder_size(entry.path) if is_folder(entry) else file_size(entry)
+        return self.folder_size(entry.path) if is_folder(entry) else self.file_size(entry)
 
     def outputs(self, folder, profile, package, nested):
         for entry in self.entries(folder):
             if is_folder(entry):
                 self.sizes[nested] += self.folder_size(entry.path)
                 continue
-            size = file_size(entry)
+            size = self.file_size(entry)
             self.sizes[KINDS.get(os.path.splitext(entry.name)[1].lower(), OTHER)] += size
             match = HASHED.fullmatch(entry.name)
             if match:
@@ -84,7 +94,7 @@ class Stats:
     def build(self, folder, profile):
         for package in self.entries(folder):
             if not is_folder(package):
-                self.sizes[BUILD] += file_size(package)
+                self.sizes[BUILD] += self.file_size(package)
                 continue
             for entry in self.entries(package.path):
                 if is_folder(entry) and UNIT.fullmatch(entry.name):
@@ -95,7 +105,7 @@ class Stats:
     def target(self, folder):
         for entry in self.entries(folder):
             if not is_folder(entry):
-                self.sizes[OTHER] += file_size(entry)
+                self.sizes[OTHER] += self.file_size(entry)
             elif entry.name == "deps":
                 self.outputs(entry.path, folder, "", OTHER)
             elif entry.name == "build":
@@ -131,6 +141,7 @@ def report(stage, archive, seconds):
     ]
     if stats.unreadable:
         fields.append(f"unreadable={stats.unreadable} folders")
+    stats.check_time()
     return f"{', '.join(fields)} (measured in {time.monotonic() - started:.2f}s)"
 
 
@@ -138,5 +149,5 @@ if __name__ == "__main__":
     stage, archive, seconds = sys.argv[1:]
     try:
         print(f"Cargo cache pack stats: {report(stage, archive, float(seconds))}")
-    except TimeoutError:
+    except OutOfTime:
         print(f"Cargo cache pack stats: skipped, because measuring took over {seconds}s")

@@ -86,6 +86,23 @@ test("measuring stops at its time limit", (t) => {
   assert.equal(stats(dir, "0"), "Cargo cache pack stats: skipped, because measuring took over 0s");
 });
 
+test("the time limit also stops the listing of one large folder", (t) => {
+  const dir = fixture(t, { "deps/a.dll": 0, "deps/b.dll": 0, "deps/c.dll": 0 });
+  const script = `
+import itertools, runpy, sys, time
+stats = runpy.run_path(sys.argv[1])
+ticks = itertools.count()
+time.monotonic = lambda: next(ticks)
+try:
+    print(len(stats["Stats"](2).entries(sys.argv[2])))
+except stats["OutOfTime"]:
+    print("stopped")
+`;
+  const run = spawnSync("python3", ["-I", "-c", script, join(ACTION, "windows-cache-stats.py"), join(dir, "deps")], { encoding: "utf8" });
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.stdout, "stopped\n");
+});
+
 for (const [name, python, line] of [
   ["logs one stats line for the archive it made", null, /^Cargo cache pack stats: archive=\d+\.\dMB, target=1\.0MB, \.cargo=2\.0MB, [^\n]+\n$/],
   ["still packs when Python fails", "exit 1", /^$/],
