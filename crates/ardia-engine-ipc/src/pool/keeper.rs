@@ -3,7 +3,9 @@ use std::sync::mpsc::{Receiver, Sender, SyncSender, sync_channel};
 use std::thread;
 
 use super::plan::EngineLease;
-use crate::{EngineClient, EngineHost, EngineLaunch, HostConfig};
+use crate::{EngineClient, EngineHost, EngineLaunch, HostConfig, Teardown, TeardownError};
+
+pub(super) type Report = (EngineLease, Result<(), TeardownError>);
 
 pub(super) struct LiveEngine {
     pub(super) lease: EngineLease,
@@ -15,7 +17,7 @@ pub(super) fn start(
     lease: EngineLease,
     launch: EngineLaunch,
     config: HostConfig,
-    stopped: Sender<EngineLease>,
+    stopped: Sender<Report>,
 ) -> io::Result<LiveEngine> {
     let (keeper, hosts) = sync_channel(1);
     thread::Builder::new()
@@ -31,10 +33,18 @@ pub(super) fn start(
     })
 }
 
-fn keep(lease: EngineLease, hosts: Receiver<EngineHost>, stopped: Sender<EngineLease>) {
-    if let Ok(host) = hosts.recv() {
-        while hosts.recv().is_ok() {}
-        host.shutdown();
+fn keep(lease: EngineLease, hosts: Receiver<EngineHost>, stopped: Sender<Report>) {
+    let Ok(host) = hosts.recv() else {
+        return report(lease, Teardown::default(), &stopped);
+    };
+    while hosts.recv().is_ok() {}
+    report(lease, host.shutdown(), &stopped);
+}
+
+pub(super) fn report(lease: EngineLease, teardown: Teardown, stopped: &Sender<Report>) {
+    let outcome = teardown.outcome();
+    let pool_is_gone = stopped.send((lease, outcome)).is_err();
+    if outcome.is_err() && !pool_is_gone && teardown.wait_until_gone().is_ok() {
+        let _ignored_once_the_pool_is_gone = stopped.send((lease, Ok(())));
     }
-    let _ignored_once_the_pool_is_gone = stopped.send(lease);
 }

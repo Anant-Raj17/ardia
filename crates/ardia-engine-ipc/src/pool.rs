@@ -1,6 +1,6 @@
 use std::sync::mpsc::{Receiver, Sender, channel};
 
-use crate::{EngineClient, EngineEvent, EngineLaunch, HostConfig, Stamped};
+use crate::{EngineClient, EngineEvent, EngineLaunch, HostConfig, Stamped, TeardownError};
 
 #[cfg(any(test, kani))]
 mod invariants;
@@ -11,7 +11,7 @@ mod proofs;
 #[cfg(test)]
 mod tests;
 
-use keeper::LiveEngine;
+use keeper::{LiveEngine, Report};
 pub use plan::{EngineLease, PoolConfig, ProfileId, ProfileKey, SessionId};
 use plan::{Phase, Plan, PlanInput, Slot, Step};
 
@@ -22,6 +22,7 @@ pub enum PoolEvent {
     SurfacesChanged,
     Retired,
     Failed,
+    TeardownFailed(TeardownError),
 }
 
 pub struct EnginePool {
@@ -30,7 +31,7 @@ pub struct EnginePool {
     engines: Vec<LiveEngine>,
     host: HostConfig,
     launch: Box<dyn Fn(ProfileKey) -> EngineLaunch + Send>,
-    stopped: (Sender<EngineLease>, Receiver<EngineLease>),
+    stopped: (Sender<Report>, Receiver<Report>),
     notices: Vec<(EngineLease, PoolEvent)>,
 }
 
@@ -104,8 +105,11 @@ impl EnginePool {
 
     pub fn pump(&mut self, now_ms: u64, out: &mut Vec<(EngineLease, PoolEvent)>, budget: usize) {
         self.settle(now_ms);
-        while let Ok(lease) = self.stopped.1.try_recv() {
-            self.feed(now_ms, PlanInput::Stopped(lease));
+        while let Ok((lease, outcome)) = self.stopped.1.try_recv() {
+            match outcome {
+                Ok(()) => self.feed(now_ms, PlanInput::Stopped(lease)),
+                Err(error) => self.notices.push((lease, PoolEvent::TeardownFailed(error))),
+            }
         }
         out.append(&mut self.notices);
         let mut events = Vec::new();
@@ -117,8 +121,8 @@ impl EnginePool {
             }
             if summary.host_gone {
                 out.push((*lease, PoolEvent::Failed));
-                let stopped = PlanInput::Stopped(*lease);
-                self.plan.apply(&mut self.slots, now_ms, stopped);
+                let failed = PlanInput::Failed(*lease);
+                self.plan.apply(&mut self.slots, now_ms, failed);
             }
             !summary.host_gone
         });

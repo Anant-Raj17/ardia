@@ -1,9 +1,14 @@
 use std::collections::HashSet;
+use std::sync::mpsc::channel;
 
 use super::invariants::{FIRST, KEYS, PRIVATE, SECOND, SLOTS, Slots, checked_step};
+use super::keeper::report;
 use super::plan::{
     EngineLease, Phase, Plan, PlanInput, PoolConfig, ProfileId, ProfileKey, Slot, Step,
 };
+use super::{EnginePool, PoolEvent};
+use crate::teardown::tests::{REFUSED, refused_teardown};
+use crate::{EngineLaunch, HostConfig};
 
 const NOW: u64 = 10;
 const IDLE_AFTER: u64 = 2;
@@ -53,6 +58,7 @@ fn inputs(slots: &Slots) -> Vec<PlanInput> {
         inputs.push(PlanInput::Use(slot.key));
         inputs.push(PlanInput::Release(slot.key));
         inputs.push(PlanInput::Demand(slot.key));
+        inputs.extend(slot.lease().map(PlanInput::Failed));
         inputs.extend(slot.lease().map(PlanInput::Stopped));
     }
     inputs
@@ -110,7 +116,7 @@ fn every_reachable_state_keeps_the_pool_rules() {
                     .iter()
                     .any(|slot| slot.wanted && matches!(slot.phase, Phase::Stopping(_)))
             });
-            assert_eq!(waits_for_its_old_engine, cap < SLOTS || idle.is_some());
+            assert!(waits_for_its_old_engine);
             let keeps_idle_engines = seen
                 .iter()
                 .any(|(slots, _)| slots.iter().any(|slot| slot.is_live() && !slot.in_use));
@@ -204,4 +210,76 @@ fn a_closed_session_stops_before_an_idle_profile_does() {
     assert_eq!(plan.next_step(&mut slots, NOW), session);
     assert_eq!(plan.next_step(&mut slots, NOW), None);
     assert!(slots[1].is_live());
+}
+
+#[test]
+fn an_engine_that_failed_on_its_own_is_replaced_only_once_it_is_gone() {
+    let (mut plan, mut slots) = pool(4, None);
+    run(&mut plan, &mut slots, &started(FIRST));
+    let old = slots[0].lease();
+    let failed = old.map(PlanInput::Failed).unwrap_or(NOBODY);
+    let demand = PlanInput::Demand(FIRST);
+    run(&mut plan, &mut slots, &[(1, failed), (2, demand)]);
+    assert_eq!(slots[0].phase, old.map_or(Phase::Cold, Phase::Stopping));
+    let stopped = old.map(PlanInput::Stopped).unwrap_or(NOBODY);
+    run(&mut plan, &mut slots, &[(3, stopped)]);
+    assert!(slots[0].is_live());
+    assert_ne!(slots[0].lease(), old);
+}
+
+fn pumped(pool: &mut EnginePool) -> Vec<(EngineLease, PoolEvent)> {
+    let mut events = Vec::new();
+    pool.pump(NOW, &mut events, 64);
+    events.retain(|(_, event)| !matches!(event, PoolEvent::Engine(_)));
+    events
+}
+
+#[test]
+fn a_profile_stays_closed_after_a_failed_teardown_until_its_tree_is_gone() {
+    let config = PoolConfig {
+        max_live_engines: 4,
+        idle_evict_after_ms: Some(0),
+    };
+    let nothing_to_run = |_| EngineLaunch::new("/nonexistent/ardia-engine");
+    let mut pool = EnginePool::new(config, HostConfig::default(), nothing_to_run);
+    let profile = ProfileId(1);
+    pool.set_in_use(NOW, profile, true);
+    assert!(pool.demand(NOW, FIRST));
+    pool.stopped = channel();
+    let keeper = pool.stopped.0.clone();
+    pool.set_in_use(NOW, profile, false);
+    let old = EngineLease {
+        key: FIRST,
+        serial: 1,
+    };
+    let retired = [(old, PoolEvent::Started), (old, PoolEvent::Retired)];
+    assert_eq!(pumped(&mut pool), retired);
+
+    pool.set_in_use(NOW, profile, true);
+    assert!(pool.demand(NOW, FIRST));
+    assert!(keeper.send((old, Err(REFUSED))).is_ok());
+    let failed = [(old, PoolEvent::TeardownFailed(REFUSED))];
+    assert_eq!(pumped(&mut pool), failed);
+    assert_eq!(pumped(&mut pool), []);
+    assert!(!pool.is_drained());
+
+    assert!(keeper.send((old, Ok(()))).is_ok());
+    let new = EngineLease {
+        key: FIRST,
+        serial: 2,
+    };
+    assert_eq!(pumped(&mut pool), [(new, PoolEvent::Started)]);
+}
+
+#[test]
+fn a_keeper_reports_a_failed_teardown_and_then_that_the_tree_is_gone() {
+    let lease = EngineLease {
+        key: FIRST,
+        serial: 1,
+    };
+    let (stopped, reports) = channel();
+    report(lease, refused_teardown(), &stopped);
+    drop(stopped);
+    let reports: Vec<_> = reports.iter().collect();
+    assert_eq!(reports, [(lease, Err(REFUSED)), (lease, Ok(()))]);
 }
