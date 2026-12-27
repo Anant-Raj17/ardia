@@ -161,25 +161,34 @@ test("a scenario waits longer than 3 minutes only with --minutes, and never long
   assert.match(film(t, "wait 7201\n", "--minutes", "120").stderr, /waits 7201 s; keep it under 7200 s/);
   for (const minutes of ["-5", "0", "3", "181", "100000"]) assert.match(film(t, "wait 1\n", `--minutes=${minutes}`).stderr, new RegExp(`takes at most 180, not ${minutes}`), minutes);
   for (const minutes of ["2h", "1.5", ""]) assert.match(film(t, "wait 1\n", `--minutes=${minutes}`).stderr, /invalid int value/, minutes);
-  assert.equal(film(t, "wait 61\n".repeat(18), "--minutes", "60").status, 0);
+  assert.equal(film(t, "wait 61\n".repeat(16), "--minutes", "60").status, 0);
+  assert.match(film(t, "wait 61\n".repeat(17), "--minutes", "60").stderr, /the video would show 187 s of waits/);
   assert.match(film(t, "wait 60\n".repeat(4), "--minutes", "60").stderr, /the video would show 240 s of waits/);
 });
 
 test("the workflow stops a normal film after 25 minutes and a long one soon after its own limit", { skip: noPwsh }, (t) => {
   const step = workflow.match(/ {6}- name: How long it may take\n[^]*?\n {8}run: \|\n((?: {10}.*\n)+)/)[1].replace(/^ {10}/gm, "");
-  const limit = (ref, plan) => {
-    const dir = scratch(t);
-    mkdirSync(join(dir, "film-windows"));
-    writeFileSync(join(dir, "film-windows/plan.json"), JSON.stringify(plan));
-    const done = spawnSync("pwsh", ["-NoProfile", "-Command", `$ErrorActionPreference = 'Stop'\n${step}`], { cwd: dir, encoding: "utf8", env: { ...process.env, GITHUB_REF_NAME: ref, GITHUB_OUTPUT: join(dir, "output") } });
-    return done.status === 0 ? readFileSync(join(dir, "output"), "utf8").trim().split(/\r?\n/).join(" ") : "refused";
-  };
-  assert.equal(limit("film-windows/abc", { before: {} }), "film=25 long=false");
-  assert.equal(limit("film-windows/long/abc", { minutes: 120 }), "film=132 long=true");
-  assert.equal(limit("film-windows/long/abc", { minutes: 180 }), "film=192 long=true");
-  for (const minutes of [0, 3, 181, 100000, "120", 5.5, [5]]) assert.equal(limit("film-windows/long/abc", { minutes }), "refused", JSON.stringify(minutes));
-  assert.equal(limit("film-windows/long/abc", {}), "refused", "a long branch needs its minutes");
-  assert.equal(limit("film-windows/abc", { minutes: 120 }), "refused", "the job would stop it after 25 minutes");
+  const [short, long, refused] = ["film-windows/abc", "film-windows/long/abc", "refused"];
+  const cases = [
+    [short, { before: {} }, "film=25 long=false"],
+    [long, { minutes: 120 }, "film=132 long=true"],
+    [long, { minutes: 180 }, "film=192 long=true"],
+    ...[0, 3, 181, 100000, "120", 5.5, [5]].map((minutes) => [long, { minutes }, refused]),
+    [long, {}, refused],
+    [short, { minutes: 120 }, refused],
+  ];
+  const dir = scratch(t);
+  mkdirSync(join(dir, "film-windows"));
+  writeFileSync(join(dir, "cases.json"), JSON.stringify(cases.map(([ref, plan]) => ({ ref, plan: JSON.stringify(plan) }))));
+  const done = spawnSync("pwsh", ["-NoProfile", "-Command", `
+$ErrorActionPreference = "Stop"
+foreach ($case in Get-Content -Raw cases.json | ConvertFrom-Json) {
+  Set-Content film-windows/plan.json $case.plan; Set-Content output "" -NoNewline
+  $env:GITHUB_REF_NAME = $case.ref; $env:GITHUB_OUTPUT = "output"
+  try { & { ${step} }; Write-Output ((Get-Content output) -join " ") } catch { Write-Output "refused" }
+}`], { cwd: dir, encoding: "utf8" });
+  assert.equal(done.status, 0, done.stderr);
+  assert.deepEqual(done.stdout.trim().split(/\r?\n/).map((said, at) => [...cases[at].slice(0, 2), said]), cases);
 });
 
 test("the film workflow's job and film step have those limits, whatever branch starts it", () => {
@@ -201,17 +210,19 @@ function Stop-Recorder { $script:filming = $false }
 function Start-Recorder { $script:filming = $true; Rest 1500 }
 ${made}
 try { Wait-Step ${seconds} } catch { Write-Output "threw: $_" }
-Write-Output "took $([int]($script:now - $first).TotalSeconds) filmed $([int]($script:filmed / 1000)) filming $($script:filming)"
+Write-Output "took $([int]($script:now - $first).TotalSeconds) filmed $($script:filmed) ms, filming $($script:filming)"
 `], { encoding: "utf8" });
   assert.equal(done.status, 0, done.stderr);
   return done.stdout.trim().split(/\r?\n/);
 };
 
 test("a long wait takes its full time, shows only its ends, and stops when Ardia closes", { skip: noPwsh }, () => {
-  assert.deepEqual(waiting(7200), ["waiting 2:00:00, left out here up to its last 5 seconds", "the last 5 seconds of 2:00:00", "took 7200 filmed 12 filming True"]);
-  assert.deepEqual(waiting(60), ["took 60 filmed 60 filming True"], "a short wait is filmed whole");
-  assert.deepEqual(waiting(170, { cut: false }), ["took 170 filmed 170 filming True"], "so is every wait of a normal film");
-  assert.deepEqual(waiting(7200, { closesAfter: 600 }).slice(1), ["threw: Ardia closed by itself during a wait of 2:00:00", "took 600 filmed 5 filming False"]);
+  assert.deepEqual(waiting(7200), ["waiting 2:00:00, left out here up to its last 5 seconds", "the last 5 seconds of 2:00:00", "took 7200 filmed 9900 ms, filming True"]);
+  const counted = Number(python("print(film.KEPT_OF_A_CUT_WAIT)").stdout) * 1000;
+  assert.ok(counted >= 9900 + 1000, "the script counts a second more than a cut wait shows, for the time a recorder takes to start and stop");
+  assert.deepEqual(waiting(60), ["took 60 filmed 60000 ms, filming True"], "a short wait is filmed whole");
+  assert.deepEqual(waiting(170, { cut: false }), ["took 170 filmed 170000 ms, filming True"], "so is every wait of a normal film");
+  assert.deepEqual(waiting(7200, { closesAfter: 600 }).slice(1), ["threw: Ardia closed by itself during a wait of 2:00:00", "took 601 filmed 4950 ms, filming False"]);
 });
 
 const watching = (answers, minutes = 0) => python(`
@@ -225,9 +236,15 @@ def api(path):
     answer = answers.pop(0) if len(answers) > 1 else answers[0]
     if answer == "down":
         film.fail("GitHub is down")
+    if answer == "stop":
+        sys.exit("told to stop")
     return {"workflow_runs": [{"id": 9, "status": answer, "html_url": "URL"}] if answer else []}
 film.api = api
-film.out = lambda *command, **options: print("ran", *command)
+def out(*command, **options):
+    if command[1] == "ls-remote":
+        return "" if "never pushed" in answers else "commit"
+    print("ran", *command)
+film.out = out
 try:
     print(film.wait_for("b", ${minutes})["status"], clock[0])
 except BaseException as problem:
@@ -242,7 +259,19 @@ test("the script waits for a long film, forgives GitHub a short outage and cance
   assert.equal(watching(["in_progress"], 120).stdout, "film-windows: the film run on b didn't finish in 160 minutes 9600\nran gh run cancel 9 -R ardia-browser/ardia\n");
   const down = watching(["down"]);
   assert.equal(down.stdout, "film-windows: GitHub is down 300\n");
-  assert.match(down.stderr, /the run on b may still be going; cancel it by hand/);
+  assert.match(down.stderr, /the run on b may still be going, so cancel it by hand \(film-windows: GitHub is down\)/);
+});
+
+test("a stop reaches the run at any moment: while GitHub is asked, and before it lists the run", () => {
+  const cancelled = "ran gh run cancel 9 -R ardia-browser/ardia\n";
+  assert.equal(watching(["in_progress", "stop", "in_progress"], 120).stdout, `told to stop 600\n${cancelled}`);
+  const early = watching(["stop", "", "down", "", "queued"]);
+  assert.equal(early.stdout, `told to stop 60\n${cancelled}`);
+  assert.doesNotMatch(early.stderr, /by hand/);
+  assert.match(watching(["stop", ""]).stderr, /may still be going, so cancel it by hand \(GitHub lists no run for it\)/);
+  assert.deepEqual([watching(["stop", "never pushed"]).stdout, watching(["stop", "never pushed"]).stderr], ["told to stop 60\n", ""], "nothing runs when the push itself failed");
+  const source = readFileSync(script, "utf8");
+  assert.match(source, /        try:\n            out\("git", "push", "origin", f"\{commit\}:refs\/heads\/\{branch\}"\)\n            run = wait_for\(/);
 });
 
 test("help names every step", () => {

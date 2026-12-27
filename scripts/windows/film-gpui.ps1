@@ -256,11 +256,11 @@ function Wait-Step([double]$seconds) {
   $end = (Get-Date).AddSeconds($seconds)
   $length = [TimeSpan]::FromSeconds($seconds).ToString("h\:mm\:ss")
   Say "waiting $length, left out here up to its last 5 seconds"
-  Rest 5000
+  Rest 4900
   Stop-Recorder
-  while ((Get-Date) -lt $end.AddSeconds(-7)) {
+  while (($left = ($end.AddSeconds(-5) - (Get-Date)).TotalMilliseconds) -gt 0) {
     if ($script:proc.HasExited) { throw "$(State) during a wait of $length" }
-    Rest 1000
+    Rest ([Math]::Min(1000, [Math]::Ceiling($left)))
   }
   Say "the last 5 seconds of $length"
   Start-Recorder

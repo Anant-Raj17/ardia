@@ -87,13 +87,17 @@ VALUES = {
 LONGEST_FILM = 180
 MOST_MINUTES = 180
 CUT_ABOVE = 60
-KEPT_OF_A_CUT_WAIT = 10
+KEPT_OF_A_CUT_WAIT = 11
 LONG_FILMS = "film-windows/long/"
 WORKFLOW = ".github/workflows/film-windows.yml"
 
 
+class Failed(SystemExit):
+    pass
+
+
 def fail(message):
-    sys.exit(f"film-windows: {message}")
+    raise Failed(f"film-windows: {message}")
 
 
 def parse_scenario(text, longest=LONGEST_FILM):
@@ -287,7 +291,7 @@ def wait_for(branch, minutes=0):
         time.sleep(300 if minutes else 60)
         try:
             run, unread = newest_run(branch), 0
-        except SystemExit as problem:
+        except Failed as problem:
             unread += 1
             if unread == 5:
                 raise
@@ -299,13 +303,21 @@ def wait_for(branch, minutes=0):
 
 
 def cancel(branch):
-    try:
-        run = newest_run(branch)
-        if run and run["status"] != "completed":
-            out("gh", "run", "cancel", str(run["id"]), "-R", REPO)
-            print(f"film-windows: cancelled {run['html_url']}", file=sys.stderr)
-    except SystemExit as problem:
-        print(f"{problem}\nfilm-windows: the run on {branch} may still be going; cancel it by hand", file=sys.stderr)
+    problem = "GitHub lists no run for it"
+    for wait in (0, *[5] * 12):
+        time.sleep(wait)
+        try:
+            if not out("git", "ls-remote", "origin", f"refs/heads/{branch}"):
+                return
+            run = newest_run(branch)
+            if run and run["status"] != "completed":
+                out("gh", "run", "cancel", str(run["id"]), "-R", REPO)
+                print(f"film-windows: cancelled {run['html_url']}", file=sys.stderr)
+            if run:
+                return
+        except Failed as failure:
+            problem = failure
+    print(f"film-windows: the run on {branch} may still be going, so cancel it by hand ({problem})", file=sys.stderr)
 
 
 def stitch(folder, target):
@@ -361,9 +373,10 @@ def main():
         return
     signal.signal(signal.SIGTERM, lambda *_: sys.exit("film-windows: stopped"))
     branch = f"{LONG_FILMS if asked.minutes else 'film-windows/'}{after[:10]}-{secrets.token_hex(3)}"
-    out("git", "push", "origin", f"{scratch_commit(scenario, plan, extension, asked.minutes)}:refs/heads/{branch}")
+    commit = scratch_commit(scenario, plan, extension, asked.minutes)
     try:
         try:
+            out("git", "push", "origin", f"{commit}:refs/heads/{branch}")
             run = wait_for(branch, asked.minutes or 0)
         except BaseException:
             cancel(branch)
