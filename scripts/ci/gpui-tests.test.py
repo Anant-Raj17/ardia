@@ -408,7 +408,7 @@ class CoverageTest(unittest.TestCase):
             self.assertEqual(exe.name, "hotpatch")
             return [] if ignored else ["hotpatch"]
 
-        def run(jobs, *, workers, race_limit, reserved_lanes, cancelled):
+        def run(jobs, *, workers, race_limit, reserved_lanes, cancelled, note):
             self.assertFalse(cancelled.is_set())
             self.assertFalse(reserved_lanes)
             self.assertEqual(race_limit, 1)
@@ -3995,6 +3995,7 @@ class RunnerTest(unittest.TestCase):
         def libtest(*args, **kwargs):
             self.assertFalse(kwargs.pop("cancelled").is_set())
             self.assertEqual(len(kwargs.pop("reserved_lanes")), foreground_lanes)
+            self.assertTrue(callable(kwargs.pop("note")))
             self.assertEqual(kwargs, {"workers": 3, "race_limit": 1})
             headless_started.wait()
             concurrent.wait()
@@ -4068,7 +4069,7 @@ class RunnerTest(unittest.TestCase):
             self.note(exe.name)
             return ["bundle_script::a"]
 
-        def run(jobs, *, workers, race_limit, reserved_lanes, cancelled):
+        def run(jobs, *, workers, race_limit, reserved_lanes, cancelled, note):
             self.assertFalse(cancelled.is_set())
             self.assertFalse(reserved_lanes)
             self.assertEqual(self.events, [*packages, "clippy"])
@@ -4659,21 +4660,35 @@ class RunnerTest(unittest.TestCase):
                     stop.assert_not_called()
                     self.assertEqual(bool(error), bool(failed))
 
+    def pipe(self, name):
+        path = self.scratch / name
+        os.mkfifo(path)
+        handle = os.open(path, os.O_RDWR)
+        self.addCleanup(os.close, handle)
+        return path, handle
+
+    def script(self, name, body):
+        exe = self.scratch / name
+        exe.write_text(f"#!/bin/sh\n{body}\n")
+        exe.chmod(0o755)
+        return exe, self.scratch
+
     @unittest.skipIf(os.name == "nt", "runs shell scripts")
     def test_macos_lets_a_running_harness_finish_and_reports_its_own_failure(self):
         pairs = sorted(pair for pair in gpui.MACOS_HEADLESS_HARNESSES if pair != gpui.MACOS_RENDERER_FREE_SCALE)[:2]
-        first_ended = self.scratch / "first-ended"
-        scripts = [
-            f"echo first broke; touch '{first_ended}'; exit 3",
-            f"until [ -e '{first_ended}' ]; do sleep 0.05; done; sleep 0.5; echo second broke; exit 4",
-        ]
-        executables = {}
-        for pair, script in zip(pairs, scripts):
-            exe = self.scratch / pair[1]
-            exe.write_text(f"#!/bin/sh\n{script}\n")
-            exe.chmod(0o755)
-            executables[pair] = (exe, self.scratch)
+        gate, opened = self.pipe("gate")
+        executables = {
+            pairs[0]: self.script(pairs[0][1], "echo first broke; exit 3"),
+            pairs[1]: self.script(pairs[1][1], f"read _ < '{gate}'; echo second broke; exit 4"),
+        }
+        note = gpui.MacosTests.note
+
+        def noted(tests, error):
+            os.write(opened, b"\n")
+            return note(tests, error)
+
         with contextlib.ExitStack() as stack, contextlib.redirect_stdout(io.StringIO()):
+            stack.enter_context(patch.object(gpui.MacosTests, "note", noted))
             error = self.macos_run(stack, pairs, None, executables=executables)
         for pair, code, said in zip(pairs, (3, 4), ("first broke", "second broke")):
             self.assertIn(f"harness {pair[1]} failed (exit {code}):\n{said}", error)
@@ -4681,21 +4696,20 @@ class RunnerTest(unittest.TestCase):
 
     @unittest.skipIf(os.name == "nt", "runs a shell script")
     def test_a_harness_killed_by_a_stop_is_not_listed_as_a_failure(self):
-        exe = self.scratch / "waits"
-        exe.write_text("#!/bin/sh\nexec sleep 30\n")
-        exe.chmod(0o755)
+        gate, _ = self.pipe("gate")
+        up, started = self.pipe("up")
+        waits = self.script("waits", f"echo up > '{up}'; read _ < '{gate}'")
         cancelled = threading.Event()
 
         def hangs():
-            while not gpui.ACTIVE_PROCESSES:
-                time.sleep(0.01)
+            self.assertTrue(select.select([started], [], [], 20)[0])
             cancelled.set()
             gpui.stop_active_processes()
             raise subprocess.TimeoutExpired("the hung test", 1)
 
-        waits = gpui.harness_job({("p", "waits"): (exe, self.scratch)}, ("p", "waits"), cancelled=cancelled)
+        lane = [gpui.harness_job({("p", "waits"): waits}, ("p", "waits"), cancelled=cancelled)]
         with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(ValueError) as raised:
-            gpui.run_lanes([[waits], [hangs]])
+            gpui.run_lanes([lane, [hangs]])
         self.assertIn("the hung test", str(raised.exception))
         self.assertNotIn("waits", str(raised.exception))
 
