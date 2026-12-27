@@ -177,6 +177,7 @@ fn resolve_extension_request(
                 focused: flag("focused").unwrap_or(true),
                 state: requested_state(payload.get("state"))?.unwrap_or_default(),
                 popup: payload.get("type").and_then(Value::as_str) == Some("popup"),
+                bounds: super::rect_of(payload.get("bounds")),
                 profile,
                 incognito,
             }

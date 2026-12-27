@@ -639,6 +639,10 @@ impl AppCoordinator {
         self.bridge.lock().placed_windows.insert(window.clone())
     }
 
+    pub(crate) fn keep_exact_place(&self, window: &WindowId) {
+        self.bridge.lock().placed_windows.insert(window.clone());
+    }
+
     pub(crate) fn request_gpui_window(
         &self,
         window: &WindowId,

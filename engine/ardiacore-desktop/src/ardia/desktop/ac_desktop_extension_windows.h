@@ -42,6 +42,7 @@ class DesktopExtensionWindowsDelegate {
   virtual std::optional<std::string> DesktopNameOf(Profile* profile) const = 0;
   virtual gfx::Rect WindowBounds(uint64_t app_window,
                                  const gfx::Size& described) const = 0;
+  virtual gfx::Rect AppFrame(const gfx::Rect& bounds) const { return bounds; }
   virtual uint64_t WindowWithFocus() const { return 0; }
   virtual void EmitToApp(std::string_view topic, base::DictValue payload) = 0;
   virtual BrowserWindowInterface* OpenEmptyPage(uint64_t parent,
@@ -86,6 +87,7 @@ class DesktopExtensionWindows : public extensions::ardia_app_windows::Host {
                         const std::vector<std::string>& urls,
                         bool focused,
                         const std::string& state,
+                        const std::optional<gfx::Rect>& bounds,
                         Profile* profile) override;
   bool SendUpdateWindow(const std::string& request,
                         uint64_t app_window,

@@ -16,6 +16,7 @@
 #include "ardia/desktop/ac_desktop_engine_api.h"
 #include "ardia/desktop/ac_desktop_engine_ops.h"
 #include "ardia/desktop/ac_desktop_extension_view_policy.h"
+#include "ardia/desktop/ac_desktop_extension_windows_policy.h"
 #include "ardia/desktop/ac_desktop_page_keys.h"
 #include "ardia/desktop/ac_desktop_ruleset_hold.h"
 #include "ardia/desktop/ac_desktop_swipe_back.h"
@@ -84,6 +85,7 @@
 #include "ui/base/base_window.h"
 #include "ui/base/page_transition_types.h"
 #include "ui/base/window_open_disposition.h"
+#include "ui/display/screen.h"
 #include "ui/display/win/screen_win.h"
 #include "ui/events/event.h"
 #include "ui/events/event_constants.h"
@@ -2496,6 +2498,28 @@ gfx::Rect Host::WindowBounds(uint64_t app_window, const gfx::Size&) const {
   }
   return display::win::GetScreenWin()->ScreenToDIPRect(window,
                                                        gfx::Rect(place));
+}
+
+gfx::Rect Host::AppFrame(const gfx::Rect& bounds) const {
+  gfx::Rect place =
+      display::win::GetScreenWin()->DIPToScreenRect(nullptr, bounds);
+  for (HWND window : attached_windows_) {
+    RECT outer;
+    RECT client;
+    if (!::IsIconic(window) && !::IsZoomed(window) &&
+        ::GetWindowRect(window, &outer) && ::GetClientRect(window, &client)) {
+      const auto inside = ardia::desktop_extension_windows::InsideBorder(
+          {place.x(), place.y(), place.width(), place.height()},
+          (outer.right - outer.left) - (client.right - client.left),
+          (outer.bottom - outer.top) - (client.bottom - client.top));
+      place = gfx::Rect(inside.x, inside.y, inside.width, inside.height);
+      break;
+    }
+  }
+  const float scale = display::Screen::Get()
+                          ->GetDisplayMatching(bounds)
+                          .device_scale_factor();
+  return gfx::ScaleToRoundedRect(place, 1.0f / scale);
 }
 
 uint64_t Host::WindowWithFocus() const {

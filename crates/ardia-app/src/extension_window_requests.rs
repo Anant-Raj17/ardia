@@ -1,6 +1,7 @@
 use ardia_engine::commands::{ExtensionWindowRequest, ExtensionWindowState};
-use ardia_engine::{EngineProfileId, EngineTabId, EngineWindowId};
+use ardia_engine::{EngineProfileId, EngineTabId, EngineWindowId, Rect};
 use ardia_state::actions::{Action, NewTab};
+use ardia_state::model::Frame;
 use ardia_state::windows::WindowKind;
 use ardia_state::{BrowserState, ProfileId, TabId, WindowId};
 
@@ -16,8 +17,20 @@ struct WindowWanted {
     focused: bool,
     state: ExtensionWindowState,
     popup: bool,
+    bounds: Option<Rect>,
     profile: Option<EngineProfileId>,
     incognito: bool,
+}
+
+fn asked_frame(asked: Rect) -> Frame {
+    Frame::new(
+        asked.x,
+        asked.y,
+        asked
+            .width
+            .max(f64::from(ardia_theme::layout::MIN_WINDOW_WIDTH)),
+        asked.height.max(f64::from(ardia_ui::window::MIN_HEIGHT)),
+    )
 }
 
 fn index_before(
@@ -81,6 +94,7 @@ impl AppCoordinator {
                 focused,
                 state,
                 popup,
+                bounds,
                 profile,
                 incognito,
                 ..
@@ -92,6 +106,7 @@ impl AppCoordinator {
                     focused,
                     state,
                     popup,
+                    bounds,
                     profile,
                     incognito,
                 },
@@ -260,6 +275,7 @@ impl AppCoordinator {
         } else {
             None
         };
+        let frame = wanted.bounds.map(asked_frame);
         let torn = self.torn_off_group(&tabs, kind);
         let mut opened = Vec::new();
         let window = if torn.is_empty() {
@@ -267,7 +283,7 @@ impl AppCoordinator {
                 kind,
                 profile,
                 url: first_url,
-                frame: None,
+                frame,
             })?;
             let window = made.window.ok_or("no window opened")?;
             opened.extend(made.tab);
@@ -285,7 +301,7 @@ impl AppCoordinator {
             let window = self
                 .act_for_extension(Action::TearOffTabs {
                     tabs: torn.clone(),
-                    frame: None,
+                    frame,
                 })?
                 .window
                 .ok_or("no window opened")?;
@@ -297,6 +313,9 @@ impl AppCoordinator {
             }
             window
         };
+        if frame.is_some() {
+            self.keep_exact_place(&window);
+        }
         let more = if tabs.is_empty() { 1 } else { 0 };
         for url in wanted.urls.iter().skip(more) {
             let made = self.act_for_extension(Action::NewTab {

@@ -91,6 +91,7 @@ fn create(
         focused: true,
         state: ExtensionWindowState::Normal,
         popup,
+        bounds: None,
         profile: None,
         incognito: false,
     }
@@ -551,6 +552,7 @@ fn a_new_window_asked_unfocused_leaves_focus_where_it_was() {
             focused: false,
             state: ExtensionWindowState::Normal,
             popup: false,
+            bounds: None,
             profile: None,
             incognito: false,
         },
@@ -572,6 +574,7 @@ fn a_new_window_asked_unfocused_leaves_focus_where_it_was() {
             focused: false,
             state: ExtensionWindowState::Normal,
             popup: false,
+            bounds: None,
             profile: None,
             incognito: false,
         },
@@ -582,6 +585,69 @@ fn a_new_window_asked_unfocused_leaves_focus_where_it_was() {
             .any(|effect| matches!(effect, crate::coordinator::ShellEffect::FocusWindow { .. })),
         "another app keeps focus"
     );
+}
+
+#[test]
+fn a_new_window_opens_at_the_bounds_an_extension_asked_for() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let asked = |x, y, width, height| Some(Rect::new(x, y, width, height));
+    for (bounds, expected) in [
+        (None, None),
+        (
+            asked(300.0, 200.0, 900.0, 700.0),
+            Some(Frame::new(300.0, 200.0, 900.0, 700.0)),
+        ),
+        (
+            asked(-40.0, 0.0, 420.0, 360.0),
+            Some(Frame::new(-40.0, 0.0, 500.0, 400.0)),
+        ),
+    ] {
+        for from in ["a url", "nothing", "a tab", "tabs of two windows"] {
+            let (app, engine, first) = world(true);
+            let a = new_tab(&app, &first, "https://a.test/");
+            let second = new_window(&app, "https://b.test/");
+            let b = tab_ids(&app, &second)[0].clone();
+            let (tabs, urls) = match from {
+                "a url" => (Vec::new(), vec!["https://new.test/".to_owned()]),
+                "nothing" => (Vec::new(), Vec::new()),
+                "a tab" => (vec![engine_tab(&app, &a)], Vec::new()),
+                _ => (vec![engine_tab(&app, &a), engine_tab(&app, &b)], Vec::new()),
+            };
+            let known = windows(&app);
+            let since = engine.calls().len();
+            ask(
+                &app,
+                &engine,
+                ExtensionWindowRequest::CreateWindow {
+                    request: "c1".into(),
+                    tabs,
+                    urls,
+                    focused: true,
+                    state: ExtensionWindowState::Normal,
+                    popup: false,
+                    bounds,
+                    profile: None,
+                    incognito: false,
+                },
+            );
+            assert!(failures_since(&engine, since).is_empty(), "{from}");
+            let made = windows(&app)
+                .into_iter()
+                .find(|window| !known.contains(window))
+                .expect("a new window");
+            let state = app.store().snapshot();
+            assert_eq!(
+                state.window(made.as_str()).unwrap().frame,
+                expected,
+                "{from}"
+            );
+            assert_eq!(
+                app.opens_for_the_first_time(&made),
+                bounds.is_none(),
+                "{from}: a window with a place of its own never steps aside"
+            );
+        }
+    }
 }
 
 #[test]
@@ -603,6 +669,7 @@ fn an_unfocused_create_that_empties_the_focused_window_still_answers() {
             focused: false,
             state: ExtensionWindowState::Normal,
             popup: false,
+            bounds: None,
             profile: None,
             incognito: false,
         },
@@ -636,6 +703,7 @@ fn a_new_window_asked_maximized_answers_once_it_is() {
             focused: true,
             state: ExtensionWindowState::Maximized,
             popup: false,
+            bounds: None,
             profile: None,
             incognito: false,
         },
@@ -791,6 +859,7 @@ fn an_incognito_create_naming_its_own_profile_opens_an_incognito_window() {
             focused: true,
             state: ExtensionWindowState::Normal,
             popup: false,
+            bounds: None,
             profile: Some(own),
             incognito: true,
         },
@@ -816,6 +885,7 @@ fn create_private(request: &str, profile: EngineProfileId) -> ExtensionWindowReq
         focused: true,
         state: ExtensionWindowState::Normal,
         popup: false,
+        bounds: None,
         profile: Some(profile),
         incognito: true,
     }

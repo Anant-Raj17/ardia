@@ -277,6 +277,7 @@ pub enum ExtensionWindowRequest {
         focused: bool,
         state: ExtensionWindowState,
         popup: bool,
+        bounds: Option<Rect>,
         profile: Option<EngineProfileId>,
         incognito: bool,
     },
