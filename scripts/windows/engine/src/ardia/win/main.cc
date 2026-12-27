@@ -15,6 +15,7 @@
 #include "ardia/desktop/ac_desktop_host_core.h"
 #include "ardia/desktop/ac_desktop_memory_policy.h"
 #include "ardia/desktop/ac_desktop_quit_stall.h"
+#include "ardia/linux/ac_linux_close_hooks.h"
 #include "chrome/browser/ardia/ac_cli_console_ring.h"
 #include "chrome/browser/ardia/ac_cli_lean_mode.h"
 #include "chrome/browser/ardia/ac_cli_tab_interceptors.h"
@@ -1082,7 +1083,7 @@ std::unique_ptr<ardia::desktop::CommittedQuitWatch>& QuitWatch() {
   return *watch;
 }
 
-constexpr bool kWindowsAsksAboutDownloadsItself = false;
+constexpr bool kWindowsAsksAboutDownloadsItself = true;
 
 base::TimeTicks& QuitStallChecked() {
   static base::TimeTicks checked;
@@ -1151,6 +1152,7 @@ void WatchQuitCancelled() {
 }
 
 void QuitApp() {
+  ardia::SetLinuxQuitAsksAboutDownloads(kWindowsAsksAboutDownloadsItself);
   MarkExiting();
   MarkStartSettled();
   WatchQuitCancelled();

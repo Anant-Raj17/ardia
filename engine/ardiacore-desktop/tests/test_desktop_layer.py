@@ -1846,13 +1846,11 @@ int main() {
 
   blocking_downloads = 2;
   WatchQuitCancelled();
-  Tick(60 * 60 * 4);
-  assert(exits_ignoring_unload == 1 && QuitWatch());
-  blocking_downloads = 0;
   Tick(kTicksToBound - 1);
   assert(exits_ignoring_unload == 1);
   Tick(1);
   assert(exits_ignoring_unload == 2);
+  blocking_downloads = 0;
 
   WatchQuitCancelled();
   for (int tab = 0; tab < 40; ++tab) {
@@ -1899,7 +1897,7 @@ int main() {
   assert(!emitted.empty() && emitted.back() == "quitCancelled" && KeepAlive());
   assert(exits_ignoring_unload == 3);
 
-  for (bool asked : reads_asked) assert(!asked);
+  for (bool asked : reads_asked) assert(asked);
   std::printf("windows quit watch passed\\n");
   return 0;
 }
@@ -1926,7 +1924,7 @@ class CommittedQuitStallTests(unittest.TestCase):
             self.build_and_run(scratch, 'quit_stall_test', ['-O1'])
 
     @unittest.skipUnless(shutil.which(os.environ.get('CXX', 'c++')), 'no C++ compiler')
-    def test_windows_waits_out_its_native_downloads_prompt_and_ends_a_stalled_quit(self):
+    def test_windows_ends_a_stalled_quit_also_with_downloads_the_app_asked_about(self):
         win = (WIN / 'main.cc').read_text()
         start = win.index('constexpr base::TimeDelta kQuitCheckEvery =')
         end = win.index('\n}\n\nvoid QuitApp() {', start)
@@ -1975,7 +1973,8 @@ class CommittedQuitStallTests(unittest.TestCase):
             self.assertIn('StopWatchingCommittedQuit();', body[:body.index('\n  }\n')], name)
         watch = win[win.index('void WatchQuitCancelled() {'):]
         self.assertIn('QuitStall().Commit(QuitWatch()->Read(kWindowsAsksAboutDownloadsItself));', watch[:watch.index('\n}\n')])
-        self.assertIn('constexpr bool kWindowsAsksAboutDownloadsItself = false;', win)
+        self.assertIn('constexpr bool kWindowsAsksAboutDownloadsItself = true;', win)
+        self.assertIn('ardia::SetLinuxQuitAsksAboutDownloads(kWindowsAsksAboutDownloadsItself);', win[win.index('void QuitApp() {'):win.index('chrome::CloseAllBrowsersAndQuit();')])
         still = win[win.index('void CheckQuitStillGoing() {'):]
         still = still[:still.index('\n}\n')]
         self.assertRegex(still, r'QuitStall\(\)\.Advance\(elapsed_ms,\s*QuitWatch\(\)->Read\(kWindowsAsksAboutDownloadsItself\)\)')
