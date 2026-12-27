@@ -1454,19 +1454,27 @@ mod appkit {
         use objc2::msg_send;
         use objc2::runtime::{AnyObject, Sel};
 
-        static COMMANDS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        static COMMANDS: Mutex<Vec<serde_json::Value>> = Mutex::new(Vec::new());
         pub static ASKING: AtomicBool = AtomicBool::new(false);
 
         pub unsafe extern "C" fn note(_: *mut c_void, json: *const c_char) {
             let json = unsafe { CStr::from_ptr(json) }.to_string_lossy();
             let event: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
-            if let Some(command) = event["command"].as_str() {
-                COMMANDS.lock().unwrap().push(command.to_owned());
+            if event["command"].is_string() {
+                let sent = serde_json::json!([event["command"], event["arg"]]);
+                COMMANDS.lock().unwrap().push(sent);
             }
         }
 
-        pub fn commands() -> Vec<String> {
+        pub fn menu_commands() -> Vec<serde_json::Value> {
             std::mem::take(&mut *COMMANDS.lock().unwrap())
+        }
+
+        pub fn commands() -> Vec<String> {
+            menu_commands()
+                .iter()
+                .filter_map(|sent| sent[0].as_str().map(str::to_owned))
+                .collect()
         }
 
         pub extern "C-unwind" fn terminate_like_the_engine(
@@ -1536,6 +1544,85 @@ mod appkit {
             ASKING.store(false, Ordering::SeqCst);
         }
         Ok(())
+    }
+
+    const QUIT_MENU_CHILD: &str = "--quit-menu-child";
+
+    fn the_quit_menu_item_tells_its_shortcut_from_a_click_child(
+        mtm: MainThreadMarker,
+    ) -> Result<(), String> {
+        use objc2::runtime::AnyObject;
+        use objc2::{class, msg_send};
+        use objc2_foundation::{NSString, ns_string};
+        use repeated_quits::{menu_commands, note};
+
+        const KEY_DOWN: usize = 10;
+        const COMMAND: usize = 1 << 20;
+
+        platform::install_background_guard().map_err(|e| e.to_string())?;
+        let app = NSApplication::sharedApplication(mtm);
+        app.finishLaunching();
+        platform::install_bridge_host_for_test(note)
+            .map_err(|e| format!("the bridge takes this host: {e}"))?;
+        for _ in 0..2 {
+            dia_menu_bar(&context())
+                .install()
+                .map_err(|e| e.to_string())?;
+        }
+        let menu = app.mainMenu().ok_or("no main menu")?;
+        let press = |key: &NSString, is_repeat: bool| -> Result<Vec<Value>, String> {
+            let event: Option<Retained<AnyObject>> = unsafe {
+                msg_send![
+                    class!(NSEvent),
+                    keyEventWithType: KEY_DOWN,
+                    location: NSPoint::new(0.0, 0.0),
+                    modifierFlags: COMMAND,
+                    timestamp: 0.0f64,
+                    windowNumber: 0isize,
+                    context: std::ptr::null::<AnyObject>(),
+                    characters: key,
+                    charactersIgnoringModifiers: key,
+                    isARepeat: is_repeat,
+                    keyCode: 0u16
+                ]
+            };
+            let event = event.ok_or("no key event")?;
+            let performed: bool = unsafe { msg_send![&*menu, performKeyEquivalent: &*event] };
+            ensure(performed, format!("the menu bar performs {key}"))?;
+            Ok(menu_commands())
+        };
+        for (is_repeat, arg) in [(false, "shortcut"), (true, "heldShortcut")] {
+            let sent = press(ns_string!("q"), is_repeat)?;
+            ensure(
+                sent == [json!(["quit", arg])],
+                format!("repeat {is_repeat}: {sent:?}"),
+            )?;
+        }
+        let other = press(ns_string!("t"), true)?;
+        ensure(
+            other == [json!(["newTab", null])],
+            format!("another item keeps its own argument: {other:?}"),
+        )?;
+        let app_menu = submenu_at(&menu, 0)?;
+        let quit = (0..app_menu.numberOfItems())
+            .find(|at| {
+                app_menu
+                    .itemAtIndex(*at)
+                    .is_some_and(|item| item.title().to_string() == "Quit Ardia")
+            })
+            .ok_or("no Quit item")?;
+        app_menu.performActionForItemAtIndex(quit);
+        let clicked = menu_commands();
+        ensure(
+            clicked == [json!(["quit", null])],
+            format!("a click carries no shortcut: {clicked:?}"),
+        )
+    }
+
+    fn the_quit_menu_item_tells_its_shortcut_from_a_click(
+        _: MainThreadMarker,
+    ) -> Result<(), String> {
+        the_child_check_passes(QUIT_MENU_CHILD, "Quit menu item")
     }
 
     fn a_quit_repeated_while_one_is_asked_about_is_reported(
@@ -2228,6 +2315,10 @@ mod appkit {
                 "repeated quit",
                 a_quit_repeated_while_one_is_asked_about_is_reported_child,
             )),
+            Some(QUIT_MENU_CHILD) => Some((
+                "Quit menu item",
+                the_quit_menu_item_tells_its_shortcut_from_a_click_child,
+            )),
             Some(EDIT_MENU_CHECK_CHILD) => {
                 Some(("Edit menu", edit_menu_rebuilds_keep_emoji_and_symbols_child))
             }
@@ -2242,7 +2333,7 @@ mod appkit {
                 }
             };
         }
-        let checks: [(&str, Check); 27] = [
+        let checks: [(&str, Check); 28] = [
             (
                 "a hidden start is a background app before AppKit starts",
                 a_hidden_start_is_a_background_app_before_appkit_starts,
@@ -2262,6 +2353,10 @@ mod appkit {
             (
                 "a quit repeated while one is asked about is reported",
                 a_quit_repeated_while_one_is_asked_about_is_reported,
+            ),
+            (
+                "the Quit menu item tells its shortcut from a click",
+                the_quit_menu_item_tells_its_shortcut_from_a_click,
             ),
             (
                 "a system quit nobody holds is cancelled instead of waiting forever",
