@@ -448,10 +448,17 @@ impl HostEmitter {
         payload: &JsonValue,
         give_up: std::time::Instant,
         wanted: &dyn Fn() -> bool,
+        keep_waiting: &dyn Fn() -> bool,
     ) -> crate::runtime::Emitted {
         let encoded = serde_json::to_string(payload).unwrap_or_else(|_| "null".to_owned());
-        self.link
-            .emit_waiting(&self.module, &self.event, encoded, give_up, wanted)
+        self.link.emit_waiting(
+            &self.module,
+            &self.event,
+            encoded,
+            give_up,
+            wanted,
+            keep_waiting,
+        )
     }
 }
 

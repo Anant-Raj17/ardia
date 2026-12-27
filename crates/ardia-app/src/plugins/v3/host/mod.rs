@@ -264,6 +264,17 @@ impl PluginCtx {
         payload: &Value,
         wanted: &dyn Fn() -> bool,
     ) -> bool {
+        self.emit_or_wait(module, event, payload, wanted, wanted)
+    }
+
+    pub fn emit_or_wait(
+        &self,
+        module: &str,
+        event: &str,
+        payload: &Value,
+        wanted: &dyn Fn() -> bool,
+        keep_waiting: &dyn Fn() -> bool,
+    ) -> bool {
         if !self.alive() {
             return false;
         }
@@ -277,7 +288,8 @@ impl PluginCtx {
         };
         let wanted = || self.alive() && wanted();
         loop {
-            match emitter.emit_waiting(payload, Instant::now() + STALL_NOTE, &wanted) {
+            match emitter.emit_waiting(payload, Instant::now() + STALL_NOTE, &wanted, keep_waiting)
+            {
                 Emitted::Sent => return true,
                 Emitted::Gone => return false,
                 Emitted::TooLarge => {

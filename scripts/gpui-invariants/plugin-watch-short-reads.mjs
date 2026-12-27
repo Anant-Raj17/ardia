@@ -17,6 +17,8 @@ test("a plugin's watched folder that couldn't be read to the end is never compar
   const waiting = functionBody(production(read("crates/ardia-shell/src/runtime.rs")), "take_waiting") ?? "";
   assert.match(waiting, /loop \{\s*if [^{]*!wanted\(\)[^{]*\{\s*return Err\(Emitted::Gone\);\s*\}\s*if Self::fits\(/, "a waiting event is checked before it takes the room, so none arrives after unwatch (#17670)");
   assert.match(functionBody(code, "of") ?? "", /if tried == MAX_TRIED_ENTRIES \{\s*seen\.whole = false;\s*break;/, "a scan stops after a limited number of tries and asks for another");
+  const socket = functionBody(production(read("crates/ardia-app/src/plugins/v3/host/net/websocket/mod.rs")), "deliver") ?? "";
+  assert.match(socket, /^[^;]*ctx\.emit_or_wait\([^;]*\);\s*\}?\s*$/, "a WebSocket message is let in or waits in one step, so a close in between can't drop it");
   const limit = Number(code.match(/MAX_WATCHED_ENTRIES: usize = if cfg!\(test\) \{ \d+ \} else \{ (\d+) \}/)?.[1]);
   assert.ok(read("spec/plugins-v3.md").includes(`at most ${limit.toLocaleString("en-US")} of a folder's entries`), "the spec tells plugins the limit");
 });
