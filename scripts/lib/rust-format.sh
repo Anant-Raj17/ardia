@@ -3,29 +3,40 @@ without_root() {
   ROOT="$1/" LC_ALL=C awk 'index($0, ENVIRON["ROOT"]) == 1 { $0 = substr($0, length(ENVIRON["ROOT"]) + 1) } { print }'
 }
 
+manifest_editions() {
+  awk '
+    /^[ \t]*\[/ {
+      crate = /^[ \t]*\[[ \t]*package[ \t]*\]/
+      workspace = /^[ \t]*\[[ \t]*workspace[ \t]*\.[ \t]*package[ \t]*\]/
+      if (crate) own = "2015"
+    }
+    (crate || workspace) && /^[ \t]*["\047]?edition["\047]?[ \t]*[.=]/ {
+      value = "inherited"
+      if (match($0, /^[^.=]*=[ \t]*["\047][0-9]+["\047]/)) {
+        value = substr($0, RSTART, RLENGTH)
+        gsub(/[^0-9]/, "", value)
+      }
+      if (crate) own = value; else shared = value
+    }
+    END { print (own ? own : "none"), (shared ? shared : "none") }
+  '
+}
+
 crate_edition() {
-  local folder edition
-  folder="$(dirname -- "$1")"
-  while :; do
+  local folder="./$1" own shared inherits=
+  while [ "$folder" != . ]; do
+    folder="${folder%/*}"
     if [ -f "$folder/Cargo.toml" ]; then
-      edition="$(awk '
-        /^[ \t]*\[/ {
-          crate = /^[ \t]*\[[ \t]*package[ \t]*\]/
-          shared = /^[ \t]*\[[ \t]*workspace[ \t]*\.[ \t]*package[ \t]*\]/
-          if (crate) named = 1
-        }
-        (crate || shared) && /^[ \t]*edition[ \t]*[.=]/ {
-          if (match($0, /=[ \t]*["\047][0-9]+["\047]/)) {
-            found = substr($0, RSTART, RLENGTH)
-            gsub(/[^0-9]/, "", found)
-          } else inherited = 1
-        }
-        END { if (found) print found; else if (named && !inherited) print 2015 }
-      ' <"$folder/Cargo.toml")"
-      if [ -n "$edition" ]; then echo "$edition"; return 0; fi
+      read -r own shared < <(manifest_editions <"$folder/Cargo.toml")
+      if [ -z "$inherits" ]; then
+        case "$own" in
+          none) ;;
+          inherited) inherits=1 ;;
+          *) echo "$own"; return 0 ;;
+        esac
+      fi
+      if [ "$shared" != none ]; then echo "$shared"; return 0; fi
     fi
-    [ "$folder" != . ] || break
-    folder="$(dirname -- "$folder")"
   done
   echo 2015
 }
