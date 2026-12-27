@@ -157,8 +157,12 @@ mod tests {
         assert_eq!(resized[0].1, NSSize::new(500., 300.));
         assert_eq!(resized[0].3, attached[0].3, "a resize keeps the same layer");
 
+        assert!(present(frame(1, 3, 41, 1000)).unwrap());
+        let replaced: Vec<u32> = hosted(&host).iter().map(|layer| layer.0).collect();
+        assert_eq!(replaced, [41], "a new context takes the old one's place");
+
         assert!(present(frame(2, 1, 43, 1000)).unwrap());
-        assert!(!present(frame(1, 3, 42, 1000)).unwrap());
+        assert!(!present(frame(1, 4, 41, 1000)).unwrap());
         let swapped: Vec<u32> = hosted(&host).iter().map(|layer| layer.0).collect();
         assert_eq!(swapped, [43], "a dead engine's surface never comes back");
 
