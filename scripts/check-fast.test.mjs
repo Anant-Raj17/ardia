@@ -255,3 +255,51 @@ test("fmt checks changed and new files whatever their names are, and remembers t
     }
   }
 });
+
+test("after a failed --all-files, the next run checks what cargo fmt named and everything changed since the last check", () => {
+  const fake = join(root, "cargo-bin");
+  mkdirSync(fake);
+  tool(fake, "cargo", 'cat "$FAKE_CARGO"; exit "$FAKE_EXIT"');
+  tool(fake, "rustfmt", 'head -1 >> "$FAKE_LOG"');
+  for (const { path, major } of shells) {
+    const tree = makeTree(`cargo ${major}`, ["ardia-ui"]);
+    const git = (...args) => execFileSync("git", ["-C", tree, ...args]);
+    const [reached, late, outside] = ["reached", "late", "outside"].map((name) => `crates/ardia-ui/${name}.rs`);
+    const write = (name, age) => {
+      writeFileSync(join(tree, name), `${name}\n`);
+      utimesSync(join(tree, name), Date.now() / 1000 - age, Date.now() / 1000 - age);
+    };
+    git("init", "-q");
+    write(reached, 600);
+    write(outside, 600);
+    git("add", "crates");
+    git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "first");
+    const log = join(root, `cargo-${major}.log`);
+    const said = join(root, `cargo-${major}.txt`);
+    const check = (args, lines = [], exit = 0) => {
+      writeFileSync(log, "");
+      writeFileSync(said, lines.map((line) => `${line}\n`).join(""));
+      const result = spawnSync(path, [join(tree, "scripts", "check-fast.sh"), "--no-clippy", ...args], {
+        cwd: tree, encoding: "utf8", env: { ...hostEnv(), PATH: `${fake}:${process.env.PATH}`, FAKE_LOG: log, FAKE_CARGO: said, FAKE_EXIT: String(exit) },
+      });
+      return { ...result, files: readFileSync(log, "utf8").split("\n").filter(Boolean).sort() };
+    };
+    const opened = (...names) => names.map((name) => `Formatting ${tree}/${name}`);
+    const checkedAt = (age) => utimesSync(join(tree, "target", "check-fast", "fmt-stamp"), Date.now() / 1000 - age, Date.now() / 1000 - age);
+    assert.match(check([]).stdout, /nothing changed since the last check/);
+    checkedAt(300);
+
+    const named = check(["--all-files"], [...opened(reached), `Diff in ${tree}/${reached}:3:`], 1);
+    assert.equal(named.status, 1, `bash ${major}: ${named.stdout}${named.stderr}`);
+    assert.deepEqual(named.files, [outside], `bash ${major}: cargo fmt already opened the other one`);
+    assert.deepEqual(check([]).files, [reached], `bash ${major}: the file cargo fmt named, although it didn't change`);
+    assert.match(check([]).stdout, /nothing changed since the last check/, `bash ${major}: it was fine this time`);
+
+    checkedAt(300);
+    write(late, 60);
+    const unnamed = check(["--all-files"], [...opened(reached, late), "error: this file contains an unclosed delimiter"], 101);
+    assert.equal(unnamed.status, 1, `bash ${major}: ${unnamed.stdout}${unnamed.stderr}`);
+    assert.deepEqual(unnamed.files, [outside]);
+    assert.deepEqual(check([]).files, [late], `bash ${major}: cargo fmt named no file, so what changed since the last good check counts as unchecked`);
+  }
+});
