@@ -1750,11 +1750,14 @@ def heartbeat(interval=HEARTBEAT_SECONDS, clock=time.monotonic):
     stop = threading.Event()
 
     def beat():
-        while not stop.wait(interval):
-            with ACTIVE_PROCESSES_LOCK:
-                running = list(RUNNING.values())
-            for line in heartbeat_lines(running, clock(), interval):
-                print(line, flush=True)
+        try:
+            while not stop.wait(interval):
+                with ACTIVE_PROCESSES_LOCK:
+                    running = list(RUNNING.values())
+                for line in heartbeat_lines(running, clock(), interval):
+                    print(line, flush=True)
+        except Exception:
+            sys.excepthook(*sys.exc_info())
 
     with ThreadPoolExecutor(max_workers=1, thread_name_prefix="gpui-tests-heartbeat") as pool:
         beating = pool.submit(beat)

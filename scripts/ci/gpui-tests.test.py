@@ -2701,6 +2701,18 @@ class RunnerTest(unittest.TestCase):
                     threading.Event().wait(0.01)
         self.assertIn("... still running after 600s: harness attached_windows", out.getvalue())
 
+    def test_a_heartbeat_that_fails_says_why_and_leaves_the_run_alone(self):
+        failed = threading.Event()
+
+        def fail(*_):
+            failed.set()
+            raise OSError("the output pipe closed")
+
+        with patch.object(gpui, "heartbeat_lines", fail), contextlib.redirect_stderr(io.StringIO()) as err:
+            with gpui.heartbeat(interval=0.01):
+                self.assertTrue(failed.wait(20))
+        self.assertIn("OSError: the output pipe closed", err.getvalue())
+
     def test_nextest_names_slow_tests_and_terminates_hung_ones(self):
         config = gpui.nextest_config(Path("/tmp/junit.xml"))
         self.assertTrue(config.startswith(
