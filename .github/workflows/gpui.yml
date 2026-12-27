@@ -372,13 +372,18 @@ jobs:
             scripts
             third_party
             tools/lint-rules
-      - run: python3 -IB scripts/ci/gpui-plan.test.py
+      - id: plan-tests
+        background: true
+        run: python3 -IB scripts/ci/gpui-plan.test.py
+      - id: metal-tests
+        if: needs.plan.outputs.planner_tests_full == 'true'
+        background: true
+        run: python3 -IB scripts/ci/metal-inputs.test.py
       - if: needs.plan.outputs.planner_tests_full == 'true'
         run: python3 -IB scripts/ci/gpui-tests.test.py
       - if: needs.plan.outputs.planner_tests_full != 'true'
         run: python3 -IB scripts/ci/gpui-tests.test.py --repo-invariants
-      - if: needs.plan.outputs.planner_tests_full == 'true'
-        run: python3 -IB scripts/ci/metal-inputs.test.py
+      - wait: [plan-tests, metal-tests]
 
   lint:
     name: GPUI lint (Linux)
