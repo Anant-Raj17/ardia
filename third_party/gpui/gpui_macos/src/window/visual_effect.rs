@@ -1848,28 +1848,43 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_fractional_swipe_moves_the_material_without_a_layout_pass() {
+    fn moved(region: &VisualEffectRegion, offset: f32) -> VisualEffectRegion {
+        let mut moved = region.clone();
+        moved.bounds.origin.x = ScaledPixels(region.bounds.origin.x.0 + offset);
+        moved
+    }
+
+    fn swipes_without_a_layout_pass(
+        panel: &VisualEffectRegion,
+        step: fn(&VisualEffectRegion, f32) -> VisualEffectRegion,
+    ) -> (usize, usize) {
         let mut harness = Harness::new();
-        let mut panel = region(420.3, [20.; 4]);
-        panel.bounds.size.width = ScaledPixels(83.33);
-        panel.layers = Some(Arc::new(panel_layers()));
-        harness.apply(placed(&panel));
+        harness.apply(placed(panel));
         let settled = harness.view.view.frame().size;
-        let (mut noisy, mut looks_clipped) = (false, false);
+        let (mut resized, mut clipped) = (0, 0);
         for offset in swipe_offsets() {
-            let panel = slid(&panel, offset);
+            let panel = step(panel, offset);
             let placement = placed(&panel);
-            noisy |= placement.size() != [settled.width, settled.height];
-            looks_clipped |= panel.is_clipped();
+            resized += usize::from(placement.size() != [settled.width, settled.height]);
+            clipped += usize::from(panel.is_clipped());
             let wanted = placement.frame[0];
             assert!(!harness.lays_out(placement), "{offset}");
             let frame = harness.view.view.frame();
             assert_eq!(frame.size, settled);
             assert!((frame.origin.x - wanted).abs() < 1e-9);
         }
-        assert!(noisy, "the swipe never hit the size rounding");
-        assert!(looks_clipped, "the swipe never hit the clip rounding");
+        (resized, clipped)
+    }
+
+    #[test]
+    fn a_fractional_swipe_moves_the_material_without_a_layout_pass() {
+        let mut panel = region(420.3, [20.; 4]);
+        panel.bounds.size.width = ScaledPixels(83.33);
+        panel.layers = Some(Arc::new(panel_layers()));
+        let (resized, _) = swipes_without_a_layout_pass(&panel, slid);
+        assert!(resized > 0, "the swipe never hit the size rounding");
+        let (_, clipped) = swipes_without_a_layout_pass(&panel, moved);
+        assert!(clipped > 0, "the swipe never hit the clip rounding");
     }
 
     #[test]
