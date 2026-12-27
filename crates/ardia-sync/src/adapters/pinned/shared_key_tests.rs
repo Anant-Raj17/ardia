@@ -76,10 +76,11 @@ fn pages(s: &BrowserState) -> BTreeMap<String, Vec<String>> {
     pages
 }
 
+type Holder<'a> = (bool, &'a str, Option<&'a str>);
+
 fn shared_keys(s: &BrowserState) -> Vec<String> {
     let members = pinned_group_members(&s.groups);
-    let mut holders: BTreeMap<(&str, &str, &str), Vec<(bool, &str, Option<&str>)>> =
-        BTreeMap::new();
+    let mut holders: BTreeMap<(&str, &str, &str), Vec<Holder>> = BTreeMap::new();
     for t in s.tabs.values() {
         let pinned = t.pin.is_some() || members.contains(&t.id);
         let home = t.pinned_url.as_deref().filter(|_| pinned);

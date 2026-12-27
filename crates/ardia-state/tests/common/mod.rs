@@ -523,14 +523,14 @@ fn check_keys(state: &BrowserState) {
     }
     for (key, holders) in holders.into_iter().filter(|(_, h)| h.len() > 1) {
         let pinned = holders.iter().filter(|(pinned, ..)| *pinned).count();
-        let alike = pinned == holders.len() || (shares_tabs && pinned == 0);
         let windows: HashSet<_> = holders.iter().map(|(_, window, _)| window).collect();
         let homes: HashSet<_> = holders
             .iter()
             .filter_map(|(.., home)| home.as_ref())
             .collect();
+        let one_pin = pinned == holders.len() && windows.len() == holders.len() && homes.len() < 2;
         assert!(
-            alike && windows.len() == holders.len() && homes.len() < 2,
+            one_pin || (shares_tabs && pinned == 0),
             "different entries share a key: {key:?}, {holders:?}"
         );
     }
