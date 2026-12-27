@@ -488,6 +488,13 @@ pub(crate) const NEXT_RESIZE_WAIT_CAP: std::time::Duration = std::time::Duration
 
 pub(crate) type PlacedPages = Vec<(NativeViewId, NativeViewFrame, Hsla)>;
 
+pub(crate) fn covered(pages: &PlacedPages) -> Vec<(NativeViewId, Bounds<i32>)> {
+    pages
+        .iter()
+        .map(|(id, placement, _)| (*id, placement.visible))
+        .collect()
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ResizeWait {
     held: Option<HeldSize>,
@@ -1109,25 +1116,6 @@ impl WaylandNativeViews {
         })
     }
 
-    pub(crate) fn shown(&self, scene: &Scene) -> Vec<NativeViewId> {
-        let scale = self.scale.get();
-        let Ok(views) = self.views.try_borrow() else {
-            return Vec::new();
-        };
-        let mut shown: Vec<NativeViewId> = Vec::new();
-        for native_view in scene.attached_native_views() {
-            if shown.contains(&native_view.id)
-                || !views.iter().any(|attached| attached.id == native_view.id)
-            {
-                continue;
-            }
-            if native_view_frame(native_view, scale).is_some() {
-                shown.push(native_view.id);
-            }
-        }
-        shown
-    }
-
     pub(crate) fn place_pages(&self, placed: PlacedPages) -> Vec<NativeViewId> {
         if self.views.borrow().is_empty() {
             self.place_backdrop(None, Hsla::default());
@@ -1222,13 +1210,6 @@ impl WaylandNativeViews {
             }
         }
         let area = backdrop_area(placements.iter().map(|(_, placement)| placement.visible));
-        let area = match (area, self.window_area.get()) {
-            (Some(area), Some(window)) if self.scale.get().fract() != 0. => {
-                let spare = Bounds::new(area.origin, area.size + gpui::size(SPARE, SPARE));
-                Some(area.union(&spare.intersect(&window)))
-            }
-            _ => area,
-        };
         let area = match self.window_shape.get() {
             Some(shape) => area
                 .map(|area| area.intersect(&shape.square_area))
@@ -4156,9 +4137,14 @@ mod hole_tests {
                 window.draw(cx).clear(cx);
                 let scene = window.painted_scene();
                 let scale = window.scale_factor();
-                renderer.set_native_view_holes(holes.then(|| NativeViewHoles {
-                    scale,
-                    shown: scene.attached_native_views().map(|view| view.id).collect(),
+                renderer.set_native_view_holes(holes.then(|| {
+                    NativeViewHoles {
+                        scale,
+                        shown: scene
+                            .attached_native_views()
+                            .filter_map(|view| Some((view.id, view.logical_placement(scale)?.1)))
+                            .collect(),
+                    }
                 }));
                 let side = (SIDE * scale) as i32;
                 let extent = gpui::size(gpui::DevicePixels(side), gpui::DevicePixels(side));
@@ -4241,7 +4227,7 @@ mod hole_tests {
         let mut renderer = WgpuHeadlessRenderer::new().expect("the hole test needs WGPU");
         renderer.set_native_view_holes(Some(NativeViewHoles {
             scale,
-            shown: vec![page.id],
+            shown: vec![(page.id, page.logical_placement(scale).unwrap().1)],
         }));
         let side = (64. * scale) as i32;
         let image = renderer
@@ -4276,7 +4262,7 @@ mod hole_tests {
         sc_s.insert_primitive(q);
         sc_s.insert_primitive(p2);
         sc_s.finish();
-        let (scale, shown) = (sc2, vec![p2.id]);
+        let (scale, shown) = (sc2, vec![(p2.id, pl.visible)]);
         renderer.set_native_view_holes(Some(NativeViewHoles { scale, shown }));
         let sz = gpui::size(gpui::DevicePixels(side), gpui::DevicePixels(side));
         let img = renderer.render_scene_to_image(&sc_s, sz).unwrap();
@@ -4286,6 +4272,47 @@ mod hole_tests {
         let lo = (pl.visible.origin.x as f32 * sc2).ceil() as u32;
         let hi = ((pl.visible.origin.x + pl.visible.size.width) as f32 * sc2).floor() as u32;
         assert_eq!(cols, (lo..hi).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn the_window_stays_painted_beside_a_page_made_smaller_for_whole_pixels() {
+        let scale = 1.25;
+        let device = |logical: f32| gpui::ScaledPixels(logical * scale);
+        let from = gpui::point(device(0.), device(0.));
+        let background = gpui::Bounds::new(from, gpui::size(device(64.), device(64.)));
+        let bounds = gpui::Bounds::new(from, gpui::size(device(63.), device(62.)));
+        let mut scene = gpui::Scene::default();
+        scene.insert_primitive(gpui::Quad {
+            bounds: background,
+            content_mask: gpui::ContentMask { bounds: background },
+            background: gpui::rgb(0x0000ff).into(),
+            ..Default::default()
+        });
+        let page = gpui::PaintNativeView::new(
+            gpui::NativeViewId::for_test(1),
+            gpui::HitboxId::placeholder(),
+            bounds,
+            gpui::ContentMask { bounds },
+            gpui::transparent_black(),
+        );
+        scene.insert_primitive(page);
+        scene.finish();
+        let whole = super::native_view_frame(&page, scale).unwrap();
+        let placed = super::on_whole_pixels(&[whole], 0, Some(whole.frame));
+        assert_eq!(placed.visible.size, gpui::size(60, 60));
+        let mut renderer = WgpuHeadlessRenderer::new().expect("the hole test needs WGPU");
+        renderer.set_native_view_holes(Some(NativeViewHoles {
+            scale,
+            shown: super::covered(&vec![(page.id, placed, gpui::transparent_black())]),
+        }));
+        let side = gpui::DevicePixels(80);
+        let image = renderer
+            .render_scene_to_image(&scene, gpui::size(side, side))
+            .unwrap();
+        for (x, y, pixel) in image.enumerate_pixels() {
+            let shows_page = x < 75 && y < 75;
+            assert_eq!(pixel.0[3] == 0, shows_page, "at {x}, {y}");
+        }
     }
 
     #[gpui::test]
