@@ -74,7 +74,7 @@ mod catch_panic_tests;
 mod control_click;
 #[cfg(test)]
 mod drag_frame_tests;
-#[allow(missing_docs)]
+#[allow(missing_docs, clippy::missing_safety_doc)]
 mod external_surface;
 mod frame_shown;
 #[cfg(test)]

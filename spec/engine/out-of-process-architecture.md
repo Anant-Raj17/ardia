@@ -178,6 +178,10 @@ advances, and stays empty for good once closed. A surface the host refuses leave
 frames, epoch advances and closes against a reference model. A platform without a host answers with an error (#17722
 lists what is left).
 
+Two parts of this API are `unsafe`. A host vouches that `native_view` is a live view its platform can attach, in no other
+hierarchy, for as long as the host lives. A caller of `present` or `show` keeps the frame's file descriptor or handle open
+until the call returns.
+
 On macOS the host is `gpui_macos/src/window/external_surface.rs`: a layer-hosting `NSView` with a flipped page layer, the
 same shape as Chromium's own browser window. A new size on the same context id only changes the `CALayerHost`'s bounds
 and scale. A new context id adds its layer before the old one leaves, in one transaction.

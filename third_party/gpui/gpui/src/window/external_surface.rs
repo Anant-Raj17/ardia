@@ -43,15 +43,9 @@ pub struct ExternalSurfaceFrame {
     pub surface: ExternalSurface,
 }
 
-/// # Safety
-///
-/// `native_view` must be a live view this platform can attach, in no other hierarchy, while the host lives.
 pub unsafe trait PlatformExternalSurface {
     fn native_view(&self) -> NonNull<c_void>;
 
-    /// # Safety
-    ///
-    /// The file descriptor or handle in `surface` must stay open during the call.
     unsafe fn show(&self, surface: &ExternalSurface) -> Result<()>;
 
     fn clear(&self);
@@ -76,9 +70,6 @@ impl ExternalSurfaceSlot {
         }
     }
 
-    /// # Safety
-    ///
-    /// The file descriptor or handle in `frame` must stay open during the call.
     pub unsafe fn present(&mut self, frame: &ExternalSurfaceFrame) -> Result<bool> {
         if self.closed || frame.generation == 0 || frame.generation < self.generation {
             return Ok(false);
@@ -150,9 +141,6 @@ impl ExternalSurfaceView {
         &self.view
     }
 
-    /// # Safety
-    ///
-    /// The file descriptor or handle in `frame` must stay open during the call.
     pub unsafe fn present(&self, frame: &ExternalSurfaceFrame) -> Result<bool> {
         unsafe { self.slot.borrow_mut().present(frame) }
     }
