@@ -130,7 +130,7 @@ fn each_link_on_the_way_to_the_hooks_file_is_watched_by_name() {
     watched("endless", &[], &["endless"]);
 
     let ours = |files: &[&str], links: &[&str], end: &str| {
-        let hidden = FolderWatcher::WATCHES_WHOLE_TREES && !files.is_empty();
+        let hidden = !FolderWatcher::WATCHES_ONE_FOLDER_ALONE && !files.is_empty();
         let mut names = links.to_vec();
         names.extend((!hidden).then_some(end));
         names.sort_unstable();
@@ -241,7 +241,11 @@ fn a_change_behind_the_apps_own_linked_hooks_file_is_told_on_every_system() {
                 }
             },
             || told.load(Ordering::SeqCst) > before,
-            if replaced { "a replaced file" } else { "an edit" },
+            if replaced {
+                "a replaced file"
+            } else {
+                "an edit"
+            },
         );
     }
     assert!(theme.live_watcher().unwrap().watching());

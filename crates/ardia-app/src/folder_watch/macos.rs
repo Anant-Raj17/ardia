@@ -350,7 +350,7 @@ impl FolderWatcher {
         Self::with_latency(std::time::Duration::from_secs_f64(LATENCY), on_change)
     }
 
-    pub(crate) const WATCHES_WHOLE_TREES: bool = true;
+    pub(crate) const WATCHES_ONE_FOLDER_ALONE: bool = false;
 
     pub fn with_latency(latency: std::time::Duration, on_change: OnChange) -> FolderWatcher {
         Self::build(latency, false, on_change)

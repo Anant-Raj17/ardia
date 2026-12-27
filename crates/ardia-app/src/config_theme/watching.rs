@@ -115,7 +115,7 @@ impl ConfigTheme {
         files.sort();
         files.dedup();
         paths.extend(files.iter().map(|file| file.to_string_lossy().into_owned()));
-        if FolderWatcher::WATCHES_WHOLE_TREES {
+        if !FolderWatcher::WATCHES_ONE_FOLDER_ALONE {
             let config = real(&self.config_dir);
             own.retain(|name| {
                 !files.contains(name) && !name.parent().is_some_and(|at| config.starts_with(at))
