@@ -303,6 +303,8 @@ fn recursive_mode(mode: WatchMode) -> RecursiveMode {
 }
 
 impl FolderWatcher {
+    pub(crate) const WATCHES_WHOLE_TREES: bool = false;
+
     pub fn with_latency(_latency: std::time::Duration, on_change: OnChange) -> FolderWatcher {
         Self::build(false, on_change)
     }
