@@ -253,6 +253,34 @@ fn a_pin_that_sync_brings_keeps_its_key_and_the_page_that_had_it_gets_another() 
 }
 
 #[test]
+fn every_page_of_a_large_folder_ungrouped_in_the_second_window_has_its_own_key() {
+    let mut w = World::new();
+    let first = w.open();
+    let address = |n: usize| format!("https://page-{n}.example/");
+    let tabs: Vec<TabId> = (0..40).map(|n| w.open_tab(&first, &address(n))).collect();
+    let name = "Work".to_owned();
+    w.act(Action::GroupTabs {
+        tabs: tabs.clone(),
+        name,
+        pinned: true,
+    });
+    let second = w.open();
+    for tab in &tabs {
+        activate(&mut w, tab);
+    }
+    let mut folders = w.state.groups.values();
+    let folder = folders.find(|g| g.window_id == second);
+    let group = folder.expect("the folder is in both windows").id.clone();
+    w.act(Action::Ungroup { group });
+    check_invariants(&w.state);
+    let pages = w.state.tabs.values().filter(|t| t.url.contains("page-"));
+    let pages: Vec<&str> = pages.map(|t| t.pin_key()).collect();
+    let keys: BTreeSet<&str> = pages.iter().copied().collect();
+    assert!(pages.len() > tabs.len(), "pages stay in both windows");
+    assert_eq!(keys.len(), pages.len());
+}
+
+#[test]
 fn copies_of_one_pin_keep_sharing_their_key() {
     for in_folder in [false, true] {
         let mut t = in_two_windows(in_folder);

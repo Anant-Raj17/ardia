@@ -6,16 +6,25 @@ use crate::tab_share::shares_tabs;
 type Family = (ProfileId, String);
 
 trait Keyed {
+    fn id(&self) -> &str;
     fn family(&self) -> Family;
 }
 
 impl Keyed for Tab {
+    fn id(&self) -> &str {
+        self.id.as_str()
+    }
+
     fn family(&self) -> Family {
         (self.profile_id.clone(), self.pin_key().to_owned())
     }
 }
 
 impl Keyed for TabGroup {
+    fn id(&self) -> &str {
+        self.id.as_str()
+    }
+
     fn family(&self) -> Family {
         (self.profile_id.clone(), self.pin_key().to_owned())
     }
@@ -67,6 +76,19 @@ fn without_the_owner<T: Keyed>(holders: Vec<Holder<T>>, open_is_shared: bool) ->
     entries.into_iter().map(items).collect()
 }
 
+fn free_key<T: Keyed>(
+    copies: &[Arc<T>],
+    profile: &ProfileId,
+    used: &mut HashSet<Family>,
+    fresh: impl FnOnce() -> String,
+) -> String {
+    let own = copies.iter().map(|copy| copy.id().to_owned());
+    let mut own = own.filter(|id| !used.contains(&(profile.clone(), id.clone())));
+    let key = own.next().unwrap_or_else(fresh);
+    used.insert((profile.clone(), key.clone()));
+    key
+}
+
 impl Tx<'_> {
     pub(in crate::actions) fn settle_keys(&mut self, prev: &BrowserState) {
         self.unshare_tabs(prev);
@@ -110,14 +132,15 @@ impl Tx<'_> {
             in_other_profiles: false,
         });
         let families = families_of(holders, &asked);
-        for (family, holders) in families {
+        if families.is_empty() {
+            return;
+        }
+        let mut used: HashSet<Family> = self.s.groups.values().map(|g| g.family()).collect();
+        for ((profile, _), holders) in families {
             for copies in without_the_owner(holders, shares_tabs(self.s)) {
-                let taken = |id: &str| {
-                    let mut others = self.s.groups.values();
-                    others.any(|g| g.profile_id == family.0 && g.pin_key() == id)
-                };
-                let own = copies.iter().map(|g| g.id.as_str()).find(|id| !taken(id));
-                let key = own.map_or_else(|| self.ids.group().to_string(), str::to_owned);
+                let key = free_key(&copies, &profile, &mut used, || {
+                    self.ids.group().to_string()
+                });
                 for copy in &copies {
                     if let Some(g) = self.group_mut(&copy.id) {
                         g.pin_key = key_field(copy.id.as_str(), &key);
@@ -166,14 +189,13 @@ impl Tx<'_> {
             in_other_profiles: shares_top_apps(t),
         });
         let families = families_of(holders, &asked);
-        for (family, holders) in families {
+        if families.is_empty() {
+            return;
+        }
+        let mut used: HashSet<Family> = self.s.tabs.values().map(|t| t.family()).collect();
+        for ((profile, _), holders) in families {
             for copies in without_the_owner(holders, shares_tabs(self.s)) {
-                let taken = |id: &str| {
-                    let mut others = self.s.tabs.values();
-                    others.any(|t| t.profile_id == family.0 && t.pin_key() == id)
-                };
-                let own = copies.iter().map(|t| t.id.as_str()).find(|id| !taken(id));
-                let key = own.map_or_else(|| self.ids.tab().to_string(), str::to_owned);
+                let key = free_key(&copies, &profile, &mut used, || self.ids.tab().to_string());
                 for copy in &copies {
                     let _ = self.edit_tab(&copy.id, Topics::TABS, false, |t| {
                         t.pin_key = key_field(t.id.as_str(), &key);
