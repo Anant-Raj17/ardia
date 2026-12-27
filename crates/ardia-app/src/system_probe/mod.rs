@@ -117,11 +117,11 @@ impl<T: Copy + PartialEq + Send + 'static> ProbeCache<T> {
         );
     }
 
-    pub fn forget(&self) -> u64 {
+    #[cfg(test)]
+    fn forget(&self) {
         let mut known = self.known.lock();
-        let generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
+        self.generation.fetch_add(1, Ordering::AcqRel);
         *known = None;
-        generation
     }
 
     pub fn reprobe(&self, probe: impl FnOnce() -> T) -> T {

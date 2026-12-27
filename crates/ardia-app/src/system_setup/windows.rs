@@ -1,22 +1,22 @@
 pub use desktop::DesktopSystem as PlatformSystem;
 
-use crate::system_setup::{SystemCalls, confirm_default_while};
+use crate::system_setup::{DefaultRequest, SystemCalls, confirm_default_while};
 
 pub(crate) fn confirmed_default(calls: &PlatformSystem) -> bool {
     confirm_default_while(|| calls.is_default_browser(), &|| true, std::thread::sleep)
 }
 
-pub(crate) fn set_default_from_settings() -> Option<crate::system_setup::ConfirmDefault> {
+pub(crate) fn set_default_from_settings() -> DefaultRequest {
     if desktop::open_default_apps() {
-        Some(|waiting| {
+        DefaultRequest::Started(Some(|waiting| {
             confirm_default_while(
                 || PlatformSystem.is_default_browser(),
                 waiting,
                 std::thread::park_timeout,
             )
-        })
+        }))
     } else {
-        None
+        DefaultRequest::Failed
     }
 }
 

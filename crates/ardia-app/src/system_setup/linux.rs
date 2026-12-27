@@ -1,12 +1,16 @@
+use crate::system_setup::DefaultRequest;
 pub use desktop::DesktopSystem as PlatformSystem;
 
 pub(crate) fn confirmed_default(_calls: &PlatformSystem) -> bool {
     false
 }
 
-pub(crate) fn set_default_from_settings() -> Option<crate::system_setup::ConfirmDefault> {
-    desktop::set_default();
-    None
+pub(crate) fn set_default_from_settings() -> DefaultRequest {
+    if desktop::set_default() {
+        DefaultRequest::Started(None)
+    } else {
+        DefaultRequest::Failed
+    }
 }
 
 pub mod desktop {

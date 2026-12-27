@@ -3,7 +3,7 @@ use std::sync::Arc;
 use parking_lot::Mutex;
 
 use crate::control_scope::PerScope;
-use crate::system_setup::{PlatformSystem, SystemCalls};
+use crate::system_setup::{DefaultRequest, PlatformSystem, SystemCalls};
 
 pub fn app_version() -> Option<String> {
     None
@@ -49,13 +49,22 @@ impl Prompt {
 
     fn choose<F>(
         &mut self,
-        mut request: impl FnMut() -> Option<F>,
+        mut request: impl FnMut() -> DefaultRequest<F>,
+        mut opened: impl FnMut(),
         probe: impl Fn() -> Option<bool>,
     ) -> bool
     where
         F: FnOnce(&dyn Fn() -> bool) -> bool,
     {
-        while let Some(confirm) = request() {
+        loop {
+            let DefaultRequest::Started(confirm) = request() else {
+                probe();
+                return false;
+            };
+            opened();
+            let Some(confirm) = confirm else {
+                return probe() == Some(true);
+            };
             *self.state.lock() = State::Waiting(std::thread::current());
             let confirmed = confirm(&|| matches!(*self.state.lock(), State::Waiting(_)));
             let status = probe();
@@ -71,7 +80,6 @@ impl Prompt {
             }
             *state = State::Opening;
         }
-        probe() == Some(true)
     }
 }
 
@@ -86,7 +94,7 @@ impl Drop for Prompt {
 pub fn make_default_browser(done: impl FnOnce(bool) + Send + 'static) {
     make_default_browser_with(done, || {
         if cfg!(test) {
-            return None;
+            return DefaultRequest::Failed;
         }
         crate::system_setup::set_default_from_settings()
     });
@@ -94,7 +102,7 @@ pub fn make_default_browser(done: impl FnOnce(bool) + Send + 'static) {
 
 fn make_default_browser_with(
     done: impl FnOnce(bool) + Send + 'static,
-    request: impl FnMut() -> Option<crate::system_setup::ConfirmDefault> + Send + 'static,
+    request: impl FnMut() -> DefaultRequest + Send + 'static,
 ) {
     start_prompt(done, move |mut prompt, finish| {
         crate::counted::thread_under(
@@ -102,10 +110,11 @@ fn make_default_browser_with(
             crate::counted::token(),
             move || {
                 let accepted = if crate::system_probe::settings_can_change_system() {
-                    if !cfg!(test) {
-                        ardia_telemetry::counts::count("default_browser_prompts_opened");
-                    }
-                    prompt.choose(request, crate::system_probe::reprobe_default_browser_status)
+                    prompt.choose(
+                        request,
+                        || ardia_telemetry::counts::count("default_browser_prompts_opened"),
+                        crate::system_probe::reprobe_default_browser_status,
+                    )
                 } else {
                     false
                 };
@@ -166,7 +175,7 @@ fn settings_is_offered_the_default_browser_and_login_item_on_linux_and_windows()
         move |accepted| done.send(accepted).unwrap(),
         move || {
             wrote.send(()).unwrap();
-            None
+            DefaultRequest::Failed
         },
     );
     assert!(!finished.recv().unwrap());
@@ -240,6 +249,7 @@ fn repeated_requests_share_one_worker_and_only_reopen_while_waiting() {
                 let state = Arc::new(Mutex::new(State::Idle));
                 let mut prompt = Prompt::request(&state).unwrap();
                 let mut opens = 0;
+                let mut counted = 0;
                 let waits = std::cell::Cell::new(0);
                 let confirm = |waiting: &dyn Fn() -> bool| {
                     assert!(waiting());
@@ -257,12 +267,18 @@ fn repeated_requests_share_one_worker_and_only_reopen_while_waiting() {
                         opens += 1;
                         assert!(opens <= 2);
                         assert!(Prompt::request(&state).is_none());
-                        opened.then_some(confirm)
+                        if opened {
+                            DefaultRequest::Started(Some(confirm))
+                        } else {
+                            DefaultRequest::Failed
+                        }
                     },
+                    || counted += 1,
                     || Some(accepted),
                 );
                 assert_eq!(opens, 1 + usize::from(opened && !accepted && clicks > 0));
                 assert_eq!(waits.get(), if opened { opens } else { 0 });
+                assert_eq!(counted, waits.get());
                 if !opened || accepted {
                     assert!(Prompt::request(&state).is_none());
                 }
@@ -305,8 +321,9 @@ fn a_retry_wakes_the_chooser_and_checks_for_acceptance_before_reopening() {
             prompt.choose(
                 || {
                     opens += 1;
-                    (opens == 1).then_some(confirm)
+                    DefaultRequest::Started((opens == 1).then_some(confirm))
                 },
+                || {},
                 || Some(accepted),
             );
             drop(prompt);
@@ -335,8 +352,9 @@ fn a_retry_during_the_final_check_requires_an_eligible_nondefault_browser() {
                 || {
                     opens += 1;
                     assert!(opens <= 2);
-                    Some(|_: &dyn Fn() -> bool| confirmed)
+                    DefaultRequest::Started(Some(|_: &dyn Fn() -> bool| confirmed))
                 },
+                || {},
                 || {
                     checks.set(checks.get() + 1);
                     if checks.get() == 1 {
@@ -370,5 +388,29 @@ fn a_failed_worker_start_completes_once_and_releases_the_next_click() {
             |_, _| Err(std::io::Error::other("worker unavailable")),
         );
         assert_eq!(result.into_iter().collect::<Vec<_>>(), [false]);
+    }
+}
+
+#[test]
+fn only_a_successful_synchronous_request_counts_as_opened() {
+    for started in [false, true] {
+        for is_default in [false, true] {
+            let state = Arc::new(Mutex::new(State::Idle));
+            let mut prompt = Prompt::request(&state).unwrap();
+            let mut opened = 0;
+            let accepted = prompt.choose(
+                || -> DefaultRequest {
+                    if started {
+                        DefaultRequest::Started(None)
+                    } else {
+                        DefaultRequest::Failed
+                    }
+                },
+                || opened += 1,
+                || Some(is_default),
+            );
+            assert_eq!(opened, usize::from(started));
+            assert_eq!(accepted, started && is_default);
+        }
     }
 }
