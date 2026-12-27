@@ -131,7 +131,8 @@ build and test what it changed. A job is skipped only when `identity` clearly an
 clear answer it runs and fails.
 
 Adding `full-ci` to an open pull request that changes a file in `linux.yml`'s `paths` starts it again, from the beginning (#17704).
-For any other pull request, start it by hand. No other label starts it: `land` changes nothing it builds on a ready pull request,
+For any other pull request, start it by hand twice, because one run covers one CPU:
+`gh workflow run linux.yml --ref <branch> -f cpu=x64 -f build=everything`, then the same with `cpu=arm64`. No other label starts it: `land` changes nothing it builds on a ready pull request,
 and marking such a draft ready starts it anyway.
 
 Adding `land` or `full-ci` starts `windows.yml` again, and `scripts/ci/windows-reuse.mjs` skips each job whose newest run on
