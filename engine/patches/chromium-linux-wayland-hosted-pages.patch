@@ -477,7 +477,7 @@ diff --git a/ui/ozone/platform/wayland/host/wayland_hosted_window.cc b/ui/ozone/
 new file mode 100644
 --- /dev/null
 +++ b/ui/ozone/platform/wayland/host/wayland_hosted_window.cc
-@@ -0,0 +1,748 @@
+@@ -0,0 +1,755 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -915,6 +915,13 @@ new file mode 100644
 +void WaylandHostedWindow::ClipRootSurface(const gfx::Size& buffer_size_px,
 +                                          gfx::RectF& crop,
 +                                          gfx::SizeF& viewport_px) {
++  gfx::SizeF drawn_px = viewport_px;
++  if (drawn_px.IsEmpty()) {
++    drawn_px = gfx::SizeF(buffer_size_px);
++    if (!crop.IsEmpty()) {
++      drawn_px.Scale(crop.width(), crop.height());
++    }
++  }
 +  gfx::Rect clip = clip_dip_;
 +  if (cropping_shown_buffer_) {
 +    applied_clip_dip_ = clip;
@@ -927,13 +934,14 @@ new file mode 100644
 +    applied_size_px_ = buffer_size_px;
 +    const auto& latched = latched_state();
 +    applied_size_dip_ = latched.bounds_dip.size();
-+    if (buffer_size_px != latched.size_px && !latched.size_px.IsEmpty()) {
-+      applied_size_dip_ = gfx::ScaleToRoundedSize(
-+          buffer_size_px,
++    if (drawn_px != gfx::SizeF(latched.size_px) &&
++        !latched.size_px.IsEmpty()) {
++      applied_size_dip_ = gfx::ToRoundedSize(gfx::ScaleSize(
++          drawn_px,
 +          static_cast<float>(applied_size_dip_.width()) /
 +              latched.size_px.width(),
 +          static_cast<float>(applied_size_dip_.height()) /
-+              latched.size_px.height());
++              latched.size_px.height()));
 +    }
 +    applied_clip_dip_ = clip;
 +    if (matches_held) {
@@ -969,14 +977,13 @@ new file mode 100644
 +  crop = gfx::RectF(base.x() + base.width() * left,
 +                    base.y() + base.height() * top, base.width() * width,
 +                    base.height() * height);
-+  const gfx::SizeF whole_px =
-+      viewport_px.IsEmpty() ? gfx::SizeF(buffer_size_px) : viewport_px;
 +  viewport_px =
-+      gfx::SizeF(whole_px.width() * width, whole_px.height() * height);
++      gfx::SizeF(drawn_px.width() * width, drawn_px.height() * height);
 +}
 +
 +bool CutToWholeUnits(const gfx::SizeF& shown_size, gfx::RectF& source) {
-+  if (shown_size != source.size()) {
++  if (std::abs(shown_size.width() - source.width()) > 0.02f ||
++      std::abs(shown_size.height() - source.height()) > 0.02f) {
 +    return false;
 +  }
 +  const auto whole = [](float value) { return std::floor(value + 0.01f); };
@@ -1835,7 +1842,24 @@ new file mode 100644
    // Apply crop (wp_viewport.set_source).
    if (viewport() && !std::ranges::equal(src_to_set, src_set_)) {
      wp_viewport_set_source(viewport(), src_to_set[0], src_to_set[1],
-@@ -866,6 +903,10 @@
+@@ -789,10 +826,12 @@
+     if (viewport()) {
+       wp_viewport_set_destination(
+           viewport(),
+-          dst_to_set[0] > 0.f ? base::ClampRound(viewport_dst_dip.width())
+-                              : static_cast<int>(dst_to_set[0]),
+-          dst_to_set[1] > 0.f ? base::ClampRound(viewport_dst_dip.height())
+-                              : static_cast<int>(dst_to_set[1]));
++          dst_to_set[0] > 0.f
++              ? std::max(1, base::ClampRound(viewport_dst_dip.width()))
++              : static_cast<int>(dst_to_set[0]),
++          dst_to_set[1] > 0.f
++              ? std::max(1, base::ClampRound(viewport_dst_dip.height()))
++              : static_cast<int>(dst_to_set[1]));
+       needs_commit = true;
+     }
+     UNSAFE_TODO(memcpy(dst_set_, dst_to_set, 2 * sizeof(*dst_to_set)));
+@@ -866,6 +905,10 @@
      return;
    }
  
@@ -1846,7 +1870,7 @@ new file mode 100644
    auto* wayland_output =
        static_cast<WaylandOutput*>(wl_output_get_user_data(output));
  
-@@ -897,6 +938,10 @@
+@@ -897,6 +940,10 @@
      return;
    }
  

@@ -27,10 +27,12 @@ struct SizeF {
   float width() const { return w; }
   float height() const { return h; }
   bool IsEmpty() const { return w <= 0 || h <= 0; }
+  void Scale(float x, float y) { w *= x; h *= y; }
   bool operator==(const SizeF&) const = default;
 };
-Size ScaleToRoundedSize(const Size& size, float x, float y) {
-  return {static_cast<int>(std::lround(size.w * x)), static_cast<int>(std::lround(size.h * y))};
+SizeF ScaleSize(const SizeF& size, float x, float y) { return {size.w * x, size.h * y}; }
+Size ToRoundedSize(const SizeF& size) {
+  return {static_cast<int>(std::lround(size.w)), static_cast<int>(std::lround(size.h))};
 }
 SizeF ScaleSize(const SizeF& size, float by) { return {size.w * by, size.h * by}; }
 struct Rect {
@@ -129,6 +131,8 @@ PATCHED_REAPPLY_CROP
     uint32_t buffer_id = 0;
     bool buffer = false;
     gfx::Size size_px;
+    gfx::SizeF stretched_px;
+    gfx::RectF part;
   };
   Buffer pending_state_, state_;
   int commits = 0;
@@ -215,8 +219,8 @@ void CheckCut(const gfx::RectF& cut, const gfx::SizeF& buffer) {
 }
 
 std::optional<bool> WaylandSurface::ApplyPendingState() {
-  gfx::RectF crop;
-  gfx::SizeF viewport_px;
+  gfx::RectF crop = pending_state_.part;
+  gfx::SizeF viewport_px = pending_state_.stretched_px;
   assert(pending_state_.buffer_id && "there is something to cut");
   assert((pending_state_.buffer || pending_state_.buffer_id == state_.buffer_id) &&
          "a freed buffer is never attached again");
@@ -230,8 +234,8 @@ std::optional<bool> WaylandSurface::ApplyPendingState() {
   assert(source.x() >= 0 && source.x() + source.width() <= 1.0001f);
   assert(source.y() >= 0 && source.y() + source.height() <= 1.0001f);
   const auto near = [](float a, float b) { return std::abs(a - b) < 0.01f; };
-  assert(near(source.width() * state_.size_px.w, size.w) &&
-         near(source.height() * state_.size_px.h, size.h) &&
+  const gfx::SizeF whole = state_.stretched_px.IsEmpty() || !state_.part.IsEmpty() ? gfx::SizeF(state_.size_px) : state_.stretched_px;
+  assert(near(source.width() * whole.w, size.w) && near(source.height() * whole.h, size.h) &&
          "a page is cut, never stretched");
   gfx::SizeF seen(size.w / window_->scale, size.h / window_->scale);
   if (!crop.IsEmpty()) {
@@ -389,6 +393,15 @@ wl_fixed_t wl_fixed_from_double(double value) {
   return static_cast<wl_fixed_t>(std::lround(value * 256));
 }
 
+namespace base {
+int ClampRound(float value) { return static_cast<int>(std::lround(value)); }
+}
+
+std::pair<int, int> Destination(const gfx::SizeF& viewport_dst_dip) {
+  const float dst_to_set[2] = {viewport_dst_dip.width(), viewport_dst_dip.height()};
+  return {PATCHED_DESTINATION};
+}
+
 struct Request {
   wl_fixed_t source[4];
   float destination[2] = {-1, -1};
@@ -425,11 +438,12 @@ PATCHED_REQUEST
 void EveryRequestForACutIsOneWaylandAccepts() {
   int unscaled = 0, scaled = 0;
   for (float scale : {1.f, 1.25f, 1.5f, 1.75f, 2.f, 3.f}) {
-    for (bool sized : {true, false}) {
+    for (const auto [sized, inexact] : {std::pair{true, false}, {true, true}, {false, false}}) {
       for (float width = 1; width <= 701; width += 3.078125f) {
         const gfx::SizeF buffer(701 * scale, 841 * scale);
         const gfx::RectF crop((701 - width) / 701, 0, width / 701, 700.5f / 841);
-        const gfx::SizeF cut(buffer.width() * crop.width(), buffer.height() * crop.height());
+        const gfx::SizeF cut = inexact ? gfx::SizeF(width * scale, 700.5f * scale)
+                                       : gfx::SizeF(buffer.width() * crop.width(), buffer.height() * crop.height());
         const Request request = Ask(buffer, crop, sized ? cut : gfx::SizeF(), {scale});
         const float sent_width = request.source[2] / 256.f, sent_height = request.source[3] / 256.f;
         const float units = sized ? scale : 1.f;
@@ -457,6 +471,49 @@ void EveryRequestForACutIsOneWaylandAccepts() {
     }
   }
   assert(unscaled > 1000 && scaled > 1000);
+}
+
+void APlainColorStretchedOverThePageIsCutLikeAPage() {
+  for (int side : {1, 4}) {
+    WaylandHostedWindow window;
+    g_window = &window;
+    window.latched = window.At(346, 419);
+    window.surface.pending_state_ = {++window.last_buffer_id, true, {side, side}, {346, 419}};
+    window.surface.ApplyPendingState();
+    window.surface.Commit(true);
+    Expect(window, 346, 419);
+    window.Place(346, 3, 1, true);
+    Expect(window, 346, 3);
+  }
+}
+
+void APartOfALargerBufferIsCutByWhatItShows() {
+  for (const gfx::SizeF size : {gfx::SizeF(488, 394), gfx::SizeF()}) {
+    for (int height : {394, 115}) {
+      for (int shown : {1, 3, 100}) {
+        WaylandHostedWindow window;
+        g_window = &window;
+        window.latched = window.At(488, height);
+        window.surface.pending_state_ = {++window.last_buffer_id, true, {701, 841},
+                                         size.IsEmpty() ? size : gfx::SizeF(488, height),
+                                         {0, 0, 488 / 701.f, height / 841.f}};
+        window.surface.ApplyPendingState();
+        window.surface.Commit(true);
+        window.Place(488, shown, 1, true);
+        Expect(window, 488, shown);
+      }
+    }
+  }
+}
+
+void ADestinationNeverHasASideOfZero() {
+  for (float side = 0.01f; side < 3; side += 0.01f) {
+    const auto [width, height] = Destination({side, 700});
+    const auto [wide, low] = Destination({700, side});
+    assert(width >= 1 && height == 700 && wide == 700 && low >= 1 && width - side < 1);
+  }
+  assert((Destination({488.1328125f, 0.46875f}) == std::pair{488, 1}));
+  assert((Destination({479.8828125f, 0.13671875f}) == std::pair{480, 1}));
 }
 
 void APageThatStillShowsItsOldBufferAfterItsSizeChanged() {
@@ -528,5 +585,8 @@ int main() {
   APaneThatOpensOverAPageDrawnForItsOldSize();
   AnUnscaledCutIsAlwaysWholeAndInsideTheBuffer();
   EveryRequestForACutIsOneWaylandAccepts();
+  APlainColorStretchedOverThePageIsCutLikeAPage();
+  APartOfALargerBufferIsCutByWhatItShows();
+  ADestinationNeverHasASideOfZero();
   std::cout << "ok\n";
 }
