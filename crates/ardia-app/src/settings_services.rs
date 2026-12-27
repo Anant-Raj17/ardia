@@ -323,6 +323,11 @@ impl AppCoordinator {
         self.signal.emit(HostTopics::SYNC);
     }
 
+    pub(crate) fn recheck_settings_values(&self, wanted: impl Fn(&SettingsQuery) -> bool) {
+        let asked = self.bridge.lock().settings_services.asked.clone();
+        self.refetch_settings_queries(asked.into_iter().filter(wanted));
+    }
+
     fn refetch_settings_queries(&self, queries: impl IntoIterator<Item = SettingsQuery>) {
         for query in queries {
             if !matches!(query, SettingsQuery::PasswordsUnlocked(_)) {
@@ -602,6 +607,10 @@ impl AppCoordinator {
                     call.stale(),
                 );
             }
+            SettingsCall::Recheck(queries) => {
+                self.recheck_settings_values(|query| queries.contains(query));
+                return answered(Value::Null);
+            }
             SettingsCall::RevokeApproval(key) => {
                 let Some(dir) = self.config.data_dir.clone() else {
                     return refused("no data folder");
@@ -852,6 +861,7 @@ impl AppCoordinator {
                 | SettingsCall::StopWatch
                 | SettingsCall::ViewMyData
                 | SettingsCall::RevokeApproval(_)
+                | SettingsCall::Recheck(_)
                 | SettingsCall::RestoreHiddenElements { .. }
                 | SettingsCall::ReadUserFilters(_)
                 | SettingsCall::SaveUserFilters { .. }
@@ -1447,6 +1457,104 @@ mod tests {
             keys,
             ardia_telemetry::schema::old_events()[LOCAL_COPY_EXPORTED_EVENT].fields
         );
+    }
+
+    #[test]
+    fn a_site_changed_outside_settings_shows_its_new_value_in_settings() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        const ORIGIN: &str = "https://maps.example";
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let world = crate::tab_lifecycle::tests::World::new(1);
+        let app = &world.app;
+        let camera = std::sync::Arc::new(parking_lot::Mutex::new("ask".to_owned()));
+        let reads = std::sync::Arc::new(AtomicUsize::new(0));
+        let (saved, asked) = (camera.clone(), reads.clone());
+        world
+            .engine
+            .set_service_handler("ac_site_settings_get", move |_, _| {
+                asked.fetch_add(1, Ordering::SeqCst);
+                Ok(json!({ "settings": { "camera": { "value": *saved.lock() } } }))
+            });
+        let saved = camera.clone();
+        world
+            .engine
+            .set_service_handler("ac_site_settings_set", move |_, args| {
+                *saved.lock() = args["value"].as_str().unwrap_or_default().to_owned();
+                Ok(json!({ "ok": true }))
+            });
+        let state = app.store().snapshot();
+        let profile = state.windows[&state.window_order[0]].profile_id.clone();
+        let dir = app.service_profile_dir(&profile).expect("a profile folder");
+        let query = SettingsQuery::Site(profile.clone(), ORIGIN.into());
+        let write = |value: &str| {
+            let engine: &dyn ardia_engine::BrowserEngine = world.engine.as_ref();
+            let services = ardia_engine::Services::new(engine, &dir);
+            let reply = app.write_site_setting(services, ORIGIN, Some(("camera", value)));
+            app.spawn(async move {
+                reply.await.expect("the setting is saved");
+            });
+            world.pump();
+        };
+        let shown = || app.cached_settings_value(&query);
+
+        write("allow");
+        assert_eq!(reads.load(Ordering::SeqCst), 0, "Settings never asked");
+        app.settings_value_of(&query);
+        world.pump();
+        assert_eq!(shown(), Some(json!({ "camera": { "value": "allow" } })));
+
+        write("block");
+        assert_eq!(shown(), Some(json!({ "camera": { "value": "block" } })));
+
+        let late = SettingsQuery::Site(profile, "https://late.example".into());
+        world.engine.gate().hold_services(&["ac_site_settings_get"]);
+        app.settings_value_of(&late);
+        world.pump();
+        write("allow");
+        assert_eq!(app.cached_settings_value(&late), None);
+        assert_ne!(world.engine.gate().release_all(), 0);
+        app.poll_parked();
+        world.pump();
+        assert_eq!(
+            app.cached_settings_value(&late),
+            Some(json!({ "camera": { "value": "allow" } })),
+            "an answer from before the change doesn't stay"
+        );
+
+        *camera.lock() = "ask".to_owned();
+        drop(app.run_settings_call(SettingsCall::Recheck(vec![query.clone()])));
+        assert_eq!(
+            shown(),
+            Some(json!({ "camera": { "value": "allow" } })),
+            "the page keeps its value until the engine answers"
+        );
+    }
+
+    #[test]
+    fn rechecking_a_page_reads_what_the_engine_changed_by_itself() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let world = crate::tab_lifecycle::tests::World::new(1);
+        let app = &world.app;
+        let zoom = std::sync::Arc::new(parking_lot::Mutex::new(1.0));
+        let level = zoom.clone();
+        world
+            .engine
+            .set_service_handler("ac_zoom_list", move |_, _| {
+                Ok(json!({ "a.example": *level.lock() }))
+            });
+        let state = app.store().snapshot();
+        let profile = state.windows[&state.window_order[0]].profile_id.clone();
+        let query = SettingsQuery::Zooms(profile);
+        app.settings_value_of(&query);
+        world.pump();
+        *zoom.lock() = 2.0;
+        app.settings_value_of(&query);
+        world.pump();
+        let shown = || app.cached_settings_value(&query);
+        assert_eq!(shown(), Some(json!({ "a.example": 1.0 })));
+        drop(app.run_settings_call(SettingsCall::Recheck(vec![query.clone()])));
+        world.pump();
+        assert_eq!(shown(), Some(json!({ "a.example": 2.0 })));
     }
 
     #[test]
