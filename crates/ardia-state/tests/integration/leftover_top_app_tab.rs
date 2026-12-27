@@ -100,7 +100,7 @@ impl Leftover {
         let tab = Arc::make_mut(&mut self.w.state.tabs)
             .get_mut(&self.tab)
             .unwrap();
-        Arc::make_mut(tab).pin_key = Some(key);
+        Arc::make_mut(tab).pin_key = Some(key.clone());
         self.w.state = reloaded(&self.w.state, self.w.now + 1);
         let tab = &self.w.state.tabs[&self.tab];
         let top_app = self.top_app(&self.personal, MAIL).expect("Mail");

@@ -5,9 +5,9 @@ use ardia_state::groups::pinned_group_members;
 use ardia_state::model::TabPin;
 use ardia_state::{BrowserState, ProfileId, TabId, WindowId};
 
-use super::adapters::pinned::open_tabs::closed_open_tabs;
-use super::rebase_tests::{create_profile, default_profile};
-use super::tests::{Mac, mac, open_win, pstr, tmp};
+use super::open_tabs::closed_open_tabs;
+use crate::rebase_tests::{create_profile, default_profile};
+use crate::tests::{Mac, mac, open_win, pstr, tmp};
 
 const MAIL: &str = "https://mail.example/";
 const OTHER: &str = "https://other.example/";

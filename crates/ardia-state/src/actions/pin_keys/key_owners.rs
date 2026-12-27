@@ -7,26 +7,17 @@ type Family = (ProfileId, String);
 
 trait Keyed {
     fn family(&self) -> Family;
-    fn is_first_holder(&self) -> bool;
 }
 
 impl Keyed for Tab {
     fn family(&self) -> Family {
         (self.profile_id.clone(), self.pin_key().to_owned())
     }
-
-    fn is_first_holder(&self) -> bool {
-        self.pin_key() == self.id.as_str()
-    }
 }
 
 impl Keyed for TabGroup {
     fn family(&self) -> Family {
         (self.profile_id.clone(), self.pin_key().to_owned())
-    }
-
-    fn is_first_holder(&self) -> bool {
-        self.pin_key() == self.id.as_str()
     }
 }
 
@@ -66,7 +57,6 @@ fn without_the_owner<T: Keyed>(holders: Vec<Holder<T>>, open_is_shared: bool) ->
             copies.iter().any(|h| h.in_other_profiles),
             copies.iter().any(|h| h.had_key),
             copies.iter().any(|h| h.pinned),
-            copies.iter().any(|h| h.item.is_first_holder()),
         )
     };
     let owner = (0..entries.len()).rev().max_by_key(|i| rank(&entries[*i]));

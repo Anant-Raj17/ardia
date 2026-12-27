@@ -2,6 +2,8 @@ use crate::common::{World, check_invariants, reloaded};
 use ardia_state::actions::{Action, GroupPatch, ProfilePatch};
 use ardia_state::ids::{GroupId, ProfileId, TabId, WindowId};
 use ardia_state::model::{Orientation, TabPin};
+use ardia_state::sync_writes;
+use ardia_state::tabs::Tab;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -211,6 +213,42 @@ fn pages_saved_with_one_key_are_told_apart_when_the_session_loads() {
         let again = reloaded(&t.w.state, t.w.now + 2);
         let keys = t.pages.each_ref().map(|page| again.tabs[page].pin_key());
         assert_eq!(keys, t.keys(), "the next load changes nothing");
+    }
+}
+
+#[test]
+fn a_pin_that_sync_brings_keeps_its_key_and_the_page_that_had_it_gets_another() {
+    for from_sync in [true, false] {
+        let mut w = World::new();
+        let window = w.open();
+        let page = w.open_tab(&window, MAIL);
+        let mut next = w.state.clone();
+        let arrives = TabId::new("tab-arrives");
+        let home = w.default_profile();
+        let mut pin = Tab::new(
+            arrives.clone(),
+            window.clone(),
+            home,
+            MAIL.to_owned(),
+            w.now,
+        );
+        pin.pin = Some(TabPin::Row);
+        pin.pinned_url = Some(MAIL.into());
+        pin.pin_key = Some(page.to_string());
+        Arc::make_mut(&mut next.tabs).insert(arrives.clone(), Arc::new(pin));
+        let windows = Arc::make_mut(&mut next.windows);
+        let shown = windows.get_mut(&window).expect("the window");
+        Arc::make_mut(shown).tab_ids.insert(0, arrives.clone());
+        let settle = || next.settled_after(&w.state, w.now + 1, &w.ids);
+        let settled = if from_sync {
+            sync_writes::from_sync(settle)
+        } else {
+            settle()
+        };
+        check_invariants(&settled);
+        let keeps = if from_sync { &arrives } else { &page };
+        let key = settled.tabs[keeps].pin_key();
+        assert_eq!(key, page.as_str(), "from sync {from_sync}");
     }
 }
 
