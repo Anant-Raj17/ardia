@@ -80,25 +80,21 @@ pub fn chromium_bookmarks_with(
         return Err(ImportError::NotFound);
     }
     let mut nodes = 0usize;
-    let mut folders = match local {
+    let (mut tree, local_opera) = match local {
         Some(bytes) => roots(bytes?, limits, &mut nodes).ok_or(ImportError::Unreadable)?,
-        None => Vec::new(),
+        None => Default::default(),
     };
-    if let Some(extra) = account
+    let (extra, account_opera) = account
         .and_then(Result::ok)
         .and_then(|bytes| roots(bytes, limits, &mut nodes))
-    {
-        for folder in extra {
-            match folders.iter_mut().find(|existing| existing.role == folder.role) {
-                Some(same) => same
-                    .children
-                    .get_or_insert_with(Vec::new)
-                    .extend(folder.children.unwrap_or_default()),
-                None => folders.push(folder),
-            }
+        .unwrap_or_default();
+    join(&mut tree, extra);
+    for opera in [local_opera, account_opera].iter().flatten() {
+        if let Some(opera) = opera.as_object() {
+            join(&mut tree, folders(opera, &OPERA_ROOTS, limits, &mut nodes));
         }
     }
-    Ok(BookmarkNode::folder(TOP_TITLE, folders, None))
+    Ok(BookmarkNode::folder(TOP_TITLE, tree, None))
 }
 
 pub fn from_webkit(text: &str) -> Option<f64> {
@@ -106,16 +102,33 @@ pub fn from_webkit(text: &str) -> Option<f64> {
     (micros > WEBKIT_EPOCH_OFFSET_MICROS).then(|| (micros - WEBKIT_EPOCH_OFFSET_MICROS) as f64 / 1000.0)
 }
 
-fn roots(bytes: &[u8], limits: &Limits, nodes: &mut usize) -> Option<Vec<BookmarkNode>> {
-    let top = json::parse(bytes, limits.max_json_depth)?;
-    let roots = top.as_object()?.get("roots")?.as_object()?;
-    let opera = roots.get(OPERA_FOLDERS).and_then(Value::as_object);
-    let standard = ROOTS.iter().map(|root| (roots, root));
-    let custom = opera
-        .into_iter()
-        .flat_map(|from| OPERA_ROOTS.iter().map(move |root| (from, root)));
+fn join(tree: &mut Vec<BookmarkNode>, extra: Vec<BookmarkNode>) {
+    for folder in extra {
+        match tree.iter_mut().find(|existing| existing.role == folder.role) {
+            Some(same) => same
+                .children
+                .get_or_insert_with(Vec::new)
+                .extend(folder.children.unwrap_or_default()),
+            None => tree.push(folder),
+        }
+    }
+}
+
+fn roots(bytes: &[u8], limits: &Limits, nodes: &mut usize) -> Option<(Vec<BookmarkNode>, Option<Value>)> {
+    let mut top = json::parse(bytes, limits.max_json_depth)?;
+    let roots = top.as_object_mut()?.get_mut("roots")?.as_object_mut()?;
+    let opera = roots.remove(OPERA_FOLDERS);
+    Some((folders(roots, &ROOTS, limits, nodes), opera))
+}
+
+fn folders(
+    from: &Map<String, Value>,
+    wanted: &[(&str, &str, &str)],
+    limits: &Limits,
+    nodes: &mut usize,
+) -> Vec<BookmarkNode> {
     let mut folders = Vec::new();
-    for (from, &(key, role, default_title)) in standard.chain(custom) {
+    for &(key, role, default_title) in wanted {
         let Some(json) = from.get(key).and_then(Value::as_object) else {
             continue;
         };
@@ -132,7 +145,7 @@ fn roots(bytes: &[u8], limits: &Limits, nodes: &mut usize) -> Option<Vec<Bookmar
             .to_owned();
         folders.push(folder);
     }
-    Some(folders)
+    folders
 }
 
 fn node(json: &Map<String, Value>, depth: usize, limits: &Limits, nodes: &mut usize) -> Option<BookmarkNode> {
