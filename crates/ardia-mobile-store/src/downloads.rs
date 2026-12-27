@@ -70,6 +70,7 @@ pub enum DownloadsChange {
 pub struct StoredFile {
     pub name: String,
     pub made_ms: i64,
+    pub bytes: Option<i64>,
 }
 
 const CLOCK_SLACK_MS: i64 = 1000;
@@ -81,6 +82,17 @@ fn made_during(row: &DownloadRecord, file: &StoredFile) -> bool {
     })
 }
 
+fn as_long_as(row: &DownloadRecord, file: &StoredFile) -> bool {
+    row.received_bytes > 0
+        && row.expected_bytes == Some(row.received_bytes)
+        && file.bytes == Some(row.received_bytes)
+}
+
+fn claim<'a>(row: &'a DownloadRecord, file: &StoredFile) -> (bool, Option<(i64, &'a str)>) {
+    let during = made_during(row, file).then_some((row.started_ms, row.id.as_str()));
+    (as_long_as(row, file), during)
+}
+
 #[must_use]
 pub fn saved_file(
     record: &DownloadRecord,
@@ -90,14 +102,11 @@ pub fn saved_file(
     let fits = |file: &StoredFile| made_during(record, file);
     let anothers = |file: &StoredFile| {
         let name = clean_file_name(&file.name);
-        let later =
-            |row: &DownloadRecord| (row.started_ms, &row.id) > (record.started_ms, &record.id);
         listed.iter().any(|row| {
             row.id != record.id
                 && row.state == DownloadState::Finished
                 && row.file_name == name
-                && (record.file_name != name
-                    || made_during(row, file) && (!fits(file) || later(row)))
+                && (record.file_name != name || claim(row, file) > claim(record, file))
         })
     };
     let mut named = Vec::new();

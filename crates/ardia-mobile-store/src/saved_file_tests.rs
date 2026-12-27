@@ -20,7 +20,12 @@ fn row(id: &str, name: &str, from_ms: i64, to_ms: i64) -> DownloadRecord {
 
 fn file(name: &str, made_ms: i64) -> StoredFile {
     let name = name.to_owned();
-    StoredFile { name, made_ms }
+    let bytes = None;
+    StoredFile {
+        name,
+        made_ms,
+        bytes,
+    }
 }
 
 #[test]
@@ -75,6 +80,120 @@ fn a_similar_file_that_another_row_lists_is_never_offered_whatever_its_time() {
     assert_eq!(saved_file(&old, &listed, &files), None);
     assert_eq!(saved_file(&next, &listed, &files), Some(0));
     assert_eq!(saved_file(&old, &listed[1..], &files), Some(0));
+}
+
+fn sized(row: DownloadRecord, bytes: i64) -> DownloadRecord {
+    DownloadRecord {
+        expected_bytes: Some(bytes),
+        received_bytes: bytes,
+        ..row
+    }
+}
+
+fn long(file: StoredFile, bytes: i64) -> StoredFile {
+    let bytes = Some(bytes);
+    StoredFile { bytes, ..file }
+}
+
+#[test]
+fn a_restored_file_belongs_to_the_row_that_has_its_size() {
+    let old = sized(row("old", NAME, 100_000, 110_000), 7);
+    let new = sized(row("new", NAME, 500_000, 510_000), 9);
+    let listed = [new.clone(), old.clone()];
+    for made_ms in [105_000, 505_000, 9_000_000] {
+        let files = [long(file(NAME, made_ms), 7)];
+        assert_eq!(saved_file(&old, &listed, &files), Some(0), "{made_ms}");
+        assert_eq!(saved_file(&new, &listed, &files), None, "{made_ms}");
+    }
+    let edited = [long(file(NAME, 505_000), 8)];
+    assert_eq!(saved_file(&new, &listed, &edited), Some(0));
+    assert_eq!(saved_file(&old, &listed, &edited), None);
+}
+
+#[test]
+fn a_size_that_may_be_wrong_says_nothing() {
+    let new = row("new", NAME, 500_000, 510_000);
+    let files = [long(file(NAME, 505_000), 7)];
+    let old = row("old", NAME, 100_000, 110_000);
+    for (expected_bytes, received_bytes) in [(None, 7), (Some(9), 7), (Some(7), 5), (Some(0), 0)] {
+        let old = DownloadRecord {
+            expected_bytes,
+            received_bytes,
+            ..old.clone()
+        };
+        let listed = [new.clone(), old.clone()];
+        let case = format!("{expected_bytes:?}, {received_bytes}");
+        assert_eq!(saved_file(&new, &listed, &files), Some(0), "{case}");
+        assert_eq!(saved_file(&old, &listed, &files), None, "{case}");
+    }
+    let empty = [long(file(NAME, 505_000), 0)];
+    let listed = [new.clone(), sized(old, 0)];
+    assert_eq!(saved_file(&new, &listed, &empty), Some(0));
+}
+
+#[test]
+fn the_size_decides_first_and_then_the_time() {
+    let spans = [
+        (5_000, 15_000),
+        (15_500, 25_000),
+        (5_000, 40_000),
+        (60_000, 70_000),
+    ];
+    let row_of = |id: &str, n: usize| {
+        let (from, to) = spans[n % 4];
+        let row = row(id, NAME, from, to);
+        match n / 4 {
+            0 => row,
+            1 => sized(row, 3),
+            _ => sized(row, 7),
+        }
+    };
+    let latest = |rows: &[&DownloadRecord]| {
+        let last = rows.iter().max_by_key(|row| (row.started_ms, &row.id));
+        last.map(|row| row.id.clone())
+    };
+    let mut tried = 0;
+    for n in 0..12 * 12 * 12 {
+        let rows = [
+            row_of("a", n % 12),
+            row_of("m", n / 12 % 12),
+            row_of("z", n / 144),
+        ];
+        for made_ms in [4_500, 10_000, 15_200, 20_000, 65_000, 99_000] {
+            for bytes in [None, Some(3), Some(7)] {
+                let made = StoredFile {
+                    bytes,
+                    ..file(NAME, made_ms)
+                };
+                let files = std::slice::from_ref(&made);
+                let opens = rows
+                    .iter()
+                    .filter(|row| saved_file(row, &rows, files).is_some());
+                let opens: Vec<_> = opens.map(|row| row.id.clone()).collect();
+                let same: Vec<_> = rows
+                    .iter()
+                    .filter(|row| bytes.is_some() && row.expected_bytes == bytes)
+                    .collect();
+                let among = if same.is_empty() {
+                    rows.iter().collect()
+                } else {
+                    same
+                };
+                let during: Vec<_> = among
+                    .iter()
+                    .copied()
+                    .filter(|row| made_during(row, &made))
+                    .collect();
+                let expected = latest(&during).map_or_else(
+                    || among.iter().map(|row| row.id.clone()).collect(),
+                    |id| vec![id],
+                );
+                assert_eq!(opens, expected, "{rows:?}, {made:?}");
+                tried += 1;
+            }
+        }
+    }
+    assert_eq!(tried, 1728 * 6 * 3);
 }
 
 fn owner<'a>(rows: &'a [DownloadRecord], file: &StoredFile) -> Option<&'a DownloadRecord> {
