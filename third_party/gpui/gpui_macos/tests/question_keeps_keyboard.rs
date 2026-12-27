@@ -9,11 +9,18 @@ fn main() {
     };
     use gpui_macos::MacPlatform;
     use objc2::{
-        DefinedClass as _, MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained,
+        DefinedClass as _, MainThreadMarker, MainThreadOnly, define_class, msg_send,
+        rc::Retained,
+        runtime::{AnyObject, ClassBuilder, Sel},
+        sel,
     };
-    use objc2_app_kit::{NSApplication, NSBackingStoreType, NSWindow, NSWindowStyleMask};
+    use objc2_app_kit::{NSApplication, NSBackingStoreType, NSView, NSWindow, NSWindowStyleMask};
     use objc2_foundation::{NSDate, NSPoint, NSRect, NSRunLoop, NSSize};
-    use std::cell::Cell;
+    use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
+    use std::{
+        cell::Cell,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
 
     define_class!(
         #[unsafe(super(NSWindow))]
@@ -23,12 +30,20 @@ fn main() {
 
         impl Question {
             #[unsafe(method(makeKeyAndOrderFront:))]
-            fn make_key_and_order_front(&self, sender: Option<&objc2::runtime::AnyObject>) {
+            fn make_key_and_order_front(&self, sender: Option<&AnyObject>) {
                 self.ivars().set(self.ivars().get() + 1);
                 let _: () = unsafe { msg_send![super(self), makeKeyAndOrderFront: sender] };
             }
         }
     );
+
+    static WINDOW_ASKED: AtomicUsize = AtomicUsize::new(0);
+
+    extern "C" fn counted(this: &AnyObject, _: Sel, sender: *mut AnyObject) {
+        WINDOW_ASKED.fetch_add(1, Ordering::Relaxed);
+        let above = this.class().superclass().unwrap();
+        let _: () = unsafe { msg_send![super(this, above), makeKeyAndOrderFront: sender] };
+    }
 
     let main_thread = MainThreadMarker::new().unwrap();
     let app = NSApplication::sharedApplication(main_thread);
@@ -61,6 +76,20 @@ fn main() {
             },
         )
         .unwrap();
+    let RawWindowHandle::AppKit(handle) = window.window_handle().unwrap().as_raw() else {
+        panic!("expected an AppKit window");
+    };
+    let native = unsafe { handle.ns_view.cast::<NSView>().as_ref() }
+        .window()
+        .unwrap();
+    let mut class = ClassBuilder::new(c"CountedWindow", native.class()).unwrap();
+    unsafe {
+        class.add_method(
+            sel!(makeKeyAndOrderFront:),
+            counted as extern "C" fn(_, _, _),
+        );
+        AnyObject::set_class(&native, class.register());
+    }
     let question: Retained<Question> = unsafe {
         msg_send![
             super(Question::alloc(main_thread).set_ivars(Cell::new(0))),
@@ -81,10 +110,17 @@ fn main() {
     let session = app.beginModalSessionForWindow(&question);
     assert!(app.modalWindow().is_some(), "the question blocks the app");
     for _ in 0..2 {
+        let asked = WINDOW_ASKED.load(Ordering::Relaxed);
+        let in_background = !app.isActive();
         assert_eq!(
             given_keyboard_by_activating(),
             1,
             "the question keeps the keyboard"
+        );
+        assert_eq!(
+            WINDOW_ASKED.load(Ordering::Relaxed) - asked,
+            usize::from(in_background),
+            "only a window that asks for the keyboard brings a background app forward"
         );
     }
     unsafe { app.endModalSession(session) };

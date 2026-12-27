@@ -8,7 +8,11 @@ pub(crate) fn a_question_blocks_the_app(window: &NSWindow) -> bool {
 pub(crate) fn show_in_front_with_keyboard(window: &NSWindow) {
     match question_over(window) {
         Some(question) => {
-            window.orderFront(None);
+            if NSApplication::sharedApplication(window.mtm()).isActive() {
+                window.orderFront(None);
+            } else {
+                window.makeKeyAndOrderFront(None);
+            }
             question.makeKeyAndOrderFront(None);
         }
         None => window.makeKeyAndOrderFront(None),
