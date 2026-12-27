@@ -4399,7 +4399,7 @@ class RunnerTest(unittest.TestCase):
                         started.set()
                         self.assertTrue(release.wait(15))
                         if fail:
-                            raise ValueError("attached failed")
+                            raise subprocess.TimeoutExpired("attached", 1)
                         complete.set()
                     elif exe.name == "scale":
                         scales.append(options["env_extra"]["ARDIA_SCALE_PART"])
@@ -4451,7 +4451,7 @@ class RunnerTest(unittest.TestCase):
                 stack.enter_context(patch.object(gpui, "run_libtest_job", side_effect=run))
                 output = self.scratch / f"overlap-{first}-{fail}.json"
                 packages = [p for p, *_ in cases]
-                with self.assertRaisesRegex(ValueError, "attached failed") if fail else contextlib.nullcontext():
+                with self.assertRaisesRegex(subprocess.TimeoutExpired, "attached") if fail else contextlib.nullcontext():
                     gpui.run_macos(packages, output, run_visual=True, run_attached=True, all_tests=True)
                 self.assertEqual(output.exists(), not fail)
                 self.assertCountEqual(ran, safe if fail else packages)
@@ -4584,17 +4584,120 @@ class RunnerTest(unittest.TestCase):
                         self.assertTrue(stopped.wait(5))
                         self.assertTrue(cancelled.is_set())
                         return set()
-                    raise ValueError(error)
+                    raise ValueError(error) if failure == "list" else subprocess.TimeoutExpired(error, 1)
 
                 stack.enter_context(patch.object(gpui, "build_all_tests", side_effect=build))
                 stack.enter_context(patch.object(gpui, "list_libtests", side_effect=fail if failure == "list" else [[], ["a"]]))
                 stack.enter_context(patch.object(gpui, "run_libtest_job", side_effect=fail))
                 stack.enter_context(patch.object(gpui, "run_harness_binary", side_effect=fail))
                 stack.enter_context(patch.object(gpui, "stop_active_processes", side_effect=stopped.set))
-                with self.assertRaisesRegex(ValueError, error):
+                with self.assertRaisesRegex((ValueError, subprocess.SubprocessError), error):
                     gpui.run_macos(["ardia-ui"], output, all_tests=True, run_visual=True)
                 self.assertTrue(stopped.is_set())
                 self.assertFalse(output.exists())
+
+    def macos_run(self, stack, pairs, harness, chunk=None, *, executables=None):
+        built = executables or self.executables(pairs)
+        standard = [("ardia-ui", "integration", ("test",), Path("integration"), self.scratch)] if chunk else []
+
+        def build(*args, on_executable, **kwargs):
+            for pair in pairs:
+                on_executable(pair, built[pair])
+            for package, target, kinds, exe, folder in standard:
+                on_executable((package, target), (exe, folder), kinds)
+            return built, standard
+
+        stack.enter_context(patch.object(gpui, "expected_macos_harnesses", return_value=pairs))
+        stack.enter_context(patch.object(gpui, "build_all_tests", side_effect=build))
+        stack.enter_context(patch.object(gpui, "wait_for_ffmpeg"))
+        stack.enter_context(patch.object(gpui, "list_libtests", side_effect=lambda *a, ignored=False, **k: [] if ignored else ["a"]))
+        if harness:
+            stack.enter_context(patch.object(gpui, "run_harness_binary", side_effect=harness))
+        if chunk:
+            stack.enter_context(patch.object(gpui, "run_libtest_job", side_effect=chunk))
+        output = self.scratch / "macos.json"
+        output.unlink(missing_ok=True)
+        try:
+            gpui.run_macos(["ardia-ui"], output, all_tests=True, run_visual=True)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            self.assertFalse(output.exists())
+            return str(error)
+        self.assertTrue(output.exists())
+        return ""
+
+    def test_macos_reports_every_failed_test_and_only_a_timeout_stops_the_others(self):
+        attached, headless = ("gpui_platform", "attached_macos"), ("ardia-ui", "shots")
+        names = [attached[1], headless[1], "integration"]
+        for outcomes in itertools.product(("ok", "fails", "hangs"), repeat=3):
+            with self.subTest(outcomes=outcomes), contextlib.ExitStack() as stack, contextlib.redirect_stdout(io.StringIO()):
+                planned, ran = dict(zip(names, outcomes)), []
+
+                def end(name):
+                    ran.append(name)
+                    if planned[name] == "fails":
+                        raise gpui.TestFailed(f"{name} failed")
+                    if planned[name] == "hangs":
+                        raise subprocess.TimeoutExpired(name, 1)
+
+                def harness(exe, *args, **kwargs):
+                    end(exe.name)
+                    return ""
+
+                def chunk(job, *, cancelled):
+                    end(job.target)
+                    return {job.identity(name) for name in job.names}
+
+                stop = stack.enter_context(patch.object(gpui, "stop_active_processes"))
+                error = self.macos_run(stack, [attached, headless], harness, chunk)
+                failed = {name for name in names if planned[name] == "fails"}
+                self.assertEqual({name for name in names if f"{name} failed" in error}, failed & set(ran))
+                self.assertEqual("timed out" in error, "hangs" in outcomes)
+                if "hangs" in outcomes:
+                    stop.assert_called()
+                else:
+                    self.assertCountEqual(ran, names)
+                    stop.assert_not_called()
+                    self.assertEqual(bool(error), bool(failed))
+
+    @unittest.skipIf(os.name == "nt", "runs shell scripts")
+    def test_macos_lets_a_running_harness_finish_and_reports_its_own_failure(self):
+        pairs = sorted(pair for pair in gpui.MACOS_HEADLESS_HARNESSES if pair != gpui.MACOS_RENDERER_FREE_SCALE)[:2]
+        first_ended = self.scratch / "first-ended"
+        scripts = [
+            f"echo first broke; touch '{first_ended}'; exit 3",
+            f"until [ -e '{first_ended}' ]; do sleep 0.05; done; sleep 0.5; echo second broke; exit 4",
+        ]
+        executables = {}
+        for pair, script in zip(pairs, scripts):
+            exe = self.scratch / pair[1]
+            exe.write_text(f"#!/bin/sh\n{script}\n")
+            exe.chmod(0o755)
+            executables[pair] = (exe, self.scratch)
+        with contextlib.ExitStack() as stack, contextlib.redirect_stdout(io.StringIO()):
+            error = self.macos_run(stack, pairs, None, executables=executables)
+        for pair, code, said in zip(pairs, (3, 4), ("first broke", "second broke")):
+            self.assertIn(f"harness {pair[1]} failed (exit {code}):\n{said}", error)
+        self.assertNotIn("exit -9", error)
+
+    @unittest.skipIf(os.name == "nt", "runs a shell script")
+    def test_a_harness_killed_by_a_stop_is_not_listed_as_a_failure(self):
+        exe = self.scratch / "waits"
+        exe.write_text("#!/bin/sh\nexec sleep 30\n")
+        exe.chmod(0o755)
+        cancelled = threading.Event()
+
+        def hangs():
+            while not gpui.ACTIVE_PROCESSES:
+                time.sleep(0.01)
+            cancelled.set()
+            gpui.stop_active_processes()
+            raise subprocess.TimeoutExpired("the hung test", 1)
+
+        waits = gpui.harness_job({("p", "waits"): (exe, self.scratch)}, ("p", "waits"), cancelled=cancelled)
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(ValueError) as raised:
+            gpui.run_lanes([[waits], [hangs]])
+        self.assertIn("the hung test", str(raised.exception))
+        self.assertNotIn("waits", str(raised.exception))
 
     def test_cancelled_harness_stops_workers_from_taking_more_chunks(self):
         cancelled = threading.Event()
@@ -4608,7 +4711,7 @@ class RunnerTest(unittest.TestCase):
             actual = gpui.run_libtest_jobs(jobs, workers=1, race_limit=1, run_job=run, cancelled=cancelled)
         self.assertEqual(actual, {"p/t/a"})
 
-    def test_streamed_harness_failure_stops_cargo_and_preserves_the_cause(self):
+    def test_a_streamed_harness_timeout_stops_cargo_and_preserves_the_cause(self):
         pair = ("ardia-app", "macos_harnesses")
         output = self.scratch / "failed.json"
         manifest = (self.scratch / "Cargo.toml").resolve()
@@ -4620,9 +4723,9 @@ class RunnerTest(unittest.TestCase):
             stack.enter_context(patch.object(gpui, "workspace_packages", return_value={pair[0]: {"targets": []}}))
             stack.enter_context(patch.object(gpui, "workspace_manifest_names", return_value={manifest: pair[0]}))
             stack.enter_context(patch.object(gpui, "cargo_test_command", return_value=[sys.executable, "-c", script]))
-            run = stack.enter_context(patch.object(gpui, "run_harness_binary", side_effect=ValueError("harness failed")))
+            run = stack.enter_context(patch.object(gpui, "run_harness_binary", side_effect=subprocess.TimeoutExpired("the harness", 1)))
             kill = stack.enter_context(patch.object(gpui, "kill_test_tree", wraps=gpui.kill_test_tree))
-            with self.assertRaisesRegex(ValueError, "harness failed"):
+            with self.assertRaisesRegex(subprocess.TimeoutExpired, "the harness"):
                 gpui.run_macos(["ardia-app"], output, all_tests=True)
             self.assertTrue(run.call_args.kwargs["cancelled"].is_set())
             self.assertIsNotNone(kill.call_args.args[0].returncode)
@@ -4855,7 +4958,7 @@ class RunnerTest(unittest.TestCase):
                 gpui.run_macos(["ardia-webkit"], self.scratch / "macos-fail.json", macos_clippy=True)
         self.assertEqual(started, [(["ardia-webkit"], None)])
 
-    def test_macos_cancels_clippy_on_harness_failure(self):
+    def test_macos_cancels_clippy_on_a_harness_timeout(self):
         pairs = [
             ("ardia-ui", "shots"), ("ardia-app", "webkit_native"),
             ("ardia-app", "native_windows"), ("gpui_platform", "attached_macos"),
@@ -4867,7 +4970,7 @@ class RunnerTest(unittest.TestCase):
                 def harness(exe, *args, **kwargs):
                     if exe.name == failing:
                         self.assertTrue(started.wait(5))
-                        raise ValueError(f"{failing} failed")
+                        raise subprocess.TimeoutExpired(failing, 1)
                     return ""
 
                 stack.enter_context(patch.object(gpui, "expected_macos_harnesses", return_value=pairs))
@@ -4876,7 +4979,7 @@ class RunnerTest(unittest.TestCase):
                 finish = stack.enter_context(patch.object(gpui, "finish_clippy", side_effect=KeyboardInterrupt))
                 stack.enter_context(patch.object(gpui, "wait_for_ffmpeg"))
                 stack.enter_context(patch.object(gpui, "run_harness_binary", side_effect=harness))
-                with self.assertRaisesRegex(ValueError, f"{failing} failed"):
+                with self.assertRaisesRegex((ValueError, subprocess.SubprocessError), failing):
                     gpui.run_macos(["ardia-app"], self.scratch / "macos-cancel.json", all_tests=True, macos_clippy=True)
                 finish.assert_called_once_with("lint", cancel=True)
 
