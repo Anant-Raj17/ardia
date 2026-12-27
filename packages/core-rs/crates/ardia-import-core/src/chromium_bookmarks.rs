@@ -17,6 +17,7 @@ const ROOTS: [(&str, &str, &str); 3] = [
     ("synced", "mobile", "Mobile Bookmarks"),
 ];
 const OPERA_FOLDERS: &str = "custom_root";
+const OPERA_COMPUTER_MARK: &str = "speed_dial_root_folder_guid";
 const OPERA_ROOTS: [(&str, &str, &str); 5] = [
     ("speedDial", "speedDial", "Speed Dials"),
     ("unsorted", "unsorted", "Unsorted Bookmarks"),
@@ -109,19 +110,19 @@ fn roots(bytes: &[u8], limits: &Limits, nodes: &mut usize) -> Option<Vec<Bookmar
     let top = json::parse(bytes, limits.max_json_depth)?;
     let roots = top.as_object()?.get("roots")?.as_object()?;
     let opera = roots.get(OPERA_FOLDERS).and_then(Value::as_object);
-    let standard = ROOTS.iter().map(|root| (roots, root, false));
+    let standard = ROOTS.iter().map(|root| (roots, root));
     let custom = opera
         .into_iter()
-        .flat_map(|from| OPERA_ROOTS.iter().map(move |root| (from, root, true)));
+        .flat_map(|from| OPERA_ROOTS.iter().map(move |root| (from, root)));
     let mut folders = Vec::new();
-    for (from, &(key, role, default_title), needs_a_link) in standard.chain(custom) {
+    for (from, &(key, role, default_title)) in standard.chain(custom) {
         let Some(json) = from.get(key).and_then(Value::as_object) else {
             continue;
         };
         let Some(mut folder) = node(json, 0, limits, nodes) else {
             continue;
         };
-        if folder.children.as_ref().is_none_or(Vec::is_empty) || needs_a_link && folder.link_count() == 0 {
+        if folder.children.as_ref().is_none_or(Vec::is_empty) {
             continue;
         }
         folder.role = Some(role.to_owned());
@@ -156,7 +157,9 @@ fn node(json: &Map<String, Value>, depth: usize, limits: &Limits, nodes: &mut us
                             break;
                         }
                         if let Some(made) = node(child, depth + 1, limits, nodes) {
-                            children.push(made);
+                            if !is_operas_computer_folder(child) || made.link_count() > 0 {
+                                children.push(made);
+                            }
                         }
                     }
                 }
@@ -165,6 +168,11 @@ fn node(json: &Map<String, Value>, depth: usize, limits: &Limits, nodes: &mut us
         }
         _ => None,
     }
+}
+
+fn is_operas_computer_folder(json: &Map<String, Value>) -> bool {
+    let marks = json.get("meta_info").and_then(Value::as_object);
+    marks.is_some_and(|marks| marks.contains_key(OPERA_COMPUTER_MARK))
 }
 
 fn text<'a>(json: &'a Map<String, Value>, key: &str) -> Option<&'a str> {

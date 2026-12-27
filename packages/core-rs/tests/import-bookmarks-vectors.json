@@ -374,7 +374,7 @@
       }
     },
     {
-      "name": "Opera 142 with a bookmark in every folder: each comes under its own name, except the trash",
+      "name": "Opera 142 with a bookmark in every folder: each comes under its own name, except the trash and another computer's empty folder",
       "files": {
         "Bookmarks": {
           "json": {
@@ -444,6 +444,19 @@
                         "speed_dial_root_folder_guid": "16aaa47f-00c4-4356-a102-09414bdcb905"
                       },
                       "name": "MY-LAPTOP",
+                      "type": "folder"
+                    },
+                    {
+                      "children": [],
+                      "date_added": "13442816469058341",
+                      "date_last_used": "0",
+                      "date_modified": "13442816469058341",
+                      "guid": "00000000-0000-4000-8000-000000000031",
+                      "id": "31",
+                      "meta_info": {
+                        "speed_dial_root_folder_guid": "00000000-0000-4000-8000-000000000032"
+                      },
+                      "name": "OLD-LAPTOP",
                       "type": "folder"
                     },
                     {
@@ -534,6 +547,14 @@
                       "name": "probe in Other bookmarks",
                       "type": "url",
                       "url": "https://probe.example/5"
+                    },
+                    {
+                      "children": [],
+                      "date_added": "0",
+                      "guid": "00000000-0000-4000-8000-000000000033",
+                      "id": "33",
+                      "name": "Empty, made by hand",
+                      "type": "folder"
                     }
                   ],
                   "date_added": "13442816469024039",
@@ -664,6 +685,11 @@
                   "title": "probe in Other bookmarks",
                   "url": "https://probe.example/5",
                   "dateAdded": 1798342886605.202
+                },
+                {
+                  "type": "folder",
+                  "title": "Empty, made by hand",
+                  "children": []
                 }
               ],
               "role": "userRoot"
