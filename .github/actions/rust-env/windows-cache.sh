@@ -166,4 +166,8 @@ if [[ $1 == pack ]]; then
   else
     windows_tar --format=pax -cf "$archive" -C "$stage" .
   fi
+  packed=$archive
+  [[ ! -f $archive.zst ]] || packed+=.zst
+  python_cmd=$(command -v python || command -v python3 || echo python3)
+  timeout 15 "$python_cmd" -I "$(dirname "${BASH_SOURCE[0]}")/windows-cache-stats.py" "$stage" "$packed" 5 || true
 fi
