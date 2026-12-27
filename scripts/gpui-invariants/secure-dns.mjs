@@ -2,6 +2,16 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { read, withoutComments } from "../lib/gpui-source.mjs";
 
+test("Chromium's Secure DNS provider list supports wrapped pointers", () => {
+  const source = withoutComments(read("engine/chromium/src/chrome/browser/ardia/ac_secure_dns.cc"));
+  assert.match(source, /\bSelectEnabledProviders\s*\(/);
+  assert.doesNotMatch(
+    source,
+    /for\s*\(\s*(?:const\s+)?auto\s*\*[^:;]*:\s*(?:\w+::)*(?:SelectEnabledProviders|ProvidersForCountry|DohProviderEntry::GetList)\s*\(/,
+    "auto* cannot deduce a pointer from a raw_ptr element in DohProviderEntry::List",
+  );
+});
+
 test("Secure DNS writes go through the local policy and Chromium template checks in safe order", () => {
   const source = withoutComments(read("engine/chromium/src/chrome/browser/ardia/ac_secure_dns.cc"));
   const policy = source.slice(source.indexOf("bool Managed("), source.indexOf("bool ValidAddress("));

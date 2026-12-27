@@ -56,7 +56,7 @@ AC_ARGS_CALL(ac_secure_dns) {
   base::ListValue providers;
   const auto* address = call.args().FindString("address");
   bool preset = false;
-  for (const auto* entry : dns::SelectEnabledProviders(
+  for (const net::DohProviderEntry* entry : dns::SelectEnabledProviders(
            dns::ProvidersForCountry(net::DohProviderEntry::GetList(),
                                     country_codes::GetCurrentCountryID()))) {
     std::string value =
