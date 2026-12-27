@@ -1,6 +1,6 @@
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
@@ -10,7 +10,7 @@ import {
 } from "./film-flow-lib.mjs";
 import { onHostedRunner } from "./film-flow-windows.mjs";
 import { waitForStart } from "../lib/control-start.mjs";
-import { testCopyArgs } from "../lib/launchEnv.mjs";
+import { forBuild, launchVariables, scratchInstance, testCopyLaunch } from "../lib/launchEnv.mjs";
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const FRAMEWORK = "Contents/Frameworks/Chromium Framework.framework";
@@ -24,6 +24,7 @@ export const LEAD_MS = 10_000;
 export const SCHEDULE = Object.freeze({ quit: 1000, asked: 4000, back: 4500, behind: 6000, again: 6500, end: 9500, key: 9750, answered: 11_500 });
 export const filmMs = (key) => (key ? 12_000 : 10_000);
 export const recordSeconds = (key) => Math.ceil((LEAD_MS + filmMs(key)) / 1000) + 3;
+export const IN_LOCK = "--in-lock";
 const LATEST_MS = 400;
 const LETTER = "Dear Ardia";
 const OUTCOMES = { place: ["front", "behind"], answer: ["open", "cancelled", "quit"] };
@@ -154,6 +155,24 @@ export function surprises(films, expect) {
     .map(({ about, wanted }) => `${film.name} ${film.side}: expected ${wanted}, but it was ${film[about]}`));
 }
 
+export const underPointerLock = (program, args, wait = 300) => [join(ROOT, "scripts/agent/locked"), ["pointer", "--wait", String(wait), "--", process.execPath, program, ...args, IN_LOCK]];
+
+export const holdsPointer = (env = process.env) => (env.AC_LOCKED_HELD ?? "").split("\n").some((held) => held.endsWith("/ac-pointer.lockf"));
+
+export function assertHostedMac() {
+  if (process.platform !== "darwin" || !onHostedRunner()) {
+    throw new UsageError("this takes over the screen, mouse and keyboard, so it runs only on GitHub's own Macs: scripts/agent/run --ci --runner macos-26");
+  }
+}
+
+export function launchOf(binary, data) {
+  const { env, args } = testCopyLaunch(
+    { ARDIA_DATA_DIR: data, ...launchVariables({ instance: scratchInstance(data) }) },
+    { args: ["--no-onboarding", "--use-mock-keychain", "--data-dir", data] },
+  );
+  return { env: forBuild(binary, env), args };
+}
+
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 const run = (command, args, options = {}) => execFileSync(command, args.map(String), { encoding: "utf8", timeout: 180_000, maxBuffer: 1 << 28, stdio: ["ignore", "pipe", "pipe"], ...options });
 const note = (...what) => console.log("film-mac-quit:", ...what);
@@ -263,8 +282,9 @@ async function filmOne({ side, app, question, quit, key, name, desk, site, work,
   const seeds = { session, onboarding: { version: 1, completedAt: 1 }, telemetry: { sharing: false, installId: null, decidedAt: 1, askDoneAt: 1 } };
   for (const [file, content] of Object.entries(seeds)) writeFileSync(join(data, `${file}.json`), JSON.stringify(content));
   const log = openSync(join(out, `${side}-${name}.log`), "w");
-  const binary = run("plutil", ["-extract", "CFBundleExecutable", "raw", join(app, "Contents/Info.plist")]).trim();
-  const child = spawn(join(app, "Contents/MacOS", binary), testCopyArgs(["--no-onboarding", "--use-mock-keychain", "--data-dir", data]), { stdio: ["ignore", log, log], env: { ...process.env, ARDIA_DATA_DIR: data } });
+  const binary = join(app, "Contents/MacOS", run("plutil", ["-extract", "CFBundleExecutable", "raw", join(app, "Contents/Info.plist")]).trim());
+  const launch = launchOf(binary, data);
+  const child = spawn(binary, launch.args, { stdio: ["ignore", log, log], env: { ...process.env, ...launch.env } });
   const running = () => child.exitCode === null && child.signalCode === null;
   const mine = [];
   let control;
@@ -278,6 +298,7 @@ async function filmOne({ side, app, question, quit, key, name, desk, site, work,
     if (question === "download") {
       await call("new_tab", { url: `${site.url}/slow.bin` });
       await until("a running download", async () => JSON.stringify(await call("downloads.list")).includes("downloading"));
+      await until("the download in the scratch folder", () => readdirSync(scratchInstance(data).downloadsDir).length > 0, 10_000);
     } else if (question === "page") {
       site.reset();
       await call("new_tab", { url: `${site.url}/letter` });
@@ -349,9 +370,8 @@ function cut({ side, name, key, movie, work }) {
 }
 
 export async function filmQuits({ before, after, out, cases, engines, expect }) {
-  if (process.platform !== "darwin" || !onHostedRunner()) {
-    throw new UsageError("this takes over the screen, mouse and keyboard, so it runs only on GitHub's own Macs: scripts/agent/run --ci --runner macos-26");
-  }
+  assertHostedMac();
+  if (!holdsPointer()) throw new UsageError("this posts real clicks and keys, so it needs scripts/agent/locked pointer: start scripts/agent/film-mac-quit, which takes it");
   if (run("ioreg", ["-n", "Root", "-d1"]).includes("CGSSessionScreenIsLocked")) throw new Error("the screen is locked, so nothing can be filmed");
   if (run("ps", ["-axo", "comm="]).split("\n").some((command) => command.endsWith("/TextEdit"))) throw new Error("TextEdit is already open, and this would close it: quit it first");
   try {

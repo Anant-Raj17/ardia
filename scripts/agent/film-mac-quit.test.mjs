@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { makeBadgePng } from "./film-flow-lib.mjs";
 import {
-  FPS, LEAD_MS, SCHEDULE, engineId, engineNamed, filmMs, filmStart, markerFrames, parseArgs, quitTwice, recordSeconds, schedule, sideArgs, surprises, testSite, verdict, writeInPage,
+  FPS, IN_LOCK, LEAD_MS, SCHEDULE, engineId, engineNamed, filmMs, filmStart, launchOf, markerFrames, parseArgs, quitTwice, recordSeconds, schedule, sideArgs, surprises, testSite, underPointerLock, verdict, writeInPage,
 } from "./film-mac-quit-lib.mjs";
 
 const script = fileURLToPath(new URL("./film-mac-quit", import.meta.url));
@@ -166,6 +168,51 @@ test("the page reports what is typed and when it is asked to leave, and the down
   assert.match(slow.headers.get("content-disposition"), /attachment/);
   const { value } = await slow.body.getReader().read();
   assert.ok(value.length > 0 && value.length < Number(slow.headers.get("content-length")));
+});
+
+function scratch(t) {
+  const dir = mkdtempSync(join(tmpdir(), "film-mac-quit-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+test("both new and old builds put their downloads into the scratch folder, never into the real one", (t) => {
+  const dir = scratch(t);
+  const wanted = join(dir, "data", "Downloads");
+  for (const [name, reads, variable, value] of [["new", "ARDIA_INSTANCE", "ARDIA_INSTANCE", `downloadsDir=${wanted}`], ["old", "ARDIA_DOWNLOADS_DIR", "ARDIA_DOWNLOADS_DIR", wanted]]) {
+    const binary = join(dir, name);
+    writeFileSync(binary, `a build that reads ${reads}`);
+    const { env, args } = launchOf(binary, join(dir, "data"));
+    assert.equal(env[variable], value, name);
+    assert.equal(env.ARDIA_DATA_DIR, join(dir, "data"));
+    assert.ok(args.includes("--disable-features=MediaRouter") && args.includes("--data-dir"));
+    assert.ok(!JSON.stringify([env, args]).includes(join(homedir(), "Downloads")), name);
+  }
+  const lib = readFileSync(new URL("./film-mac-quit-lib.mjs", import.meta.url), "utf8");
+  assert.match(lib, /spawn\(binary, launch\.args, .*\.\.\.launch\.env/, "the film starts Ardia this way");
+});
+
+test("a film holds the pointer lock, shares its caller's, and waits for anyone else's", { skip: process.platform === "win32" && "needs lockf or flock" }, (t) => {
+  const dir = scratch(t);
+  mkdirSync(join(dir, "locks"));
+  const program = join(dir, "film.mjs");
+  writeFileSync(program, `import { holdsPointer } from ${JSON.stringify(new URL("./film-mac-quit-lib.mjs", import.meta.url).href)};
+console.log(JSON.stringify([holdsPointer(), ...process.argv.slice(2)]));
+`);
+  const { AC_LOCKED_HELD: _held, AC_LOCKED_AS: _as, ...env } = { ...process.env, AC_LOCK_ROOT: join(dir, "locks") };
+  const start = ([command, args]) => spawnSync(command, args, { encoding: "utf8", env, timeout: 30_000 });
+  const answer = (ran) => { assert.equal(ran.status, 0, ran.stderr); return JSON.parse(ran.stdout); };
+  const film = underPointerLock(program, ["--out", "x"], 1);
+  const [locked] = film;
+  assert.deepEqual(answer(start([process.execPath, [program]])), [false], "started directly");
+  assert.deepEqual(answer(start(film)), [true, "--out", "x", IN_LOCK], "takes the lock");
+  assert.deepEqual(answer(start([locked, ["pointer", "--wait", "1", "--", film[0], ...film[1]]])), [true, "--out", "x", IN_LOCK], "its caller holds the lock");
+  assert.equal(start([locked, ["pointer", "--take", "someone"]]).status, 0);
+  const busy = start(film);
+  assert.deepEqual([busy.status, busy.stdout], [75, ""], "someone else holds the lock");
+  const command = readFileSync(script, "utf8");
+  assert.match(command, /else if \(inLock\) \{\s*process\.exitCode = await filmQuits/);
+  assert.match(command, /spawnSync\(\.\.\.underPointerLock\(/);
 });
 
 test("the Mac tool answers every question the script asks", () => {

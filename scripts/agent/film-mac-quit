@@ -15,22 +15,29 @@
 // in front or behind, and after a key whether it is still open, cancelled or quit (Ardia ended). --expect fails the run when a side
 // ends otherwise, as in before=front,before=open,after=cancelled; the film is still written.
 //
-// It takes over the screen, mouse and keyboard, so it runs only on GitHub's own runners. It needs ffmpeg. To film two kept apps:
+// It takes over the screen, mouse and keyboard, so it runs only on GitHub's own runners, and holds
+// scripts/agent/locked pointer while it films, unless its caller already does. It needs ffmpeg. To film two kept apps:
 //   scripts/agent/run --ci --runner macos-26 --artifact target/film --download RUN/BEFORE --download RUN/AFTER -- bash -c \
 //     'brew install -q ffmpeg && scripts/agent/film-mac-quit --before "$AGENT_DOWNLOADS/RUN/BEFORE/Ardia.app.tar" \
 //       --after "$AGENT_DOWNLOADS/RUN/AFTER/Ardia.app.tar" --out target/film'
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { UsageError } from "./film-flow-lib.mjs";
-import { filmQuits, parseArgs } from "./film-mac-quit-lib.mjs";
+import { IN_LOCK, assertHostedMac, filmQuits, parseArgs, underPointerLock } from "./film-mac-quit-lib.mjs";
 
 try {
-  const options = parseArgs(process.argv.slice(2));
+  const given = process.argv.slice(2);
+  const inLock = given.at(-1) === IN_LOCK;
+  const options = parseArgs(inLock ? given.slice(0, -1) : given);
   if (options.help) {
     const lines = readFileSync(fileURLToPath(import.meta.url), "utf8").split("\n").slice(1);
     console.log(lines.slice(0, lines.findIndex((line) => !line.startsWith("//"))).map((line) => line.replace(/^\/\/ ?/, "")).join("\n"));
-  } else {
+  } else if (inLock) {
     process.exitCode = await filmQuits(options);
+  } else {
+    assertHostedMac();
+    process.exitCode = spawnSync(...underPointerLock(fileURLToPath(import.meta.url), given), { stdio: "inherit" }).status ?? 1;
   }
 } catch (error) {
   console.error(`film-mac-quit: ${error.message}`);
