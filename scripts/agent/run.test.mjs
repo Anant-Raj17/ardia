@@ -1303,11 +1303,14 @@ test("testing gpui_windows without gpui_platform on Windows is sent with a warni
     ["windows-arm", "cargo", "nextest", "run", "--lib", "-pgpui_windows"],
     ["windows", "bash", "-c", "cargo test -p 'gpui_windows' --lib window_frame && cargo test -p ardia-app --lib"],
     ["windows", "bash", "-c", "cargo test -p gpui_platform; cargo test --package gpui_windows"],
+    ["windows", "bash", "-c", "cargo test \\\n  -p gpui_windows --lib"],
   ];
   for (const [runner, ...command] of alone) assert.match(pick(["--ci", "--runner", runner, "--", ...command]).stderr, warning, command.join(" "));
   const fine = [
     ["cargo", "test", "-p", "gpui_windows", "-p", "gpui_platform", "--features", "gpui_windows/test-support", "--lib"],
     ["cargo", "test", "-p", "gpui_windows", "-p", "ardia-app"],
+    ["bash", "-c", "cargo test -p gpui_windows \\\n  -p gpui_platform --lib"],
+    ["cargo", "test", "--no-run", "-p", "gpui_windows"],
     ["cargo", "test", "-p", "ardia-ui", "gpui_windows"],
     ["cargo", "clippy", "-p", "gpui_windows"],
     ["scripts/gpui-checks.sh", "--crates", "gpui_windows", "test"],

@@ -389,14 +389,16 @@ if [[ $runner == macos-26 || $runner == macos-15 ]]; then
 fi
 
 tests_gpui_windows_alone() {
-  local text="${*//[\"\']/ }" part
+  local text="$*" continued=$'\\\n' part
+  text=${text//"$continued"/ }
+  text=${text//[\"\']/ }
   local tests='(^|[[:space:]/])cargo([[:space:]]+\+[^[:space:]]+)?[[:space:]]+(test|t|nextest)([[:space:]]|$)'
   local package_flag='(^|[[:space:]])(-p[[:space:]=]*|--package[[:space:]=]+)'
   local picks_windows="${package_flag}gpui_windows([[:space:]]|$)"
   local brings_the_manifest="$package_flag(gpui_platform|gpui|ardia-app|ardia-app-host)([[:space:]]|$)"
   while IFS= read -r part; do
     [[ "$part" =~ $tests && "$part" =~ $picks_windows ]] || continue
-    [[ "$part" =~ $brings_the_manifest ]] || return 0
+    [[ "$part" =~ $brings_the_manifest || "$part" =~ (^|[[:space:]])--no-run([[:space:]]|$) ]] || return 0
   done <<<"${text//[;&|()]/$'\n'}"
   return 1
 }
