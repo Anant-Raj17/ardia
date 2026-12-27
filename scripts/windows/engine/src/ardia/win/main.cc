@@ -1083,8 +1083,6 @@ std::unique_ptr<ardia::desktop::CommittedQuitWatch>& QuitWatch() {
   return *watch;
 }
 
-constexpr bool kWindowsAsksAboutDownloadsItself = true;
-
 base::TimeTicks& QuitStallChecked() {
   static base::TimeTicks checked;
   return checked;
@@ -1095,6 +1093,7 @@ void QuitWasCancelled() {
     return;
   }
   QuitPending() = false;
+  ardia::SetLinuxQuitAsksAboutDownloads(false);
   QuitStillGoingWatch().Stop();
   QuitStall().Stop();
   QuitWatch().reset();
@@ -1123,8 +1122,9 @@ void CheckQuitStillGoing() {
   const int64_t elapsed_ms =
       (now - std::exchange(QuitStallChecked(), now)).InMilliseconds();
   if (!QuitWatch() ||
-      !QuitStall().Advance(elapsed_ms,
-                           QuitWatch()->Read(kWindowsAsksAboutDownloadsItself))) {
+      !QuitStall().Advance(
+          elapsed_ms,
+          QuitWatch()->Read(ardia::LinuxQuitAsksAboutDownloads()))) {
     return;
   }
   QuitWatch().reset();
@@ -1144,7 +1144,7 @@ void WatchQuitCancelled() {
   QuitPending() = true;
   QuitStallChecked() = base::TimeTicks::Now();
   QuitWatch() = std::make_unique<ardia::desktop::CommittedQuitWatch>();
-  QuitStall().Commit(QuitWatch()->Read(kWindowsAsksAboutDownloadsItself));
+  QuitStall().Commit(QuitWatch()->Read(ardia::LinuxQuitAsksAboutDownloads()));
   QuitStillGoingWatch().Start(FROM_HERE, kQuitCheckEvery,
                               base::BindRepeating(&CheckQuitStillGoing));
 }
@@ -1152,13 +1152,17 @@ void WatchQuitCancelled() {
 }
 
 void QuitApp() {
-  ardia::SetLinuxQuitAsksAboutDownloads(kWindowsAsksAboutDownloadsItself);
   MarkExiting();
   MarkStartSettled();
   WatchQuitCancelled();
   KeepAlive().reset();
   ChromeDevToolsManagerDelegate::AllowBrowserToClose();
   chrome::CloseAllBrowsersAndQuit();
+}
+
+void QuitAppAfterItAsked() {
+  ardia::SetLinuxQuitAsksAboutDownloads(true);
+  QuitApp();
 }
 
 void QuitAppWithExitCode(int exit_code) {
