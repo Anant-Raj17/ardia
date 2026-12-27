@@ -47,11 +47,12 @@ class Engine:
     def __init__(self, program, profile, epoch=str(EPOCH)):
         self.shell, child = socket.socketpair()
         self.shell.settimeout(SECONDS)
-        env = {key: value for key, value in os.environ.items() if key != 'ARDIA_ENGINE_EPOCH'}
+        env = {key: value for key, value in os.environ.items() if not key.startswith(('ARDIA_', 'XDG_'))}
+        env['HOME'] = profile
         if epoch is not None:
             env['ARDIA_ENGINE_EPOCH'] = epoch
         self.process = subprocess.Popen(
-            [program, '--ardia-out-of-process-engine', f'--user-data-dir={profile}', '--ozone-platform=headless',
+            [program, '--ardia-out-of-process-engine', f'--user-data-dir={profile}/Chromium', '--ozone-platform=headless',
              '--no-sandbox', '--disable-gpu', '--password-store=basic'],
             stdin=child, env=env, start_new_session=True)
         child.close()

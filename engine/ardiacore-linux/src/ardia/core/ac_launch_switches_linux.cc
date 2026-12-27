@@ -523,7 +523,9 @@ void InitializeLinuxLaunchConfig() {
       command->AppendSwitch(switches::kHideCrashRestoreBubble);
       command->AppendSwitch("keep-old-history");
       const auto data_dir = linux_app::ResolveAppDataDir(
-          cli_data_dir,
+          OutOfProcessEngine() && cli_data_dir.empty()
+              ? command->GetSwitchValueNative(switches::kUserDataDir)
+              : cli_data_dir,
           environment->GetVar("ARDIA_DATA_DIR").value_or(""),
           environment->GetVar("XDG_DATA_HOME").value_or(""),
           environment->GetVar("HOME").value_or(""));

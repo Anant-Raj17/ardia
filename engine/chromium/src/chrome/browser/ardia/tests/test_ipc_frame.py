@@ -1,4 +1,5 @@
 import pathlib
+import re
 import shutil
 import subprocess
 import tempfile
@@ -35,6 +36,24 @@ class IpcFrameTests(unittest.TestCase):
             [TESTS / "ipc_frame", ROOT.parents[2]],
             "ipc router scenarios passed",
         )
+
+    def test_the_host_keeps_its_rules_in_every_order_of_reads_replies_writes_commits_and_quits(self):
+        with tempfile.TemporaryDirectory(prefix="ardia-ipc-host-") as scratch:
+            stubs = pathlib.Path(scratch, "stubs")
+            sources = (ROOT / "ac_ipc_host.cc").read_text() + (ROOT / "ac_ipc_host.h").read_text()
+            for name in re.findall(r'#include "([^"]+)"', sources):
+                if name.startswith("chrome/browser/ardia/") or name == "base/containers/span.h":
+                    continue
+                stub = stubs / name
+                stub.parent.mkdir(parents=True, exist_ok=True)
+                stub.write_text('#pragma once\n#include "fake_chromium.h"\n')
+            build_and_run(
+                self,
+                [ROOT / "ac_ipc_frame.cc", ROOT / "ac_ipc_router.cc", TESTS / "ipc_host/scenarios.cc"],
+                [TESTS / "ipc_frame", stubs, TESTS / "ipc_host", ROOT.parents[2]],
+                "ipc host scenarios passed",
+                optimization="-O1",
+            )
 
 
 class OutOfProcessSwitchTests(unittest.TestCase):

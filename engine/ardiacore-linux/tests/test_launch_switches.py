@@ -236,7 +236,8 @@ int main(int argc, char** argv) {
   const std::string scenario = argv[1];
   const std::string_view example_experiment = "example";
   auto* command = base::CommandLine::ForCurrentProcess();
-  const bool raw_mode = scenario == "app-library-data-dir" || scenario.starts_with("launch-args") ||
+  const bool raw_mode = scenario == "app-library-data-dir" || scenario == "out-of-process-profile" ||
+                        scenario.starts_with("launch-args") ||
                         scenario == "disk-cache-size-raw" || scenario == "memory";
   if (raw_mode) {
     if (scenario == "launch-args-emulated") base::proc_cmdline.append("/media/rosetta/rosetta", 23);
@@ -476,6 +477,10 @@ int main(int argc, char** argv) {
     if (const char* passed = std::getenv("FIXTURE_LAUNCH_ARG")) {
       assert(std::ranges::find(ardiacore::hand_off_argv, std::string(passed)) != ardiacore::hand_off_argv.end());
     }
+  } else if (scenario == "out-of-process-profile") {
+    assert(ardiacore::hand_off_data_dir == "/tmp/engine-profile");
+    assert(command->GetSwitchValueNative("ardia-data-dir") == "/tmp/engine-profile");
+    assert(command->GetSwitchValueNative("user-data-dir") == "/tmp/engine-profile");
   } else if (scenario.starts_with("launch-args")) {
     std::string joined;
     for (const std::string& argument : ardiacore::LinuxLaunchArgs()) joined += argument + "|";
@@ -935,6 +940,10 @@ fn main() {
         self.run_case('app-library-data-dir', '--ardia-out-of-process-engine',
                       environment={'FIXTURE_EXE_DIR': str(bundle), 'ARDIA_DATA_DIR': '/tmp/ardia-oop',
                                    'FIXTURE_EXPECTED_DATA_DIR': '/tmp/ardia-oop'})
+
+    def test_an_out_of_process_engine_keeps_its_locks_in_the_profile_it_was_given(self):
+        self.run_case('out-of-process-profile', '--ardia-out-of-process-engine', '--user-data-dir=/tmp/engine-profile',
+                      environment={'ARDIA_DATA_DIR': '/tmp/the-app', 'HOME': '/home/someone'})
 
     def test_app_library_mode_supports_equals_and_space_separated_data_dir(self):
         bundle = self.root / 'app-library-bundle'

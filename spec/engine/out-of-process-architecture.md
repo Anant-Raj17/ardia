@@ -106,7 +106,8 @@ out (an address Chromium won't load, a size over 16384 pixels, a scale outside 0
 and the router tells its host it was refused. `Resize` is in pixels, and the page is laid out at that size divided by the scale.
 
 `ac_ipc_host.{h,cc}` is that host, started with `--ardia-out-of-process-engine` from each platform's own entry point after
-Chromium's browser has started and instead of loading the app. The shell also passes `--user-data-dir`. One frame is read
+Chromium's browser has started and instead of loading the app. The shell also passes `--user-data-dir`; on Linux the
+engine keeps its own locks in that folder, never in the app's. One frame is read
 at a time and handled on Chromium's UI thread, heartbeats included, so a hung UI thread stops answering and the
 supervisor sees it, and unread commands wait in the socket. A tab exists from its first `Navigate` or `Resize` until its
 `Close`. It is a bare hidden `WebContents`: it refuses downloads, new windows and links to other apps, and has none of
