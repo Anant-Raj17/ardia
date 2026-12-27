@@ -11,7 +11,7 @@ fn main() {
     use objc2::{
         DefinedClass as _, MainThreadMarker, MainThreadOnly, define_class, msg_send,
         rc::Retained,
-        runtime::{AnyObject, ClassBuilder, Sel},
+        runtime::{AnyClass, AnyObject, ClassBuilder, Sel},
         sel,
     };
     use objc2_app_kit::{NSApplication, NSBackingStoreType, NSView, NSWindow, NSWindowStyleMask};
@@ -19,7 +19,10 @@ fn main() {
     use raw_window_handle::RawWindowHandle;
     use std::{
         cell::Cell,
-        sync::atomic::{AtomicUsize, Ordering},
+        sync::{
+            OnceLock,
+            atomic::{AtomicUsize, Ordering},
+        },
     };
 
     define_class!(
@@ -38,10 +41,11 @@ fn main() {
     );
 
     static WINDOW_ASKED: AtomicUsize = AtomicUsize::new(0);
+    static WINDOW_CLASS: OnceLock<&'static AnyClass> = OnceLock::new();
 
     extern "C" fn counted(this: &AnyObject, _: Sel, sender: *mut AnyObject) {
         WINDOW_ASKED.fetch_add(1, Ordering::Relaxed);
-        let above = this.class().superclass().unwrap();
+        let above = *WINDOW_CLASS.get().unwrap();
         let _: () = unsafe { msg_send![super(this, above), makeKeyAndOrderFront: sender] };
     }
 
@@ -82,6 +86,7 @@ fn main() {
     let native = unsafe { handle.ns_view.cast::<NSView>().as_ref() }
         .window()
         .unwrap();
+    WINDOW_CLASS.set(native.class()).unwrap();
     let mut class = ClassBuilder::new(c"CountedWindow", native.class()).unwrap();
     unsafe {
         class.add_method(
