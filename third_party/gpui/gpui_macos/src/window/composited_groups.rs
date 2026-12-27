@@ -8,7 +8,7 @@ use super::{
     sliding_layer,
 };
 use gpui::{
-    Bounds, CompositedGroup, DevicePixels, GlassClip, GlassHole, LiquidGlassRegion,
+    Bounds, CompositedGroup, DevicePixels, GlassClip, GlassHole, LayerSlide, LiquidGlassRegion,
     LiquidGlassStyle, Rgba, ScaledPixels, Size,
 };
 use gpui_apple::metal_renderer::DrawablesInUse;
@@ -123,6 +123,21 @@ impl Prepared {
                     .iter()
                     .any(|ready| ready.group.index == group.index)
         })
+    }
+
+    fn keep_slides_in_order(&mut self, groups: &[CompositedGroup]) {
+        let slides = groups.iter().filter_map(|group| group.slide);
+        let inline = LayerSlide::drawn_inline(slides, |key| {
+            self.groups.iter().any(|ready| ready.group.key == key)
+        });
+        self.groups.retain(|ready| {
+            let kept = ready.group.slide.is_none() || !inline.contains(&ready.group.key);
+            if !kept {
+                self.targets
+                    .retain(|target| target.index != ready.group.index);
+            }
+            kept
+        });
     }
 
     pub(super) fn none() -> Self {
@@ -1230,6 +1245,7 @@ pub(super) fn prepare(
             });
         prepared.groups.push(group);
     }
+    prepared.keep_slides_in_order(groups);
     prepared
 }
 
@@ -1480,6 +1496,44 @@ mod tests {
             "a withdrawn container is out of the window, so the stacking must be redone"
         );
         assert_eq!(host.subviews().len(), 1);
+    }
+
+    #[test]
+    fn a_page_without_a_drawable_keeps_the_pages_under_it_inline_too() {
+        let page = |index: usize, left: f32| {
+            let clip = scaled(left, 20., 100., 100.);
+            let mut group = test_glass_group();
+            (group.index, group.key, group.glass) = (index, index as u64, None);
+            group.slide = Some(LayerSlide {
+                key: group.key,
+                clip,
+                page: clip,
+                offset: ScaledPixels(0.),
+            });
+            group
+        };
+        let groups = [page(0, 0.), page(1, 50.), page(2, 400.)];
+        let shown = |ready: &[usize]| {
+            let mut prepared = Prepared::none();
+            prepared
+                .groups
+                .extend(ready.iter().map(|index| PreparedGroup {
+                    group: groups[*index].clone(),
+                    pixels: PixelRect {
+                        x: 0,
+                        y: 20,
+                        width: 100,
+                        height: 100,
+                    },
+                }));
+            prepared.keep_slides_in_order(&groups);
+            let kept = prepared.groups.iter().map(|ready| ready.group.index);
+            kept.collect::<Vec<_>>()
+        };
+        assert_eq!(shown(&[0, 1, 2]), [0, 1, 2]);
+        assert_eq!(shown(&[0, 2]), [2], "the page under a missing one");
+        assert_eq!(shown(&[1, 2]), [1, 2], "the page over a missing one");
+        assert_eq!(shown(&[0, 1]), [0, 1], "a missing page elsewhere");
     }
 
     #[test]

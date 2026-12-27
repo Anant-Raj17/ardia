@@ -63,6 +63,21 @@ impl LayerSlide {
         let origin = point(ScaledPixels(0.), self.page.origin.y);
         Bounds::new(origin, self.page.size)
     }
+
+    #[allow(missing_docs)]
+    pub fn drawn_inline(
+        slides: impl DoubleEndedIterator<Item = Self>,
+        composited: impl Fn(u64) -> bool,
+    ) -> Vec<u64> {
+        let mut inline: Vec<Self> = Vec::new();
+        for slide in slides.rev() {
+            let under = |later: &Self| later.clip.intersects(&slide.clip);
+            if !composited(slide.key) || inline.iter().any(under) {
+                inline.push(slide);
+            }
+        }
+        inline.into_iter().map(|slide| slide.key).collect()
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1368,7 +1383,7 @@ impl Scene {
             .enumerate()
             .filter_map(|(index, group)| self.composited_group(index, group))
             .collect::<Vec<_>>();
-        candidates
+        let mut composited = candidates
             .iter()
             .filter(|group| {
                 candidates
@@ -1378,7 +1393,13 @@ impl Scene {
                     == 1
             })
             .cloned()
-            .collect()
+            .collect::<Vec<_>>();
+        let slides = self.groups.iter().filter_map(|group| group.slide);
+        let inline = LayerSlide::drawn_inline(slides, |key| {
+            composited.iter().any(|group| group.key == key)
+        });
+        composited.retain(|group| group.slide.is_none() || !inline.contains(&group.key));
+        composited
     }
 
     fn composited_group(&self, index: usize, group: &PaintGroup) -> Option<CompositedGroup> {
@@ -1627,9 +1648,36 @@ mod tests {
     }
 
     fn slide(scene: &mut Scene, key: u64) {
-        assert!(scene.try_push_sliding_layer(sliding(key, square(0., 40.))));
+        slide_within(scene, key, square(0., 40.));
+    }
+
+    fn slide_within(scene: &mut Scene, key: u64, clip: Bounds<ScaledPixels>) {
+        assert!(scene.try_push_sliding_layer(sliding(key, clip)));
         scene.insert_primitive(opaque(10., 5.));
         scene.pop_group();
+    }
+
+    #[test]
+    fn a_page_drawn_inline_keeps_the_pages_under_it_inline_too() {
+        let composited = |clips: &[(f32, f32)], over: (f32, f32)| {
+            let mut scene = Scene::default();
+            scene.insert_visual_effect(effect(0.));
+            for (key, (left, right)) in (1..).zip(clips) {
+                slide_within(&mut scene, key, square(*left, right - left));
+            }
+            scene.insert_primitive(opaque(over.0, over.1 - over.0));
+            scene.finish();
+            let groups = scene.composited_groups();
+            groups.iter().map(|group| group.key).collect::<Vec<_>>()
+        };
+        let pair = [(0., 100.), (50., 150.)];
+        assert!(composited(&pair, (120., 130.)).is_empty());
+        assert_eq!(composited(&pair, (10., 20.)), [2]);
+        assert_eq!(composited(&pair, (200., 210.)), [1, 2]);
+        assert_eq!(composited(&[(0., 100.), (110., 150.)], (120., 130.)), [1]);
+        let chain = [(0., 100.), (90., 200.), (190., 300.)];
+        assert!(composited(&chain, (250., 260.)).is_empty());
+        assert_eq!(composited(&chain, (120., 130.)), [3]);
     }
 
     #[test]
