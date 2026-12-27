@@ -82,12 +82,18 @@ impl GrainTexture {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub struct GrainTile {
     pub texture: GrainTexture,
     pub side: usize,
     pub alpha: Box<[u8]>,
+    mean_alpha: f32,
     dark_pivot: u8,
+}
+
+fn compute_mean_alpha(alpha: &[u8]) -> f32 {
+    let total: u64 = alpha.iter().map(|&a| u64::from(a)).sum();
+    (total as f64 / (alpha.len().max(1) as f64 * 255.0)) as f32
 }
 
 fn compute_dark_pivot(alpha: &[u8]) -> u8 {
@@ -121,11 +127,13 @@ impl GrainTile {
             GrainTexture::Film => film_alpha(),
             _ => theme_alpha(texture),
         };
+        let mean_alpha = compute_mean_alpha(&alpha);
         let dark_pivot = compute_dark_pivot(&alpha);
         GrainTile {
             texture,
             side: TILE_SIDE,
             alpha,
+            mean_alpha,
             dark_pivot,
         }
     }
@@ -139,9 +147,8 @@ impl GrainTile {
         self.alpha[(y.rem_euclid(n) * n + x.rem_euclid(n)) as usize]
     }
 
-    pub fn mean_alpha(&self) -> f32 {
-        let total: u64 = self.alpha.iter().map(|&a| u64::from(a)).sum();
-        (total as f64 / (self.alpha.len().max(1) as f64 * 255.0)) as f32
+    pub const fn mean_alpha(&self) -> f32 {
+        self.mean_alpha
     }
 
     pub const fn dark_pivot(&self) -> u8 {
@@ -349,6 +356,10 @@ mod tests {
             let tile = GrainTile::get(texture);
             let count = tile.alpha.len() as f64;
             let average = tile.alpha.iter().map(|&a| f64::from(a)).sum::<f64>() / count;
+            assert!(
+                (f64::from(tile.mean_alpha()) * 255.0 - average).abs() < 1e-3,
+                "{texture:?} keeps the mean of its own texels"
+            );
             let spread = (tile
                 .alpha
                 .iter()
