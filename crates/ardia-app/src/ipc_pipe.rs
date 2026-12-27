@@ -398,6 +398,11 @@ impl ControlServer {
         !self.shared.stop.load(Ordering::Acquire)
             && self.shared.alive.load(Ordering::Acquire) == self.threads.len()
     }
+
+    pub fn stop_accepting(&self) {
+        self.shared.reader_wait.stop();
+        self.shared.stop.store(true, Ordering::Release);
+    }
 }
 
 impl Drop for ControlServer {
@@ -405,8 +410,7 @@ impl Drop for ControlServer {
         let _own_scope = self.scope.enter();
         #[cfg(test)]
         super::TEARDOWNS.with(|count| *count += 1);
-        self.shared.reader_wait.stop();
-        self.shared.stop.store(true, Ordering::Release);
+        self.stop_accepting();
         crate::control_events::stop_all();
         crate::control_decide::stop_responders();
         crate::control_tabs::release_all_holds();
@@ -414,8 +418,7 @@ impl Drop for ControlServer {
         for pipe in open.slots.values() {
             pipe.cancel();
         }
-        let served: Vec<_> = open.peers.into_iter().collect();
-        crate::control_ops::devtools::close_served(&served);
+        crate::control_ops::devtools::close_served(&open.peers.into_iter().collect::<Vec<_>>());
         for thread in self.threads.drain(..) {
             super::join_unless_current(thread);
         }
