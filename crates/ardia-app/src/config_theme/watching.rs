@@ -59,11 +59,9 @@ fn links_and_end(path: &Path) -> Vec<PathBuf> {
     found
 }
 
-fn can_be_opened_or_made(file: &Path) -> bool {
-    match std::fs::symlink_metadata(file) {
-        Ok(meta) => meta.is_file() && std::fs::File::open(file).is_ok(),
-        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
-    }
+fn is_open_file(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
+        && std::fs::File::open(path).is_ok()
 }
 
 impl ConfigTheme {
@@ -78,11 +76,12 @@ impl ConfigTheme {
             .iter()
             .filter(|dir| **dir != self.config_dir && Some(*dir) != self.cli_dir.as_ref())
             .flat_map(|dir| links_and_end(&dir.join(HOOKS_FILE)))
+            .filter(|name| name.parent().is_some())
             .filter(|name| !covered.iter().any(|path| name.starts_with(path)))
             .collect();
         names.sort();
         names.dedup();
-        let files = names.iter().filter(|name| can_be_opened_or_made(name));
+        let files = names.iter().filter(|name| is_open_file(name));
         paths.extend(files.map(|file| file.to_string_lossy().into_owned()));
         Watched { paths, names }
     }

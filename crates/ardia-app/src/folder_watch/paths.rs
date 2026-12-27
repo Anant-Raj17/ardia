@@ -146,7 +146,7 @@ pub(super) fn root_matches(root: &Root, path: &Path, flags: u32) -> bool {
     if !paths_touch(path, &root.real) {
         return false;
     }
-    if root.stream != root.real && path_is_below(&root.real, path) {
+    if !root.name_only && root.stream != root.real && path_is_below(&root.real, path) {
         return (flags & PASS_THROUGH_FLAGS) != 0 || std::fs::symlink_metadata(&root.real).is_ok();
     }
     true
