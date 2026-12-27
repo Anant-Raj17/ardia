@@ -300,7 +300,7 @@ impl DataDir {
         Ok(self.root.join(plain_name(name)?))
     }
 
-    pub fn folder(&self, name: &str) -> Result<DataDir, PersistError> {
+    pub(crate) fn folder(&self, name: &str) -> Result<DataDir, PersistError> {
         Ok(DataDir {
             root: self.path(name)?,
             fence: std::sync::Arc::clone(&self.fence),

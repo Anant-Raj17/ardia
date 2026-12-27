@@ -93,8 +93,9 @@ fn a_page_its_tab_no_longer_shows_may_not_be_kept() {
 #[test]
 fn every_cut_and_every_damaged_byte_is_refused() {
     let dir = tempfile::tempdir().expect("a folder");
-    let folder = DataDir::new(dir.path()).folder(FOLDER).expect("a name");
-    let disk: &dyn SnapshotDisk = &folder;
+    let data = DataDir::new(dir.path());
+    let folder = data.folder(FOLDER).expect("a name");
+    let mut disk = SnapshotFolder::of(&data).expect("a name");
     assert!(disk.write("page", b"a picture"));
     assert_eq!(disk.read("page", ROOM).as_deref(), Some(&b"a picture"[..]));
     let path = folder.path("page").expect("a name");
@@ -123,8 +124,9 @@ fn every_cut_and_every_damaged_byte_is_refused() {
 #[test]
 fn a_sweep_drops_everything_it_was_not_told_to_keep() {
     let dir = tempfile::tempdir().expect("a folder");
-    let folder = DataDir::new(dir.path()).folder(FOLDER).expect("a name");
-    let disk: &dyn SnapshotDisk = &folder;
+    let data = DataDir::new(dir.path());
+    let folder = data.folder(FOLDER).expect("a name");
+    let mut disk = SnapshotFolder::of(&data).expect("a name");
     disk.sweep(&[]);
     for name in ["kept", "closed"] {
         assert!(disk.write(name, b"x"));
@@ -141,7 +143,7 @@ fn the_folder_closes_with_the_data_folder_it_belongs_to() {
     let dir = tempfile::tempdir().expect("a folder");
     let data = DataDir::new(dir.path());
     let folder = data.folder(FOLDER).expect("a name");
-    let disk: &dyn SnapshotDisk = &folder;
+    let mut disk = SnapshotFolder::of(&data).expect("a name");
     assert!(disk.write("kept", b"x"));
     assert!(data.fence().close(Duration::from_secs(30)));
     assert!(!disk.write("late", b"x"));

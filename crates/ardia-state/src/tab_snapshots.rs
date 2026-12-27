@@ -4,7 +4,7 @@ mod proofs;
 #[cfg(test)]
 mod tests;
 
-pub use disk::{HEADER_LEN, SnapshotDisk};
+pub use disk::{HEADER_LEN, SnapshotDisk, SnapshotFolder};
 
 use crate::tabs::Tab;
 use crate::windows::WindowKind;
