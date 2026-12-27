@@ -100,9 +100,15 @@ class Engine:
         held = {}
         for pid in processes:
             try:
-                descriptors = {int(link.name): os.readlink(link) for link in pathlib.Path(f'/proc/{pid}/fd').iterdir()}
+                links = list(pathlib.Path(f'/proc/{pid}/fd').iterdir())
             except (ProcessLookupError, FileNotFoundError):
                 continue
+            descriptors = {}
+            for link in links:
+                try:
+                    descriptors[int(link.name)] = os.readlink(link)
+                except (ProcessLookupError, FileNotFoundError):
+                    continue
             if self.channel in descriptors.values():
                 held[pid] = sorted(number for number, target in descriptors.items() if target == self.channel)
         return held
