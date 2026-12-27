@@ -80,6 +80,14 @@ const HELD = [
   task(`${UP}\nconsume([app, sleep(WAIT).await]);`),
   task(`${UP}\nlet card = Card { app, seen: sleep(WAIT).await };`),
   task(`${UP}\nlet given = Some(app).or(sleep(WAIT).await);`),
+  task(`let mut app = None;\nloop { ${WAIT} app = weak.upgrade(); continue; }`),
+  task(`let mut app = None;\n'tabs: loop { ${WAIT} for tab in tabs { app = weak.upgrade(); continue 'tabs; } app = None; }`),
+  task(`let (count, app) = (0, weak.upgrade().unwrap());\n${WAIT}`),
+  task(`${UP}\nlet kept = None.unwrap_or_else(move || app);\n${WAIT}`),
+  task(`${UP}\nlet kept = Some(1).map(|_| app);\n${WAIT}`),
+  task(`weak.upgrade().map(|app| async move { ${WAIT} app.look(); }).unwrap().await;`),
+  task(`${UP}\nif ready && { drop(app); true } { return; }\n${WAIT}`),
+  task(`${UP}\nif let Some(tab) = tab && { drop(app); true } { return; }\n${WAIT}`),
   task(`${UP}\nlet ref seen = app;\n${WAIT}`),
   task(`${UP}\nfor one in [app] { ${WAIT} one.look(); }`),
   task(`${UP}\nfor tab in tabs { ${WAIT} }`),
@@ -120,6 +128,12 @@ const LET_GO = [
   task(`${UP}\nlet mut later = Box::pin(async move { drop(app); ${WAIT} });\nlater.as_mut().await;`),
   task(`${UP}\nlet mut later = Box::pin(async move { drop(app); ${WAIT} });\n(&mut later).await;`),
   task(`${UP}\nfor one in [app] { one.look(); }\n${WAIT}`),
+  task(`let (app, count) = (weak.upgrade().unwrap(), 0);\ndrop(app);\n${WAIT}`),
+  task(`let (app, _) = (weak.upgrade().unwrap(), "a, b");\ndrop(app);\n${WAIT}`),
+  task(`let (_, count) = (weak.upgrade(), 0);\n${WAIT}`),
+  task(`loop { ${WAIT} ${UP} if app.ready() { continue; } app.look(); }`),
+  task(`${UP}\nlet count = None.unwrap_or_else(|| app.count());\ndrop(app);\n${WAIT}`),
+  task(`${UP}\nif ready || { app.look(); true } { drop(app); ${WAIT} return; }`),
   task(`${UP}\n'scope: { drop(app); if ready { break 'scope; } look(); }\n${WAIT}`),
   task(`${UP}\nconsume(app, ready);\n${WAIT}`),
   task(`${UP}\nlet names = tabs.map(|tab| { drop(tab); 1 });\ndrop(app);\n${WAIT}`),
@@ -152,7 +166,7 @@ function generated(count) {
   };
   const holds = ({ all }) => all.some((one) => one.live && one.strong);
   const steps = (scope, most) => Array.from({ length: roll(most) }, () => {
-    const [to, from, kind] = [anyName(), anyName(), roll(12)];
+    const [to, from, kind] = [anyName(), anyName(), roll(13)];
     const source = scope.named[from]?.live ? scope.named[from] : null;
     const bind = (strong, value) => {
       scope.all.push((scope.named[to] = { strong, live: true }));
@@ -167,6 +181,10 @@ function generated(count) {
     if (kind === 4) return source.strong ? bind(false, `${from}.weak()`) : "look();";
     if (kind === 5) return `let _ = ${from};`;
     if (kind === 9) return `match ${from} { ref seen => seen.look() }`;
+    if (kind === 12) {
+      delete scope.named[from];
+      return `if ready && { drop(${from}); false } { return; }`;
+    }
     source.live = false;
     if (kind === 10) return bind(source.strong, `async move { ${from} }.await`);
     if (kind === 11) {

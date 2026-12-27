@@ -6,6 +6,7 @@ import { basename, join } from "node:path";
 import { astGrep } from "./ast-grep.mjs";
 
 const KINDS = `array_expression arguments assignment_expression async_block await_expression base_field_initializer binary_expression block
+  boolean_literal char_literal float_literal integer_literal raw_string_literal string_literal unit_expression
   break_expression call_expression captured_pattern closure_expression closure_parameters const_block continue_expression else_clause
   expression_statement field_expression field_identifier field_initializer field_initializer_list field_pattern for_expression function_item
   generic_function identifier if_expression impl_item index_expression label let_chain let_condition let_declaration loop_expression

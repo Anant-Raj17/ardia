@@ -9,6 +9,10 @@ const NOTHING = { app: false, holds: false, futures: [] };
 const flat = (node) => [node, ...node.children.flatMap(flat)];
 const futureHolds = (value) => value.futures.some((future) => future.holds);
 const together = (values) => ({ app: values.some((value) => value.app), holds: values.some((value) => value.holds), futures: [...new Set(values.flatMap((value) => value.futures))] });
+const places = (tuple) => {
+  let place = 0;
+  return tuple.children.map((child) => (place += child.before.split(",").length - 1));
+};
 const lastName = (text) => /(\w+)\s*$/.exec(text)?.[1] ?? "";
 
 class State {
@@ -108,8 +112,9 @@ class Body {
   }
 
   match(state, pattern, value) {
-    if (pattern.kind === "tuple_pattern" && value.parts?.length === pattern.children.length) {
-      pattern.children.forEach((child, at) => this.match(state, child, value.parts[at]));
+    if (pattern.kind === "tuple_pattern" && value.parts && !pattern.text.includes("..")) {
+      const at = places(pattern);
+      pattern.children.forEach((child, index) => this.match(state, child, value.parts[at[index]] ?? NOTHING));
       return;
     }
     const names = this.names(pattern);
@@ -139,7 +144,7 @@ class Body {
     const given = captured.filter((id) => moves || taken.has(id));
     const carries = given.some((id) => state.vars.get(id).holds || futureHolds(state.vars.get(id)));
     given.forEach((id) => this.take(state, { place: id }));
-    return isFuture ? { ...NOTHING, futures: [{ holds, waits: waited, gives: result }] } : { ...NOTHING, holds: carries, futures: result.futures };
+    return isFuture ? { ...NOTHING, futures: [{ holds, waits: waited, gives: result }] } : { ...NOTHING, holds: carries, futures: result.futures, gives: result };
   }
 
   call(state, node) {
@@ -167,13 +172,13 @@ class Body {
     }
     if (method && SAME_VALUE.test(method)) {
       const kept = this.take(state, receiver);
-      return together([kept, ...this.each(state, args, [kept]).filter((arg) => !arg.closure)]);
+      return together([kept, ...this.each(state, args, [kept]).map((arg) => arg.closure ? arg.gives : arg)]);
     }
     if (method && GIVES_CLOSURE_RESULT.test(method)) {
       const given = this.take(state, receiver);
       return together(args.map((arg) => {
         const value = this.moved(state, arg);
-        return value.closure ? this.apply(state, value.closure, given) : value;
+        return value.closure ? together([value.gives, this.apply(state, value.closure, given)]) : value;
       }));
     }
     if (receiver?.holds && !receiver.place) state.temporaries += 1;
@@ -187,7 +192,7 @@ class Body {
 
   apply(state, closure, given) {
     const own = state.copy();
-    const body = new Body(() => {}, this.inApp);
+    const body = new Body(this.report, this.inApp);
     body.depth = this.depth + 1;
     const params = closure.children.find((child) => child.kind === "closure_parameters");
     if (params) body.match(own, params, given);
@@ -241,7 +246,7 @@ class Body {
 
   loop(state, node, once) {
     const body = node.children.at(-1);
-    const loop = { label: /^'(\w+)/.exec(node.text)?.[1], ends: [], values: [] };
+    const loop = { label: /^'(\w+)/.exec(node.text)?.[1], ends: [], next: [], values: [] };
     this.loops.push(loop);
     const enter = state.copy();
     for (let turn = 0; turn < 2; turn += 1) {
@@ -250,8 +255,11 @@ class Body {
         once(own, loop);
         this.block(own, body);
       });
-      own.temporaries = enter.temporaries;
-      enter.become([enter.copy(), own]);
+      for (const next of [own, ...loop.next]) {
+        next.leave(this.depth);
+        next.temporaries = enter.temporaries;
+      }
+      enter.become([enter.copy(), own, ...loop.next]);
     }
     this.loops.pop();
     for (const end of loop.ends) {
@@ -300,7 +308,8 @@ class Body {
       }
       case "tuple_expression": {
         const parts = this.each(state, children);
-        return { ...together(parts), parts };
+        const at = places(node);
+        return { ...together(parts), parts: Object.assign([], Object.fromEntries(parts.map((part, index) => [at[index], part]))) };
       }
       case "array_expression":
       case "struct_expression":
@@ -331,6 +340,11 @@ class Body {
         Object.assign(one, first.kind === "identifier" ? given : { holds: one.holds || (one.owned && given.holds) });
         return NOTHING;
       }
+      case "binary_expression":
+        this.value(state, first);
+        if (!/&&|\|\|/.test(children[1]?.before)) return this.value(state, children[1]) && NOTHING;
+        this.branch(state, [(own) => this.value(own, children[1]), () => NOTHING]);
+        return NOTHING;
       case "block": return this.block(state, node);
       case "if_expression": return this.ifElse(state, node);
       case "match_expression": return this.arms(state, node);
@@ -338,9 +352,9 @@ class Body {
         return this.loop(state, node, (own, loop) => {
           const condition = children.at(-2)?.kind === "label" ? undefined : children.at(-2);
           const before = own.temporaries;
-          this.value(own, condition);
+          const failed = this.condition(own, condition);
           if (!/\blet\b/.test(condition?.text)) own.temporaries = before;
-          if (condition) loop.ends.push(own.copy());
+          if (condition) loop.ends.push(...failed);
         });
       case "for_expression":
         return this.scoped(state, () => {
@@ -358,7 +372,8 @@ class Body {
         const value = children.length && children.at(-1).kind !== "label" ? this.moved(state, children.at(-1)) : NOTHING;
         const label = /^\w+\s+'(\w+)/.exec(node.text)?.[1];
         const loop = this.loops.findLast((one) => label ? one.label === label : !one.isBlock);
-        if (kind === "break_expression") {
+        if (kind === "continue_expression") loop?.next.push(state.copy());
+        else {
           loop?.ends.push(state.copy());
           loop?.values.push(value);
         }
@@ -396,6 +411,13 @@ class Body {
     return NOTHING;
   }
 
+  condition(state, node) {
+    return (node?.kind === "let_chain" ? node.children : [node]).map((part) => {
+      this.value(state, part);
+      return state.copy();
+    });
+  }
+
   ifElse(state, node) {
     const then = node.children.findLast((child) => child.kind === "block");
     const otherwise = node.children.find((child) => child.kind === "else_clause");
@@ -403,13 +425,14 @@ class Body {
     return this.scoped(state, () => {
       const before = state.temporaries;
       const isLet = /\blet\b/.test(condition?.text);
-      this.value(state, condition);
+      const failed = this.condition(state, condition);
       return this.branch(state, [
         (own) => {
           if (!isLet) own.temporaries = before;
           return this.moved(own, then);
         },
         (own) => {
+          own.become(failed);
           own.temporaries = before;
           own.leave(this.depth - 1);
           return this.moved(own, otherwise);
