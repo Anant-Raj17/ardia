@@ -9,7 +9,7 @@ use ardia_ui::chrome_slots::SlotId;
 use ardia_ui::plugins::disclosure::{AccessDisclosure, AccessToggle, ToggleState};
 use serde_json::json;
 
-use crate::quit_stops::Stops;
+use crate::quit_stops::{Ends, Stops};
 
 use super::super::discovery;
 use super::super::grants;
@@ -25,6 +25,11 @@ use super::{
 pub struct Closed {
     pub plugins: usize,
     pub ended: bool,
+}
+
+struct UnderWay {
+    updates: Option<Ends>,
+    scans: Option<Ends>,
 }
 
 impl Manager {
@@ -182,14 +187,25 @@ impl Manager {
     }
 
     pub fn shutdown(&self) -> usize {
-        self.shutdown_by(Instant::now() + SHUTDOWN_BUDGET).plugins
+        let (closed, _) = self.close_by(Instant::now() + SHUTDOWN_BUDGET);
+        closed.plugins
     }
 
     pub fn shutdown_by(&self, deadline: Instant) -> Closed {
+        let (mut closed, under_way) = self.close_by(deadline);
+        if let Some(updates) = under_way.updates {
+            closed.ended &= updates.by(deadline) && self.journal.finish_by(deadline);
+        }
+        closed.ended &= under_way.scans.is_none_or(|scans| scans.by(deadline));
+        closed
+    }
+
+    fn close_by(&self, deadline: Instant) -> (Closed, UnderWay) {
         self.stopped.store(true, Ordering::Release);
         let mut stops = Stops::new();
-        self.stop_hot_reload(&mut stops);
-        let _ = self.journal_watch.lock().take();
+        let scans = self.stop_hot_reload(&mut stops);
+        let watch = self.journal_watch.lock().take();
+        let updates = watch.map(|(_, updates)| updates);
         let mut saved = self.journal.finish_by(deadline);
         saved &= self.clear_launches_by(deadline);
         let watcher = self.folder_watch.lock().take();
@@ -233,10 +249,11 @@ impl Manager {
         if count > 0 {
             telemetry::note_many(Event::ShutDown, count as u64);
         }
-        Closed {
+        let closed = Closed {
             plugins: count,
             ended,
-        }
+        };
+        (closed, UnderWay { updates, scans })
     }
 
     pub fn route_cdp(&self, payload: &serde_json::Value) -> bool {
