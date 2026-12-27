@@ -362,6 +362,8 @@ test("a spent rate limit delays a finished run's log and artifact, and a run wit
     assert.match(waited.last, /CI run passed: \S+$/);
     assert.deepEqual([waited.report, waited.took], [true, took]);
   }
+  const soon = finish(20, ["--artifact", "late", "--timeout", "50"]);
+  assert.deepEqual([soon.status, soon.report, soon.took], [0, true, 21], `a reset inside --timeout is waited for, however soon it is: ${soon.stderr}`);
   const outlasted = finish(7200, ["--artifact", "late", "--timeout", "60"]);
   assert.equal(outlasted.status, 1, outlasted.stderr);
   assert.match(outlasted.stderr, /get it later with: gh run download 5150 -n agent-check-\S+/);

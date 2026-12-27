@@ -1078,12 +1078,14 @@ raw="$logs/$run_id.raw.log" kept="$logs/$run_id.log"
 keep_raw() { mv -f "$raw" "$kept" || kept=$raw; }
 limit_pause=60 unseen=""
 wait_out_limit() {
-  local reset soonest
+  local reset now
   [[ "$1" == *"rate limit"* ]] || return 1
   reset=$(gh api rate_limit --jq '.resources.core | select(.remaining == 0) | .reset' 2>/dev/null)
-  soonest=$(($(date +%s) + limit_pause))
-  limit_pause=$((limit_pause * 2))
-  [[ "$reset" =~ ^[0-9]+$ ]] && ((reset >= soonest)) || reset=$soonest
+  now=$(date +%s)
+  if ! [[ "$reset" =~ ^[0-9]+$ ]] || ((reset <= now)); then
+    reset=$((now + limit_pause))
+    limit_pause=$((limit_pause * 2))
+  fi
   ((reset < deadline)) || return 1
   say "GitHub's rate limit is used up until $(clock "$reset"); what the run made comes then"
   while (($(date +%s) <= reset)); do sleep 1; done
