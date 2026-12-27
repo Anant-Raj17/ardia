@@ -99,6 +99,11 @@ the macOS, Linux and Windows engines. `crates/ardia-engine-ipc/tests/fixtures/wi
 message, plus headers and messages both sides must refuse; `wire_fixture.rs` and `test_ipc_frame.py` each check their
 codec against it. A new message adds its row there first.
 
+`ac_ipc_router.{h,cc}` turns those messages into calls on a host. It carries a command out before it acknowledges it, so
+nothing the engine sends after a `Close` is acknowledged comes from the closed tab. A command it can read but not carry
+out (an address Chromium won't load, a size over 16384 pixels, a scale outside 0.25 to 16) is still acknowledged,
+and the router tells its host it was refused. `Resize` is in pixels, and the page is laid out at that size divided by the scale.
+
 The command set grows by appending kinds. An unknown kind is refused and logged, never guessed at, so an older shell
 and a newer engine (or the reverse) fail loudly at the frame, not deep in a handler.
 
@@ -190,6 +195,12 @@ until the call returns.
 On macOS the host is `gpui_macos/src/window/external_surface.rs`: a layer-hosting `NSView` with a flipped page layer, the
 same shape as Chromium's own browser window. A new size on the same context id only changes the `CALayerHost`'s bounds
 and scale. A new context id adds its layer before the old one leaves, in one transaction.
+
+On Wayland the host is `gpui_linux/src/linux/wayland/external_surface.rs`: a `wl_surface` of its own that the native view
+hosting makes a subsurface. It binds `zwp_linux_dmabuf_v1` only when the first surface is made. The format, modifier and
+layout are checked first, since the compositor may end the whole connection over a bad one, and the import uses `create`
+instead of `create_immed`, so a failed import is an event. An import that finishes after its engine was replaced is
+destroyed, and a replaced buffer is destroyed once the compositor releases it.
 
 ## Supervision
 
