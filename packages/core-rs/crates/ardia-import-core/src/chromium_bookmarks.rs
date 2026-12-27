@@ -16,6 +16,14 @@ const ROOTS: [(&str, &str, &str); 3] = [
     ("other", "other", "Other Bookmarks"),
     ("synced", "mobile", "Mobile Bookmarks"),
 ];
+const OPERA_FOLDERS: &str = "custom_root";
+const OPERA_ROOTS: [(&str, &str, &str); 5] = [
+    ("speedDial", "speedDial", "Speed Dials"),
+    ("unsorted", "unsorted", "Unsorted Bookmarks"),
+    ("userRoot", "userRoot", "Other Bookmarks"),
+    ("pinboard", "pinboard", "Pinboard"),
+    ("unsyncedPinboard", "unsyncedPinboard", "Unsynchronized Pinboard"),
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
@@ -100,15 +108,20 @@ pub fn from_webkit(text: &str) -> Option<f64> {
 fn roots(bytes: &[u8], limits: &Limits, nodes: &mut usize) -> Option<Vec<BookmarkNode>> {
     let top = json::parse(bytes, limits.max_json_depth)?;
     let roots = top.as_object()?.get("roots")?.as_object()?;
+    let opera = roots.get(OPERA_FOLDERS).and_then(Value::as_object);
+    let standard = ROOTS.iter().map(|root| (roots, root, false));
+    let custom = opera
+        .into_iter()
+        .flat_map(|from| OPERA_ROOTS.iter().map(move |root| (from, root, true)));
     let mut folders = Vec::new();
-    for (key, role, default_title) in ROOTS {
-        let Some(json) = roots.get(key).and_then(Value::as_object) else {
+    for (from, &(key, role, default_title), needs_a_link) in standard.chain(custom) {
+        let Some(json) = from.get(key).and_then(Value::as_object) else {
             continue;
         };
         let Some(mut folder) = node(json, 0, limits, nodes) else {
             continue;
         };
-        if folder.children.as_ref().is_none_or(Vec::is_empty) {
+        if folder.children.as_ref().is_none_or(Vec::is_empty) || needs_a_link && folder.link_count() == 0 {
             continue;
         }
         folder.role = Some(role.to_owned());
