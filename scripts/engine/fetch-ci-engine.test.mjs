@@ -403,7 +403,8 @@ test("a wrong file, a refused range and an interrupt each leave nothing behind",
     await reachedBeforeExit(waiting, stopped.done);
     assert.match(readdirSync(stopped.dir).join(), /^\.engine\.\w+\.part$/);
     stopped.child.kill(signal);
-    assert.equal((await stopped.done).status, 130, signal);
+    const { status, stderr } = await stopped.done;
+    assert.equal(status, 130, `${signal}: ${stderr}`);
     assert.deepEqual(readdirSync(stopped.dir), [], signal);
   }
 });
@@ -426,6 +427,16 @@ def dropping(handler):
             pass
     return handle
 signal.signal = lambda number, handler: install(number, dropping(handler))${RUN_SCRIPT}`,
+  "Python's thread pool turns into another error": `import runpy, signal, sys
+install = signal.signal
+def turning(handler):
+    def handle(*args):
+        try:
+            handler(*args)
+        except KeyboardInterrupt:
+            raise RuntimeError("release unlocked lock")
+    return handle
+signal.signal = lambda number, handler: install(number, turning(handler))${RUN_SCRIPT}`,
 };
 
 for (const [how, wrapped] of Object.entries(MISSED_SIGNALS))
