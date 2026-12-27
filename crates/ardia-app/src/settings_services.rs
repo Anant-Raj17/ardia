@@ -61,16 +61,16 @@ impl SettingsValues {
 pub struct SettingsServices {
     values: SettingsValues,
     asked: HashSet<SettingsQuery>,
-    extension_generations: HashMap<ProfileId, u64>,
+    reads: u64,
+    newest_reads: HashMap<SettingsQuery, u64>,
     unlocked: HashMap<ProfileId, Instant>,
 }
 
 impl SettingsServices {
-    fn extension_generation(&self, profile: &ProfileId) -> u64 {
-        self.extension_generations
-            .get(profile)
-            .copied()
-            .unwrap_or_default()
+    fn begin_read(&mut self, query: &SettingsQuery) -> u64 {
+        self.reads += 1;
+        self.newest_reads.insert(query.clone(), self.reads);
+        self.reads
     }
 
     pub fn unlocked(&self, profile: &ProfileId, now: Instant) -> bool {
@@ -83,6 +83,7 @@ impl SettingsServices {
         for query in queries {
             self.values.remove(query);
             self.asked.remove(query);
+            self.newest_reads.remove(query);
         }
     }
 
@@ -91,7 +92,8 @@ impl SettingsServices {
             .entries
             .retain(|query, _| query.profile() != Some(profile));
         self.asked.retain(|query| query.profile() != Some(profile));
-        self.extension_generations.remove(profile);
+        self.newest_reads
+            .retain(|query, _| query.profile() != Some(profile));
         self.unlocked.remove(profile);
     }
 }
@@ -200,6 +202,7 @@ impl AppCoordinator {
             self.fetch_hidden_elements(profile.clone());
             return;
         }
+        let read = self.bridge.lock().settings_services.begin_read(&query);
         let me = self.weak();
         let asked = std::time::Instant::now();
         self.spawn(async move {
@@ -217,12 +220,6 @@ impl AppCoordinator {
             let expected_folder =
                 crate::reconcile::canonical_profile_folder(&me.store().snapshot(), &profile);
             let expected_gen = me.bridge.lock().profile_generation(&profile);
-            let extension_generation = matches!(query, SettingsQuery::Extensions(_)).then(|| {
-                me.bridge
-                    .lock()
-                    .settings_services
-                    .extension_generation(&profile)
-            });
             let services = ardia_engine::Services::new(engine.as_ref(), &dir);
             let asked_at = Instant::now();
             let reply = match &query {
@@ -276,9 +273,7 @@ impl AppCoordinator {
                     return;
                 }
                 let services = &mut bridge.settings_services;
-                if extension_generation
-                    .is_some_and(|generation| generation != services.extension_generation(&profile))
-                {
+                if services.newest_reads.get(&query) != Some(&read) {
                     return;
                 }
                 match reply {
@@ -324,8 +319,12 @@ impl AppCoordinator {
     }
 
     pub(crate) fn recheck_settings_values(&self, wanted: impl Fn(&SettingsQuery) -> bool) {
-        let asked = self.bridge.lock().settings_services.asked.clone();
-        self.refetch_settings_queries(asked.into_iter().filter(wanted));
+        let known: HashSet<SettingsQuery> = {
+            let services = &self.bridge.lock().settings_services;
+            let known = services.values.keys().chain(&services.asked);
+            known.cloned().collect()
+        };
+        self.refetch_settings_queries(known.into_iter().filter(wanted));
     }
 
     fn refetch_settings_queries(&self, queries: impl IntoIterator<Item = SettingsQuery>) {
@@ -1531,6 +1530,73 @@ mod tests {
     }
 
     #[test]
+    fn only_the_newest_read_of_a_setting_counts_in_every_order_of_answers() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let world = crate::tab_lifecycle::tests::World::new(1);
+        let app = &world.app;
+        let gate = world.engine.gate();
+        let camera = std::sync::Arc::new(parking_lot::Mutex::new(0));
+        let saved = camera.clone();
+        world
+            .engine
+            .set_service_handler("ac_site_settings_get", move |_, _| {
+                Ok(json!({ "settings": { "camera": { "value": *saved.lock() } } }))
+            });
+        let state = app.store().snapshot();
+        let profile = state.windows[&state.window_order[0]].profile_id.clone();
+        gate.hold_services(&["ac_site_settings_get"]);
+        let newest = Some(json!({ "camera": { "value": 2 } }));
+        let orders = [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ];
+        for order in orders {
+            for failing in 0..8 {
+                let case = format!("answers {order:?}, failing {failing:03b}");
+                let origin = format!("https://{order:?}-{failing}.example");
+                let query = SettingsQuery::Site(profile.clone(), origin);
+                let ids = [0, 1, 2].map(|read| {
+                    *camera.lock() = read;
+                    if read == 0 {
+                        app.settings_value_of(&query);
+                    } else {
+                        drop(app.run_settings_call(SettingsCall::Recheck(vec![query.clone()])));
+                    }
+                    world.pump();
+                    let held = gate.held();
+                    assert_eq!(held.len(), read + 1, "{case}");
+                    held[read].id
+                });
+                let mut expected = None;
+                for read in order {
+                    if failing & (1 << read) != 0 {
+                        assert!(gate.cancel(ids[read]));
+                    } else {
+                        assert!(gate.release(ids[read]));
+                        if read == 2 {
+                            expected = newest.clone();
+                        }
+                    }
+                    app.poll_parked();
+                    world.pump();
+                    assert_eq!(app.cached_settings_value(&query), expected, "{case}");
+                }
+                app.settings_value_of(&query);
+                world.pump();
+                let asks_again = usize::from(expected.is_none());
+                assert_eq!(gate.release_all(), asks_again, "{case}");
+                app.poll_parked();
+                world.pump();
+                assert_eq!(app.cached_settings_value(&query), newest, "{case}");
+            }
+        }
+    }
+
+    #[test]
     fn rechecking_a_page_reads_what_the_engine_changed_by_itself() {
         let _scope = crate::control_scope::ControlScope::isolated();
         let world = crate::tab_lifecycle::tests::World::new(1);
@@ -1540,7 +1606,11 @@ mod tests {
         world
             .engine
             .set_service_handler("ac_zoom_list", move |_, _| {
-                Ok(json!({ "a.example": *level.lock() }))
+                let level = *level.lock();
+                if level == 0.0 {
+                    return Err(ardia_engine::EngineError::Cancelled);
+                }
+                Ok(json!({ "a.example": level }))
             });
         let state = app.store().snapshot();
         let profile = state.windows[&state.window_order[0]].profile_id.clone();
@@ -1552,9 +1622,18 @@ mod tests {
         world.pump();
         let shown = || app.cached_settings_value(&query);
         assert_eq!(shown(), Some(json!({ "a.example": 1.0 })));
-        drop(app.run_settings_call(SettingsCall::Recheck(vec![query.clone()])));
-        world.pump();
+        let recheck = || {
+            drop(app.run_settings_call(SettingsCall::Recheck(vec![query.clone()])));
+            world.pump();
+        };
+        recheck();
         assert_eq!(shown(), Some(json!({ "a.example": 2.0 })));
+        *zoom.lock() = 0.0;
+        recheck();
+        assert_eq!(shown(), Some(json!({ "a.example": 2.0 })), "a failed read");
+        *zoom.lock() = 3.0;
+        recheck();
+        assert_eq!(shown(), Some(json!({ "a.example": 3.0 })), "it asks again");
     }
 
     #[test]
