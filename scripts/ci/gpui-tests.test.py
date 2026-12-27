@@ -196,6 +196,12 @@ def macos(wait):
     gpui.run_macos([], None)
 
 
+def windows_in_place():
+    gpui.windows_selectors = lambda *_: {}
+    gpui.build_windows_tests = lambda *_, streaming, **__: gpui.wait_for_result(streaming.on_the_desktop(child))
+    gpui.run_windows_in_place([], None)
+
+
 def interrupt():
     while not (gpui.ACTIVE_PROCESSES or stripped):
         time.sleep(0.01)
@@ -241,6 +247,7 @@ try:
         "failed doctests": lambda: pack(failed_doctests), "failed build": failed_build,
         "cargo": cargo, "captured": captured, "captured beside": lambda: gpui.run_lanes([], beside=captured),
         "macos listed": lambda: macos("listed"), "macos attached": lambda: macos("attached"),
+        "windows in place": windows_in_place,
     }[sys.argv[2]]()
     print("not interrupted")
 except BaseException as error:
@@ -3142,6 +3149,146 @@ class RunnerTest(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()), self.assertRaises(KeyboardInterrupt):
             gpui.run_windows_tests(jobs, 2, on_the_desktop)
         self.assertEqual(self.events, [(next(iter(gpui.WINDOWS_BESIDE_HARNESSES_WEIGHTS)), True)])
+
+    def stream_windows(self, build, *, libtest, harness, checks, listed=None):
+        packages = ["ardia-app", "ardia-app-host", "gpui_windows"]
+        exe = lambda name: self.scratch / f"{name}.exe"
+        executables = {pair: (exe(pair[1]), self.scratch) for pair in gpui.WINDOWS_HARNESSES}
+        executables[gpui.WINDOWS_ATTACHED] = (exe("attached_windows"), gpui.package_dir("gpui_platform"))
+        standard = [(pkg, target, ("lib",), exe(target), self.scratch)
+                    for pkg, target in (("ardia-app", "ardia_app"), ("gpui_windows", "gpui_windows"))]
+        for path in [path for path, _ in executables.values()] + [entry[3] for entry in standard]:
+            path.write_bytes(b"x")
+        names = {"ardia_app.exe": [*gpui.WINDOWS_BESIDE_HARNESSES_WEIGHTS, "window::a"], "gpui_windows.exe": ["native::b"]}
+
+        def compile_tests(built_packages, harnesses, *, on_executable, cancelled, **_):
+            self.assertEqual((built_packages, harnesses), (packages, list(gpui.WINDOWS_HARNESSES)))
+            on_executable(gpui.WINDOWS_FOCUSED_ATTACHED, (exe("attached_windows"), self.scratch), ("test",))
+            on_executable(("ardia-theme", "ardia_theme"), (exe("other_crate"), self.scratch), ("lib",))
+            on_executable(("ardia-app", "macos_harnesses"), (exe("other_harness"), self.scratch), ("test",))
+            for pkg, target, kinds, path, folder in standard * 2:
+                on_executable((pkg, target), (path, folder), kinds)
+            for pair in gpui.WINDOWS_HARNESSES[1:] * 2:
+                on_executable(pair, executables[pair], ("test",))
+            build(cancelled)
+            return executables, standard, []
+
+        def listing(path, _folder, *, ignored=False, **_):
+            if listed is not None:
+                listed(path)
+            return [] if ignored else names[path.name]
+
+        output = self.scratch / "in-place.json"
+        output.unlink(missing_ok=True)
+        with contextlib.ExitStack() as stack, contextlib.redirect_stdout(io.StringIO()):
+            for name, options in {
+                "windows_selectors": {"return_value": dict.fromkeys(packages)},
+                "package_has_doctests": {"return_value": False},
+                "build_focused_windows_tests": {"side_effect": compile_tests},
+                "list_libtests": {"side_effect": listing},
+                "run_libtest_job": {"side_effect": libtest},
+                "run_harness_binary": {"side_effect": harness},
+                "run_gpui_windows_checks": {"side_effect": checks},
+                "prune_stale_artifacts": {"side_effect": lambda *a, **k: self.note("prune artifacts")},
+                "prune_compiler_outputs": {"side_effect": lambda *a, **k: self.note("prune outputs")},
+            }.items():
+                stack.enter_context(patch.object(gpui, name, **options))
+            gpui.run_windows_in_place(packages, output, gpui_windows_checks=True, prune_stale=True)
+            gpui.verify_shards("windows", [output])
+        return names, json.loads(output.read_text())
+
+    def test_windows_streams_one_desktop_harness_at_a_time_and_two_sweeps_while_cargo_builds(self):
+        two_sweeps, checked, built = threading.Event(), threading.Event(), threading.Event()
+        ran, folders = [], {}
+
+        def libtest(job, **_):
+            with self.lock:
+                ran.extend(job.names)
+                if len(ran) == gpui.WINDOWS_EARLY_WORKERS:
+                    two_sweeps.set()
+            if gpui.runs_beside_harnesses(job):
+                self.assertTrue(built.wait(20))
+            self.note(("libtest", *job.names))
+            return {job.identity(name) for name in job.names}
+
+        def on_the_desktop(name):
+            with self.lock:
+                self.active += 1
+                self.most_active = max(self.most_active, self.active)
+            if name == "fake_engine.exe":
+                self.assertTrue(built.wait(20))
+            time.sleep(0.1)
+            with self.lock:
+                self.active -= 1
+                self.events.append(name)
+
+        def harness(exe, folder, **_):
+            folders[exe.name] = folder
+            on_the_desktop(exe.name)
+            return ""
+
+        def checks(entries, **_):
+            self.assertEqual([entry[:2] for entry in entries], [("gpui_windows", "gpui_windows")])
+            on_the_desktop("checks")
+            checked.set()
+            return ["window icon"]
+
+        def build(cancelled):
+            self.assertTrue(two_sweeps.wait(20), "no sweep ran while Cargo was building")
+            self.assertTrue(checked.wait(20), "no desktop harness ran while Cargo was building")
+            self.assertFalse(cancelled.is_set())
+            with self.lock:
+                self.assertEqual(len(ran), gpui.WINDOWS_EARLY_WORKERS)
+                self.assertEqual(self.events, ["attached_windows.exe", "checks"] + self.events[2:])
+                self.assertTrue(set(self.events[2:]) <= {"refusal_dialog_attached.exe"})
+            built.set()
+
+        names, report = self.stream_windows(build, libtest=libtest, harness=harness, checks=checks)
+        listed = [name for group in names.values() for name in group]
+        self.assertCountEqual(ran, listed)
+        self.assertEqual(self.most_active, 1)
+        self.assertEqual(folders["attached_windows.exe"], gpui.package_dir("gpui_platform"))
+        desktop = [event for event in self.events if isinstance(event, str)]
+        self.assertEqual(desktop, [
+            "attached_windows.exe", "checks", "refusal_dialog_attached.exe", "fake_engine.exe", "prune artifacts", "prune outputs",
+        ])
+        self.assertEqual(self.events[-2:], ["prune artifacts", "prune outputs"])
+        for name in ("window::a", "native::b"):
+            self.assertGreater(self.events.index(("libtest", name)), self.events.index("fake_engine.exe"), name)
+        self.assertEqual(len(report["passed"]), len(listed))
+        self.assertEqual((report["passed"], report["checks"]), (report["listed"], ["window icon"]))
+        self.assertEqual(report["harnesses"], [f"{pkg}/{target}" for pkg, target in gpui.WINDOWS_HARNESSES])
+
+    def test_a_streamed_windows_failure_stops_the_build_and_prunes_nothing(self):
+        for failure in ("harness", "check", "list", "sweep", "chunk"):
+            with self.subTest(failure=failure):
+                self.events.clear()
+                stopped = threading.Event()
+
+                def fail(kind, result=None):
+                    if kind == failure:
+                        raise ValueError(f"{kind} broke")
+                    return result
+
+                def build(cancelled):
+                    if failure != "chunk":
+                        self.assertTrue(stopped.wait(20), "the failure never stopped Cargo")
+                        self.assertTrue(cancelled.is_set())
+                        raise ValueError("cargo killed")
+
+                def libtest(job, **_):
+                    kind = "sweep" if gpui.runs_beside_harnesses(job) else "chunk"
+                    return fail(kind, {job.identity(name) for name in job.names})
+
+                with patch.object(gpui, "stop_active_processes", side_effect=stopped.set), \
+                        self.assertRaisesRegex(ValueError, f"^{failure} broke$"):
+                    self.stream_windows(
+                        build, libtest=libtest, harness=lambda *a, **k: fail("harness", ""),
+                        checks=lambda *a, **k: fail("check", []), listed=lambda _path: fail("list"),
+                    )
+                self.assertTrue(stopped.is_set())
+                self.assertEqual(self.events, [])
+                self.assertFalse((self.scratch / "in-place.json").exists())
 
     def test_every_windows_sweep_beside_the_harnesses_is_a_test_in_the_sources(self):
         for name in gpui.WINDOWS_BESIDE_HARNESSES_WEIGHTS:
@@ -8466,18 +8613,19 @@ unused = { path = "unused", optional = true }
     def test_an_interrupt_that_does_not_wake_the_main_thread_still_stops_every_wait(self):
         self.check_interrupts((case, "running") for case in (
             "lanes", "beside", "libtests", "heartbeat", "pack", "failed doctests", "stage", "listing", "macos listed",
-            "macos attached", "strips", "failed build", "cargo", "captured", "captured beside", "windows",
+            "macos attached", "strips", "failed build", "cargo", "captured", "captured beside", "windows", "windows in place",
         ))
 
     def test_an_interrupt_while_a_worker_starts_stops_every_child_and_waits_for_every_worker(self):
         self.check_interrupts((case, "starting") for case in (
             "lanes", "two lanes", "beside", "libtests", "heartbeat", "pack", "stage", "strips", "listing", "macos listed",
-            "macos attached", "windows",
+            "macos attached", "windows", "windows in place",
         ))
 
     def test_a_child_that_starts_just_after_an_interrupt_is_stopped_too(self):
         self.check_interrupts((case, "late") for case in (
             "lanes", "two lanes", "beside", "libtests", "pack", "stage", "listing", "macos listed", "macos attached", "windows",
+            "windows in place",
         ))
 
     def test_an_interrupt_while_a_child_starts_stops_that_child(self):
