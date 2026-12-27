@@ -146,6 +146,12 @@ def main():
             engine.shell.sendall(b'AE\x01\x01' + struct.pack('<I', 65537))
             engine.exits('an oversized frame quits the engine')
 
+        def stops_listening(engine):
+            engine.receive()
+            engine.shell.shutdown(socket.SHUT_RD)
+            engine.send(1, struct.pack('<Q', 1))
+            engine.exits('a shell that stops listening quits the engine')
+
         def no_epoch(engine):
             engine.exits('an engine with no epoch quits')
             check(engine.shell.recv(1) == b'', 'and sends nothing')
@@ -153,6 +159,7 @@ def main():
         run(lambda engine: serves_the_shell(engine, sizes, address))
         run(shell_goes_away)
         run(oversized)
+        run(stops_listening)
         run(no_epoch, epoch=None)
         run(no_epoch, epoch='0')
 

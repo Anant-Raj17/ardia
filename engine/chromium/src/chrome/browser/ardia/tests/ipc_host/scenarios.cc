@@ -1,5 +1,6 @@
 #include "chrome/browser/ardia/ac_ipc_host.cc"
 
+#include <algorithm>
 #include <iostream>
 #include <set>
 
@@ -43,10 +44,11 @@ struct Run {
   int quits = 0;
   int commits = 0;
   bool terminated = false;
+  bool shell_goes_silent = false;
   int created_at_stop = -1;
   int loads_at_stop = -1;
 
-  Run(const std::string& input, const std::string& todo) {
+  Run(const std::string& input, const std::string& todo, bool silent) : shell_goes_silent(silent) {
     fake::world = &world;
     world.input = input;
     host = std::make_unique<ardia::IpcHost>(7, base::File(0), base::File(0), [this] { ++quits; });
@@ -67,16 +69,18 @@ struct Run {
   fake::Queue& writer() { return *world.runners.at(1); }
 
   static void Next(fake::Queue& queue) {
-    const auto task = std::move(queue.front());
-    queue.pop_front();
+    const auto task = std::move(queue.tasks.front());
+    queue.tasks.pop_front();
+    if (queue.name == 'u') fake::world->replies.erase(0, 1);
     task();
   }
 
   std::string Choices() {
     std::string choices;
-    if (!reader().empty()) choices += 'r';
-    if (!world.ui.empty()) choices += 'u';
-    if (!writer().empty()) choices += 'w';
+    if (!reader().tasks.empty() && !(shell_goes_silent && world.read == world.input.size())) choices += 'r';
+    if (!world.ui.tasks.empty()) choices += 'u';
+    if (!writer().tasks.empty()) choices += 'w';
+    if (!world.writes_fail) choices += 'f';
     if (!world.live.empty() && commits < 3) choices += 'c';
     if (!terminated) choices += 't';
     return choices;
@@ -87,6 +91,7 @@ struct Run {
     if (step == 'r') Next(reader());
     if (step == 'u') Next(world.ui);
     if (step == 'w') Next(writer());
+    if (step == 'f') world.writes_fail = true;
     if (step == 'c') {
       ++commits;
       content::WebContents* page = world.live.front();
@@ -100,7 +105,8 @@ struct Run {
   }
 
   void Check() {
-    EXPECT(reader().size() + world.ui.size() <= 1);
+    EXPECT(reader().tasks.size() + std::ranges::count(world.replies, 'r') <= 1);
+    EXPECT(world.replies.size() == world.ui.tasks.size());
     EXPECT(quits <= 1);
     if (quits == 0 && !terminated) return;
     if (created_at_stop < 0) {
@@ -112,11 +118,15 @@ struct Run {
   }
 
   std::string Key() {
-    std::string key = std::to_string(reader().size()) + "," + std::to_string(world.ui.size()) + "," +
-                      std::to_string(writer().size()) + "," + std::to_string(world.read) + "," +
+    std::string key = std::to_string(reader().tasks.size()) + "," + world.replies + "," +
+                      std::to_string(writer().tasks.size()) + "," + std::to_string(world.read) + "," +
+                      std::to_string(world.writes_fail) + "," + std::to_string(world.a_write_failed) + "," +
                       std::to_string(world.loads) + "," + std::to_string(world.live.size()) + "," +
                       std::to_string(quits) + "," + std::to_string(terminated) + "," + std::to_string(commits) + ",";
-    while (!writer().empty()) Next(writer());
+    const bool failing = world.writes_fail;
+    world.writes_fail = world.a_write_failed;
+    while (!writer().tasks.empty()) Next(writer());
+    world.writes_fail = failing;
     return key + world.output;
   }
 
@@ -137,11 +147,11 @@ struct Run {
       }
       rest.remove_prefix(8 + header->payload_len);
     }
-    EXPECT(ready);
+    EXPECT(ready || world.a_write_failed);
   }
 };
 
-size_t EveryOrderKeepsTheRules(const std::string& ending) {
+size_t EveryOrderKeepsTheRules(const std::string& ending, bool silent) {
   const std::string input = Commands() + ending;
   std::set<std::string> seen;
   std::deque<std::string> todo = {""};
@@ -149,11 +159,11 @@ size_t EveryOrderKeepsTheRules(const std::string& ending) {
   while (!todo.empty()) {
     const std::string steps = todo.front();
     todo.pop_front();
-    Run run(input, steps);
+    Run run(input, steps, silent);
     const std::string choices = run.Choices();
-    if (choices.find_first_of("ru") == std::string::npos) {
+    if (choices.find_first_of("ruw") == std::string::npos) {
       ++finished;
-      EXPECT(run.terminated || run.quits == 1);
+      EXPECT(run.terminated || run.quits == 1 || (silent && !run.world.a_write_failed));
     }
     if (!seen.insert(run.Key()).second) continue;
     run.CheckReplies();
@@ -164,13 +174,29 @@ size_t EveryOrderKeepsTheRules(const std::string& ending) {
   return seen.size();
 }
 
+void AShellThatStopsReadingEndsTheEngineBeforeMemoryDoes() {
+  const std::string steps = "a frozen shell";
+  Run run(Navigate(1, 1, "https://a/" + std::string(60000, 'a')), "ru", true);
+  size_t commits = 0;
+  for (; run.world.ui.tasks.empty() && commits < 1000; ++commits) {
+    run.commits = 0;
+    run.Do('c');
+  }
+  EXPECT(commits > 60 && commits < 80 && run.quits == 0);
+  run.Do('u');
+  run.Check();
+  EXPECT(run.quits == 1 && run.world.live.empty());
+}
+
 }
 
 int main() {
   size_t states = 0;
   for (const std::string& ending : {std::string(), Framed(3, ""), std::string("AE\x01"), std::string("XX\x01\x01\0\0\0\0", 8)}) {
-    states += EveryOrderKeepsTheRules(ending);
+    states += EveryOrderKeepsTheRules(ending, false);
   }
+  states += EveryOrderKeepsTheRules("", true);
+  AShellThatStopsReadingEndsTheEngineBeforeMemoryDoes();
   std::cout << "ipc host scenarios passed over " << states << " states\n";
   return 0;
 }

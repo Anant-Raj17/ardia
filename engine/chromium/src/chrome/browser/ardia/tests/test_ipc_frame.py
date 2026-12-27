@@ -37,23 +37,44 @@ class IpcFrameTests(unittest.TestCase):
             "ipc router scenarios passed",
         )
 
-    def test_the_host_keeps_its_rules_in_every_order_of_reads_replies_writes_commits_and_quits(self):
+    def host_scenarios(self, change=None):
+        source = (ROOT / "ac_ipc_host.cc").read_text()
         with tempfile.TemporaryDirectory(prefix="ardia-ipc-host-") as scratch:
             stubs = pathlib.Path(scratch, "stubs")
-            sources = (ROOT / "ac_ipc_host.cc").read_text() + (ROOT / "ac_ipc_host.h").read_text()
-            for name in re.findall(r'#include "([^"]+)"', sources):
+            for name in re.findall(r'#include "([^"]+)"', source + (ROOT / "ac_ipc_host.h").read_text()):
                 if name.startswith("chrome/browser/ardia/") or name == "base/containers/span.h":
                     continue
                 stub = stubs / name
                 stub.parent.mkdir(parents=True, exist_ok=True)
                 stub.write_text('#pragma once\n#include "fake_chromium.h"\n')
-            build_and_run(
+            if change:
+                self.assertEqual(source.count(change[0]), 1, change[0])
+                changed = stubs / "chrome/browser/ardia/ac_ipc_host.cc"
+                changed.parent.mkdir(parents=True)
+                changed.write_text(source.replace(*change))
+            executable = build(
                 self,
+                scratch,
                 [ROOT / "ac_ipc_frame.cc", ROOT / "ac_ipc_router.cc", TESTS / "ipc_host/scenarios.cc"],
                 [TESTS / "ipc_frame", stubs, TESTS / "ipc_host", ROOT.parents[2]],
-                "ipc host scenarios passed",
-                optimization="-O1",
+                "-O1",
             )
+            return subprocess.run([str(executable)], capture_output=True, text=True, timeout=RUN_SECONDS)
+
+    def test_the_host_keeps_its_rules_in_every_order_of_reads_replies_writes_commits_and_quits(self):
+        result = self.host_scenarios()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("ipc host scenarios passed", result.stdout)
+
+    def test_the_search_catches_a_host_that_serves_after_it_stopped(self):
+        result = self.host_scenarios(("    if (stopped_) {\n      return;\n    }\n", ""))
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertRegex(result.stderr, r"world\.(live|created)|quits")
+
+    def test_the_search_catches_a_host_that_ignores_a_failed_write(self):
+        result = self.host_scenarios(("    if (!written) {\n      Quit();\n    }\n", ""))
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("a_write_failed", result.stderr)
 
 
 class OutOfProcessSwitchTests(unittest.TestCase):

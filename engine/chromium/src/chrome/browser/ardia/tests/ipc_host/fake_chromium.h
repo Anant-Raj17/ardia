@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cassert>
 #include <cstdint>
 #include <cstdlib>
@@ -34,7 +35,10 @@ struct Log {
   }
 };
 
-using Queue = std::deque<std::function<void()>>;
+struct Queue {
+  char name = 'u';
+  std::deque<std::function<void()>> tasks;
+};
 
 struct World {
   Queue ui;
@@ -42,6 +46,9 @@ struct World {
   std::string input;
   size_t read = 0;
   std::string output;
+  std::string replies;
+  bool writes_fail = false;
+  bool a_write_failed = false;
   std::vector<content::WebContents*> live;
   int created = 0;
   int loads = 0;
@@ -111,12 +118,18 @@ class SequencedTaskRunner {
   static scoped_refptr<SequencedTaskRunner> GetCurrentDefault() {
     return std::make_shared<SequencedTaskRunner>(std::shared_ptr<fake::Queue>(std::shared_ptr<void>(), &fake::world->ui));
   }
-  void PostTask(int, std::function<void()> task) { queue_->push_back(std::move(task)); }
+  void PostTask(int, std::function<void()> task) {
+    queue_->tasks.push_back(std::move(task));
+    if (queue_->name == 'u') fake::world->replies += 'q';
+  }
   template <typename Task, typename Reply>
   void PostTaskAndReplyWithResult(int, Task task, Reply reply) {
-    queue_->push_back([task, reply] {
+    queue_->tasks.push_back([task, reply, name = queue_->name] {
       auto result = task();
-      fake::world->ui.push_back([reply, result] { reply(result); });
+      fake::world->ui.tasks.push_back([reply, result] { reply(result); });
+      char tag = name;
+      if constexpr (std::is_same_v<decltype(result), bool>) tag = result ? name : 'x';
+      fake::world->replies += tag;
     });
   }
 
@@ -127,6 +140,7 @@ class SequencedTaskRunner {
 struct ThreadPool {
   static scoped_refptr<SequencedTaskRunner> CreateSequencedTaskRunner(const TaskTraits&) {
     fake::world->runners.push_back(std::make_shared<fake::Queue>());
+    fake::world->runners.back()->name = fake::world->runners.size() == 1 ? 'r' : 'w';
     return std::make_shared<SequencedTaskRunner>(fake::world->runners.back());
   }
 };
@@ -142,6 +156,10 @@ class File {
     return count;
   }
   bool WriteAtCurrentPosAndCheck(span<const uint8_t> bytes) {
+    if (fake::world->writes_fail) {
+      fake::world->a_write_failed = true;
+      return false;
+    }
     fake::world->output.append(reinterpret_cast<const char*>(bytes.data()), bytes.size());
     return true;
   }

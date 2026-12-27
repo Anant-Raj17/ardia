@@ -52,33 +52,23 @@ namespace ardia {
 namespace {
 
 constexpr char kEpochVariable[] = "ARDIA_ENGINE_EPOCH";
+constexpr size_t kMaxPendingBytes = 4 * 1024 * 1024;
 
 constexpr base::TaskTraits kChannelTraits = {
     base::MayBlock(), base::TaskPriority::USER_BLOCKING,
     base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN};
 
 #if BUILDFLAG(IS_WIN)
-base::File TakeStandardHandle(DWORD id) {
+base::File ShellChannel(bool output) {
+  const DWORD id = output ? STD_OUTPUT_HANDLE : STD_INPUT_HANDLE;
   const HANDLE handle = ::GetStdHandle(id);
   ::SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
   ::SetStdHandle(id, nullptr);
   return base::File(handle);
 }
-
-base::File ShellInput() {
-  return TakeStandardHandle(STD_INPUT_HANDLE);
-}
-
-base::File ShellOutput() {
-  return TakeStandardHandle(STD_OUTPUT_HANDLE);
-}
 #else
-base::File ShellInput() {
+base::File ShellChannel(bool) {
   return base::File(HANDLE_EINTR(fcntl(STDIN_FILENO, F_DUPFD_CLOEXEC, 3)));
-}
-
-base::File ShellOutput() {
-  return ShellInput();
 }
 #endif
 
@@ -99,10 +89,8 @@ FrameOrEnd ReadShellFrame(base::File* input) {
   });
 }
 
-void WriteEngineFrame(base::File* output, const std::string& frame) {
-  if (!output->WriteAtCurrentPosAndCheck(base::as_byte_span(frame))) {
-    PLOG(WARNING) << "engine ipc: writing to the shell failed";
-  }
+bool WriteEngineFrame(base::File* output, const std::string& frame) {
+  return output->WriteAtCurrentPosAndCheck(base::as_byte_span(frame));
 }
 
 class Tab : public content::WebContentsDelegate,
@@ -178,8 +166,7 @@ class IpcHost : public ipc::Router {
       if (!frame && std::get<ipc::ReadEnd>(read) != ipc::ReadEnd::kClosed) {
         LOG(ERROR) << "engine ipc: the shell's stream broke inside a frame";
       }
-      Stop();
-      std::move(quit_).Run();
+      Quit();
       return;
     }
     if (routed == ipc::Routed::kRefused) {
@@ -187,6 +174,20 @@ class IpcHost : public ipc::Router {
                    << static_cast<int>(frame->kind);
     }
     ReadNext();
+  }
+
+  void OnWritten(size_t size, bool written) {
+    pending_bytes_ -= size;
+    if (!written) {
+      Quit();
+    }
+  }
+
+  void Quit() {
+    if (!stopped_) {
+      Stop();
+      std::move(quit_).Run();
+    }
   }
 
   void Stop() {
@@ -214,10 +215,17 @@ class IpcHost : public ipc::Router {
   }
 
   void Send(std::string frame) override {
-    writer_->PostTask(FROM_HERE,
-                      base::BindOnce(&WriteEngineFrame,
-                                     base::Unretained(&output_),
-                                     std::move(frame)));
+    const size_t size = frame.size();
+    pending_bytes_ += size;
+    writer_->PostTaskAndReplyWithResult(
+        FROM_HERE,
+        base::BindOnce(&WriteEngineFrame, base::Unretained(&output_),
+                       std::move(frame)),
+        base::BindOnce(&IpcHost::OnWritten, base::Unretained(this), size));
+    if (pending_bytes_ > kMaxPendingBytes) {
+      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+          FROM_HERE, base::BindOnce(&IpcHost::Quit, base::Unretained(this)));
+    }
   }
 
   bool NavigateTab(uint64_t tab, const std::string& address) override {
@@ -246,6 +254,7 @@ class IpcHost : public ipc::Router {
       base::ThreadPool::CreateSequencedTaskRunner(kChannelTraits);
   base::CallbackListSubscription terminating_;
   std::map<uint64_t, std::unique_ptr<Tab>> tabs_;
+  size_t pending_bytes_ = 0;
   bool stopped_ = false;
 };
 
@@ -260,8 +269,8 @@ bool StartIpcHost(base::OnceClosure quit) {
   const bool assigned =
       base::StringToUint64(env->GetVar(kEpochVariable).value_or(""), &epoch) &&
       epoch > 0;
-  base::File input = ShellInput();
-  base::File output = ShellOutput();
+  base::File input = ShellChannel(false);
+  base::File output = ShellChannel(true);
   if (!assigned || !input.IsValid() || !output.IsValid()) {
     LOG(ERROR) << "engine ipc: the shell gave no " << kEpochVariable
                << " or no channel; quitting";
