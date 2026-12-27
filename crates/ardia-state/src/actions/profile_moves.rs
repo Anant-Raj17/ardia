@@ -17,8 +17,9 @@ impl Tx<'_> {
         let mut last = None;
         let mut arrivals = Arrivals::new();
         for id in tabs {
-            if let Some(copy) = self.shared_top_app_in(id, profile) {
-                last = Some(copy);
+            let copy = self.shared_top_app_in(id, profile);
+            if copy.is_some() && (background || !self.takes_its_page_out(id, copy.as_ref())?) {
+                last = copy;
             } else if self.move_tab_into_profile(id, profile, before, &mut arrivals) {
                 last = Some(id.clone());
             }
@@ -26,10 +27,7 @@ impl Tx<'_> {
         if let Some(last) = &last {
             self.out.tab = Some(last.clone());
             if !background {
-                self.switch_to(last);
-                let window = self.s.tabs.get(last).map(|t| t.window_id.clone());
-                let window = window.and_then(|id| self.s.windows.get(&id));
-                self.out.tab = window.and_then(|w| w.active_tab().cloned());
+                self.land_on(last, Self::switch_to);
             }
         }
         Ok(())
@@ -344,6 +342,26 @@ impl Tx<'_> {
         Some(copy)
     }
 
+    fn takes_its_page_out(
+        &mut self,
+        id: &TabId,
+        copy: Option<&TabId>,
+    ) -> Result<bool, ActionError> {
+        let copy = copy.and_then(|copy| self.s.tabs.get(copy));
+        if copy.is_none_or(|copy| crate::pin_share::is_top_app(copy)) {
+            return Ok(false);
+        }
+        self.pop_out_top_app(id)?;
+        Ok(self.s.tabs.get(id).is_some_and(|tab| tab.pin.is_none()))
+    }
+
+    fn land_on(&mut self, id: &TabId, show: impl FnOnce(&mut Self, &TabId)) {
+        let window = self.s.tabs.get(id).map(|tab| tab.window_id.clone());
+        show(self, id);
+        let window = window.and_then(|window| self.s.windows.get(&window));
+        self.out.tab = window.and_then(|window| window.active_tab().cloned());
+    }
+
     fn droppable(&self, tab: &Tab) -> bool {
         !tab.profile_id.is_incognito()
             && self
@@ -455,8 +473,7 @@ impl Tx<'_> {
             self.reorder_window(window);
         }
         if let Some(last) = in_profile.last() {
-            self.out.tab = Some(last.clone());
-            self.activate_in_place(last);
+            self.land_on(last, Self::activate);
         }
         Ok(())
     }

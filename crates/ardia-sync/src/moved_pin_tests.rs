@@ -229,7 +229,14 @@ fn a_shared_top_app_moved_to_another_profile_stays_one_on_both_devices() {
             open_win(&b.store, &work_there, None);
             both();
             let holding = || {
-                let has = |m: &Mac, p: &ProfileId| pinned_set(&m.store, p).contains(MAIL);
+                let has = |m: &Mac, p: &ProfileId| {
+                    let s = m.store.snapshot();
+                    let shown = s.tabs.values().filter(|t| t.profile_id == *p);
+                    let pinned = shown.filter(|t| t.pin.is_some() && t.pin_home() == MAIL);
+                    let aside = s.persisted.parked_pins.get(p).into_iter();
+                    let aside = aside.flat_map(|park| &park.tabs);
+                    pinned.count() + aside.filter(|t| t.snapshot.url == MAIL).count()
+                };
                 [
                     has(&a, &home),
                     has(&a, &work),
@@ -237,7 +244,7 @@ fn a_shared_top_app_moved_to_another_profile_stays_one_on_both_devices() {
                     has(&b, &work_there),
                 ]
             };
-            assert_eq!(holding(), [true; 4], "{case}: Mail is everywhere first");
+            assert_eq!(holding(), [1; 4], "{case}: Mail is once everywhere first");
             edit(
                 &a,
                 Action::MoveTabsToProfile {
@@ -248,7 +255,7 @@ fn a_shared_top_app_moved_to_another_profile_stays_one_on_both_devices() {
                 },
             );
             both();
-            if holding() != [true; 4] {
+            if holding() != [1; 4] {
                 wrong.push(format!("{case}: {:?}", holding()));
             }
         }
