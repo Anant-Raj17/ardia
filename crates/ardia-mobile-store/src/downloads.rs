@@ -120,19 +120,18 @@ pub fn saved_file(
         if is_anothers {
             continue;
         }
-        let fits = mine.1.is_some();
+        let rank = (has_size, mine.1.is_some());
         if file.name == record.file_name {
-            named.push((index, fits));
-        } else if has_size || fits {
-            alike.push((has_size, index));
+            named.push((rank, index));
+        } else if rank != (false, false) {
+            alike.push((rank, index));
         }
     }
-    if alike.iter().any(|(has_size, _)| *has_size) {
-        alike.retain(|(has_size, _)| *has_size);
-    }
-    let mine = named.iter().find(|(_, fits)| *fits).or(named.first());
+    let best = alike.iter().map(|(rank, _)| *rank).max();
+    alike.retain(|(rank, _)| Some(*rank) == best);
+    let mine = named.iter().rev().max_by_key(|(rank, _)| *rank);
     let found = match (mine, alike.as_slice()) {
-        (Some((index, _)), _) | (None, [(_, index)]) => *index,
+        (Some((_, index)), _) | (None, [(_, index)]) => *index,
         _ => return None,
     };
     u32::try_from(found).ok()

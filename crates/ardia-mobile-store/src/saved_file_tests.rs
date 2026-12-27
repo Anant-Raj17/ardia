@@ -162,6 +162,56 @@ fn a_similar_file_with_the_rows_size_wins_over_one_from_its_time() {
 }
 
 #[test]
+fn the_time_decides_between_files_that_both_have_the_rows_size() {
+    let mine = sized(row("mine", "a b.txt", 100_000, 110_000), 7);
+    let listed = [mine.clone()];
+    let during = long(file("a  b.txt", 105_000), 7);
+    let later = long(file("a   b.txt", 900_000), 7);
+    let files = [later, during.clone()];
+    assert_eq!(saved_file(&mine, &listed, &files), Some(1));
+    let both = [during.clone(), during];
+    assert_eq!(saved_file(&mine, &listed, &both), None);
+    let mut exact = files.map(|file| StoredFile {
+        name: "a b.txt".to_owned(),
+        ..file
+    });
+    assert_eq!(saved_file(&mine, &listed, &exact), Some(1));
+    exact[1].bytes = Some(9);
+    assert_eq!(saved_file(&mine, &listed, &exact), Some(0));
+}
+
+#[test]
+fn whatever_files_there_are_the_size_then_the_time_choose_one() {
+    fn narrow(files: Vec<&StoredFile>, wanted: impl Fn(&StoredFile) -> bool) -> Vec<&StoredFile> {
+        let chosen: Vec<_> = files.iter().copied().filter(|file| wanted(file)).collect();
+        if chosen.is_empty() { files } else { chosen }
+    }
+    let mine = sized(row("mine", "a b.txt", 100_000, 110_000), 7);
+    let kind = |n: usize| {
+        let name = ["a b.txt", "a  b.txt"][n % 2];
+        long(file(name, [105_000, 900_000][n / 2 % 2]), [7, 9][n / 4])
+    };
+    for n in 0..512 {
+        let files = [kind(n % 8), kind(n / 8 % 8), kind(n / 64)];
+        let exact = files.iter().any(|file| file.name == "a b.txt");
+        let has_size = |file: &StoredFile| file.bytes == Some(7);
+        let fits = |file: &StoredFile| made_during(&mine, file);
+        let open = files.iter().filter(|file| {
+            let own = file.name == "a b.txt";
+            own == exact && (own || has_size(file) || fits(file))
+        });
+        let left = narrow(narrow(open.collect(), has_size), fits);
+        let expected = match left.as_slice() {
+            [first, ..] if exact || left.len() == 1 => Some(*first),
+            _ => None,
+        };
+        let found = saved_file(&mine, std::slice::from_ref(&mine), &files);
+        let found = found.map(|index| &files[index as usize]);
+        assert_eq!(found, expected, "{files:?}");
+    }
+}
+
+#[test]
 fn the_size_decides_first_and_then_the_time() {
     let spans = [
         (5_000, 15_000),

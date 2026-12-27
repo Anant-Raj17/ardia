@@ -113,10 +113,13 @@ but keeps the last Incognito tab open: closing it ends Incognito, which deletes 
 ## Finding a download's file
 
 A Downloads row finds its file by name, then size, then the time it was made (`saved_file` in
-`crates/ardia-mobile-store/src/downloads.rs`, shared with the iPhone). The size counts only if every row with that name has
-the same number in `received_bytes` and `expected_bytes`. Rows from before #17898 can hold a length the server announced
-wrongly. If that is so for two rows with one name, and one row's wrong length is the size of the other's file, the first row
-opens that file. That is accepted: telling such rows apart would need a new saved field.
+`crates/ardia-mobile-store/src/downloads.rs`, shared with the iPhone). The size counts only if every listed row with that
+name has the same number in `received_bytes` and `expected_bytes`. Two rare cases are accepted (#17898), since telling them
+apart would need a new saved field:
+
+- Rows from before #17898 can hold a length the server announced wrongly. If that is so for two rows with one name, and one
+  row's wrong length is the size of the other's file, the first row opens that file.
+- A file that was edited to exactly the size of another download with its name opens from that download's row.
 
 ## Download addresses
 
