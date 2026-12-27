@@ -2756,7 +2756,8 @@ impl MetalRenderer {
                 DevicePixels(texture.width() as i32),
                 DevicePixels(texture.height() as i32),
             );
-            let pass_origin = [bounds.origin.x.0, bounds.origin.y.0];
+            let slid = group.slide.map_or(0., |slide| slide.offset.0.round());
+            let pass_origin = [bounds.origin.x.0 - slid, bounds.origin.y.0];
             let pipelines = self.pipelines.clone();
             self.encode_pass(
                 &content,

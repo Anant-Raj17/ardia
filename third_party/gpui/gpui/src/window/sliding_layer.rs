@@ -1,0 +1,145 @@
+use crate::{App, Bounds, LayerSlide, Pixels, Point, SceneSnapshot, Window, point, px};
+use scheduler::Instant;
+use std::{sync::Arc, time::Duration};
+
+#[cfg(test)]
+mod tests;
+
+const KEYFRAMES_PER_SECOND: f32 = 960.;
+const LONGEST_SETTLE: Duration = Duration::from_secs(2);
+
+#[derive(Debug, PartialEq)]
+pub struct LayerSettle {
+    pub begin_time: Instant,
+    pub duration: Duration,
+    pub keyframes: Vec<f32>,
+    pub target: f32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum LayerMotion {
+    Idle(f32),
+    Tracking(f32),
+    Animating(Arc<LayerSettle>),
+}
+
+impl LayerMotion {
+    pub fn rest(&self) -> f32 {
+        match self {
+            Self::Idle(offset) | Self::Tracking(offset) => *offset,
+            Self::Animating(settle) => settle.target,
+        }
+    }
+
+    pub fn animation(&self, now: Instant) -> Option<&LayerSettle> {
+        match self {
+            Self::Animating(settle) if now < settle.begin_time + settle.duration => Some(settle),
+            _ => None,
+        }
+    }
+
+    pub fn offset(&self, now: Instant) -> f32 {
+        let Some(settle) = self.animation(now) else {
+            return self.rest();
+        };
+        let elapsed = now.saturating_duration_since(settle.begin_time);
+        let steps = settle.keyframes.len().saturating_sub(1) as f32;
+        let at = elapsed.as_secs_f32() / settle.duration.as_secs_f32() * steps;
+        match settle.keyframes.get(at as usize..) {
+            Some([from, to, ..]) => from + (to - from) * at.fract(),
+            _ => settle.target,
+        }
+    }
+}
+
+pub struct SlidingLayer {
+    pub key: u64,
+    pub motion: LayerMotion,
+}
+
+impl SlidingLayer {
+    pub fn track(&mut self, by: Pixels, now: Instant) {
+        self.motion = LayerMotion::Tracking(self.motion.offset(now) + f32::from(by));
+    }
+
+    pub fn cancel(&mut self, now: Instant) {
+        self.motion = LayerMotion::Idle(self.motion.offset(now));
+    }
+
+    pub fn settle(
+        &mut self,
+        target: Pixels,
+        duration: Duration,
+        now: Instant,
+        curve: impl Fn(Duration) -> Pixels,
+    ) {
+        let (from, target) = (self.motion.offset(now), f32::from(target));
+        let duration = duration.min(LONGEST_SETTLE);
+        let steps = ((duration.as_secs_f32() * KEYFRAMES_PER_SECOND).ceil() as u32).max(1);
+        let sample = |step: u32| f32::from(curve(duration * step / steps));
+        let (lead, tail) = (from - sample(0), target - sample(steps));
+        let pinned = |step: u32| {
+            let part = step as f32 / steps as f32;
+            sample(step) + lead * (1. - part) + tail * part
+        };
+        let keyframes = (0..=steps).map(pinned).collect::<Vec<_>>();
+        if !keyframes.iter().all(|offset| offset.is_finite()) {
+            return self.cancel(now);
+        }
+        self.motion = LayerMotion::Animating(Arc::new(LayerSettle {
+            begin_time: now,
+            duration,
+            keyframes,
+            target,
+        }));
+    }
+}
+
+impl Window {
+    pub fn supports_layer_motion(&self) -> bool {
+        self.platform_window.supports_layer_motion()
+    }
+
+    pub fn move_sliding_layer(&self, layer: &SlidingLayer) -> bool {
+        self.platform_window
+            .moves_layer(layer.key, Some(&layer.motion))
+    }
+
+    pub fn paint_sliding_layer(
+        &mut self,
+        layer: &SlidingLayer,
+        snapshot: &SceneSnapshot,
+        moved: Point<Pixels>,
+        clip: Bounds<Pixels>,
+        cx: &App,
+    ) {
+        self.invalidator.debug_assert_paint();
+        let now = cx.background_executor().now();
+        let offset = px(layer.motion.offset(now));
+        let slide = LayerSlide {
+            key: layer.key,
+            clip: clip.scale(self.scale_factor()),
+            offset: offset.scale(self.scale_factor()),
+        };
+        if layer.motion.animation(now).is_some() {
+            let (key, view) = (layer.key, self.current_view());
+            crate::fast::layers::invalidate::note_animation_frame(self, view);
+            self.on_next_frame(move |window, cx| {
+                if !window.platform_window.moves_layer(key, None) {
+                    cx.notify(view);
+                }
+            });
+        }
+        if self.supports_layer_motion()
+            && self.fast_layers.painting.is_none()
+            && snapshot.fits_sliding_layer()
+            && self.next_frame.scene.try_push_sliding_layer(slide)
+        {
+            self.move_sliding_layer(layer);
+            self.replay_scene_snapshot_translated(snapshot, moved, clip);
+            self.next_frame.scene.pop_group();
+        } else {
+            self.replay_scene_snapshot_translated(snapshot, moved + point(offset, px(0.)), clip);
+        }
+    }
+}

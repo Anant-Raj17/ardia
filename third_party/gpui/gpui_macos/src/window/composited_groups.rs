@@ -5,6 +5,7 @@ use super::{
     liquid_glass::{
         configure_glass, glass_class, mask_layer, new_glass_view, ns_color, transparent_class,
     },
+    sliding_layer,
 };
 use gpui::{
     Bounds, CompositedGroup, DevicePixels, GlassClip, GlassHole, LiquidGlassRegion,
@@ -454,6 +455,7 @@ pub(super) struct ContainerPlacement {
     pub(super) glass: Option<SurfaceGlass>,
     pub(super) glass_frame: Option<[f64; 4]>,
     pub(super) clipped: bool,
+    pub(super) slide: Option<f32>,
     pub(super) children: Vec<ChildGlass>,
     pub(super) rounded_clips: Vec<ContainerClip>,
     pub(super) holes: Vec<ContainerHole>,
@@ -493,6 +495,7 @@ impl CompositedLayout {
                             || (gw - frame[2]).abs() > 0.25
                             || (gh - frame[3]).abs() > 0.25
                     });
+                    let slide = prepared.group.slide.map(|slide| slide.offset.0);
                     let stage_origin = glass_frame.map_or([0., 0.], |[gx, gy, _, _]| [gx, gy]);
                     ContainerPlacement {
                         key: prepared.group.key,
@@ -506,7 +509,8 @@ impl CompositedLayout {
                             style: surface.style,
                         }),
                         glass_frame,
-                        clipped,
+                        clipped: clipped || slide.is_some(),
+                        slide: slide.map(|offset| offset / scale_factor as f32),
                         children: prepared
                             .group
                             .glass_children
@@ -556,6 +560,7 @@ struct CompositedLayer {
     in_use: DrawablesInUse,
     acquisition: Acquisition,
     applied: Option<ContainerPlacement>,
+    motion: Option<gpui::LayerMotion>,
     below: Option<u64>,
     prepared: u64,
 }
@@ -627,6 +632,7 @@ impl CompositedLayer {
             in_use: DrawablesInUse::default(),
             acquisition: Acquisition::default(),
             applied: None,
+            motion: None,
             below: None,
             prepared: 0,
         }
@@ -821,6 +827,7 @@ impl CompositedLayer {
         }
         self.below = None;
         self.applied = None;
+        self.motion = None;
     }
 }
 
@@ -880,6 +887,20 @@ pub(super) struct CompositedHost {
 impl CompositedHost {
     pub(super) fn set_deadline(&self, deadline: Instant) {
         self.deadline.set(Some(deadline));
+    }
+
+    pub(super) fn moves_layer(&mut self, key: u64, motion: Option<&gpui::LayerMotion>) -> bool {
+        let mut layers = self.layers.iter_mut();
+        let Some(layer) = layers.find(|layer| layer.key == key && layer.applied.is_some()) else {
+            return false;
+        };
+        if let Some(motion) = motion
+            && layer.motion.as_ref() != Some(motion)
+        {
+            sliding_layer::drive(&layer.container, motion);
+            layer.motion = Some(motion.clone());
+        }
+        layer.motion.is_some()
     }
 
     pub(super) fn is_idle(&self) -> bool {
@@ -1108,6 +1129,11 @@ impl CompositedHost {
                 .as_ref()
                 .map_or(gpui_view, |(_, view): &(u64, Retained<NSView>)| &**view);
             layer.place(placement.clone(), host, anchor, reorder);
+            if layer.motion.is_none()
+                && let Some(offset) = placement.slide
+            {
+                sliding_layer::drive(&layer.container, &gpui::LayerMotion::Idle(offset));
+            }
             previous = Some((layer.key, layer.container.clone()));
         }
         self.layers
@@ -1241,6 +1267,7 @@ mod tests {
             glass_children: Vec::new(),
             rounded_clips: Vec::new(),
             holes: Vec::new(),
+            slide: None,
         }
     }
 
@@ -1359,6 +1386,7 @@ mod tests {
                     glass_children: Vec::new(),
                     rounded_clips: Vec::new(),
                     holes: Vec::new(),
+                    slide: None,
                 },
                 pixels: PixelRect {
                     x: 20,
@@ -1408,6 +1436,7 @@ mod tests {
             glass_children: Vec::new(),
             rounded_clips: Vec::new(),
             holes: Vec::new(),
+            slide: None,
         };
         let mut composited = CompositedHost::default();
         like.setDrawableSize(NSSize::new(800., 600.));
@@ -1444,6 +1473,72 @@ mod tests {
             "a withdrawn container is out of the window, so the stacking must be redone"
         );
         assert_eq!(host.subviews().len(), 1);
+    }
+
+    #[test]
+    fn a_sliding_page_is_clipped_and_takes_motion_only_while_it_is_placed() {
+        let Some(device) = objc2_metal::MTLCreateSystemDefaultDevice() else {
+            return;
+        };
+        let like = CAMetalLayer::new();
+        like.setDevice(Some(&device));
+        let frame = NSRect::new(NSPoint::new(0., 0.), NSSize::new(400., 300.));
+        let host: Retained<NSView> =
+            unsafe { msg_send![msg_send![class!(NSView), alloc], initWithFrame: frame] };
+        let gpui_view: Retained<NSView> =
+            unsafe { msg_send![msg_send![class!(NSView), alloc], initWithFrame: frame] };
+        host.addSubview(&gpui_view);
+        let window = size(DevicePixels(800), DevicePixels(600));
+        let bounds = scaled(20., 20., 200., 100.);
+        let group = CompositedGroup {
+            index: 0,
+            key: 7,
+            bounds,
+            alpha: 1.,
+            effects: Vec::new(),
+            glass: None,
+            glass_children: Vec::new(),
+            rounded_clips: Vec::new(),
+            holes: Vec::new(),
+            slide: Some(gpui::LayerSlide {
+                key: 7,
+                clip: bounds,
+                offset: ScaledPixels(60.),
+            }),
+        };
+        let mut composited = CompositedHost::default();
+        let groups = composited
+            .layers_for(std::slice::from_ref(&group), &like, 2., window)
+            .into_iter()
+            .map(|layer| layer.group)
+            .collect::<Vec<_>>();
+        let motion = gpui::LayerMotion::Tracking(45.);
+        assert!(
+            !composited.moves_layer(7, Some(&motion)),
+            "nothing is placed yet"
+        );
+        let layout = CompositedLayout::new(
+            &groups,
+            2.,
+            [0., 0., 400., 300.],
+            composited.preparations(),
+            |rect| rect,
+        );
+        assert!(layout.containers[0].clipped);
+        assert_eq!(layout.containers[0].slide, Some(30.));
+        drop(composited.place(&layout, &host, &gpui_view));
+        assert!(!composited.moves_layer(7, None));
+        assert!(composited.moves_layer(7, Some(&motion)));
+        assert!(composited.moves_layer(7, None));
+        let before = CompositedLayout {
+            planned_after: 0,
+            ..CompositedLayout::default()
+        };
+        composited.retire_unplaced(&before);
+        assert!(
+            !composited.moves_layer(7, None),
+            "a withdrawn page redraws again"
+        );
     }
 
     #[test]
@@ -1487,6 +1582,7 @@ mod tests {
             }],
             rounded_clips: Vec::new(),
             holes: Vec::new(),
+            slide: None,
         };
         let mut composited = CompositedHost::default();
         let groups = composited
@@ -1752,6 +1848,7 @@ mod tests {
             glass_children: Vec::new(),
             rounded_clips: Vec::new(),
             holes: Vec::new(),
+            slide: None,
         };
         let mut composited = CompositedHost::default();
         let groups = composited

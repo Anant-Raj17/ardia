@@ -86,6 +86,8 @@ mod paint_effects_tests;
 #[cfg(test)]
 mod press_style_tests;
 mod prompts;
+#[allow(missing_docs)]
+mod sliding_layer;
 mod visual_effect;
 
 pub use a11y::A11ySubtreeBuilder;
@@ -101,6 +103,7 @@ pub use native_view::{
     ForeignWindowShade, MAX_NATIVE_VIEW_WARP_GRID, NativeView, NativeViewDevicePlacement,
     NativeViewId, NativeViewUnderlay, NativeViewWarp,
 };
+pub use sliding_layer::{LayerMotion, LayerSettle, SlidingLayer};
 pub use visual_effect::PaintVisualEffect;
 
 use self::a11y::A11y;
