@@ -16,7 +16,7 @@ fn main() {
     };
     use objc2_app_kit::{NSApplication, NSBackingStoreType, NSView, NSWindow, NSWindowStyleMask};
     use objc2_foundation::{NSDate, NSPoint, NSRect, NSRunLoop, NSSize};
-    use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
+    use raw_window_handle::RawWindowHandle;
     use std::{
         cell::Cell,
         sync::atomic::{AtomicUsize, Ordering},
