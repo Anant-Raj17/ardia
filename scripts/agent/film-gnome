@@ -552,7 +552,7 @@ def on_this_machine(options):
     print(f"{len(steps)} steps; before {before['sha'][:10]}, after {after['sha'][:10]}", flush=True)
     downloads = [word for run in dict.fromkeys((before["run"], after["run"])) for word in ("--download", f"{run}/{BINS}")]
     sides = [word for side, one in (("before", before), ("after", after)) for word in (f"--{side}", f"{one['sha']}:{one['run']}")]
-    command = [str(ROOT / "scripts/agent/run"), "--ci", "--runner", "ubuntu", "--timeout", "3600", "--artifact", "target/film-gnome", *downloads, "--", "python3", "-I", "scripts/agent/film-gnome", "--on-runner", *sides, "--steps", base64.b64encode(text.encode()).decode()]
+    command = [str(ROOT / "scripts/agent/run"), "--ci", "--runner", "ubuntu", "--timeout", "5400", "--artifact", "target/film-gnome", *downloads, "--", "python3", "-I", "scripts/agent/film-gnome", "--on-runner", *sides, "--steps", base64.b64encode(text.encode()).decode()]
     if options.dry_run:
         print("+", " ".join(command))
         return 0

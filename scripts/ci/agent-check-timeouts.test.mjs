@@ -21,6 +21,16 @@ test("every step of an agent run has its own time limit, so a hung one ends long
   assert.ok(minutes(command) + later <= job, `a command that runs into its ${minutes(command)} minutes still has ${later} to return its files before the job's ${job} end`);
 });
 
+test("whoever started a run still waits when its command is stopped, so the files come back", () => {
+  const read = (path) => readFileSync(fileURLToPath(new URL(`../../${path}`, import.meta.url)), "utf8");
+  const waits = {
+    "scripts/agent/run": read("scripts/agent/run").match(/ timeout=(\d+) /),
+    "scripts/agent/film-android": read("scripts/agent/film-android").match(/"--timeout", "(\d+)"/),
+    "scripts/agent/film-gnome": read("scripts/agent/film-gnome").match(/"--timeout", "(\d+)"/),
+  };
+  for (const [path, found] of Object.entries(waits)) assert.ok(found?.[1] / 60 >= minutes(named("Run")) + 30, `${path} waits ${found?.[1]} s: it needs the command's limit and 30 minutes to queue, set up and upload`);
+});
+
 test("a stalled checkout is dropped after 30 seconds, and the action tries again", () => {
   const checkouts = steps.filter((step) => step.uses?.startsWith("actions/checkout@"));
   assert.equal(checkouts.length, 2);

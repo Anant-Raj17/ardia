@@ -293,7 +293,7 @@ jobs:
         run: .agent-check-tools/scripts/ci/clear-windows-desktop.ps1
       - name: Run
         id: command
-        timeout-minutes: 90
+        timeout-minutes: 60
         env:
           AGENT_DOWNLOADS: ${{ runner.temp }}/agent-downloads
         run: |
