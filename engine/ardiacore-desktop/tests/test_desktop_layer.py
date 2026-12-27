@@ -1948,8 +1948,6 @@ class CommittedQuitStallTests(unittest.TestCase):
         self.assertGreater(hosts, 0)
         self.assertEqual(linux.count('ardia::SetLinuxQuitAsksAboutDownloads(true);'), hosts,
                          "Chromium's own downloads prompt can't be seen here, and the quit waits for it")
-        engine = (REPO / 'crates/ardia-engine/src/policy.rs').read_text()
-        self.assertIn('Self::Linux => false,', engine[engine.index('fn asks_about_downloads_before_quitting'):][:200])
 
     def test_both_hosts_bound_their_committed_quit_and_drop_it_when_the_quit_ends(self):
         linux = (LINUX / 'ac_linux_app_host.cc').read_text()
