@@ -1,8 +1,8 @@
-use ardia_engine::{EngineBackend, EngineWindowId, TabOffer};
+use ardia_engine::{EngineBackend, EngineWindowId, OfferClick, TabOffer};
 use ardia_state::WindowId;
 use ardia_state::windows::WindowKind;
 
-use crate::coordinator::AppCoordinator;
+use crate::coordinator::{AppCoordinator, ShellEffect};
 
 const CHROMIUM_NEW_TAB_HOSTS: [&str; 3] = ["newtab", "new-tab-page", "new-tab-page-third-party"];
 
@@ -51,7 +51,11 @@ enum OfferPrivacy {
 }
 
 impl AppCoordinator {
-    pub(crate) fn finish_adopting_offer(&self, tab: ardia_engine::EngineTabId, inserted: bool) {
+    pub(crate) fn finish_adopting_offer(
+        &self,
+        tab: ardia_engine::EngineTabId,
+        inserted: bool,
+    ) -> bool {
         let (adopted, new_tab_page) = {
             let mut bridge = self.bridge.lock();
             if !inserted {
@@ -65,12 +69,31 @@ impl AppCoordinator {
             };
             (adopted, new_tab_page)
         };
-        if adopted && inserted {
-            ardia_telemetry::counts::count(if new_tab_page {
-                rerouted_count(self.backend())
-            } else {
-                adopted_count(self.backend())
-            });
+        let Some(behind_a_web_app) = adopted.filter(|_| inserted) else {
+            return false;
+        };
+        ardia_telemetry::counts::count(if new_tab_page {
+            rerouted_count(self.backend())
+        } else {
+            adopted_count(self.backend())
+        });
+        let Some(window) = behind_a_web_app else {
+            return false;
+        };
+        self.effect(ShellEffect::FocusWindow { window });
+        true
+    }
+
+    pub(crate) fn settle_inserted_tab(
+        &self,
+        tab: ardia_engine::EngineTabId,
+        opener: Option<ardia_engine::EngineTabId>,
+        disposition: String,
+    ) -> (Option<ardia_engine::EngineTabId>, String) {
+        if self.finish_adopting_offer(tab, true) {
+            (None, "adopted".into())
+        } else {
+            (opener, disposition)
         }
     }
 
@@ -106,12 +129,20 @@ impl AppCoordinator {
             refuse("no window");
             return;
         };
-        self.note_offered_link_click(&offer);
+        let behind_a_web_app = self
+            .is_behind_its_web_app(&offer, &window)
+            .then(|| window.clone());
+        let from_a_page_here = behind_a_web_app.is_none();
+        if from_a_page_here {
+            self.note_offered_link_click(&offer);
+        }
         match engine.adopt_offer(engine_window, &offer.id) {
             Ok(tab) => {
-                self.note_offered_plain_click(tab, offer.click);
+                if from_a_page_here {
+                    self.note_offered_plain_click(tab, offer.click);
+                }
                 let mut bridge = self.bridge.lock();
-                bridge.adopting_offers.insert(tab);
+                bridge.adopting_offers.insert(tab, behind_a_web_app);
                 if new_tab_page {
                     bridge.new_tab_offers.insert(tab);
                 }
@@ -136,6 +167,26 @@ impl AppCoordinator {
                 refuse("adoption failed");
             }
         }
+    }
+
+    fn is_behind_its_web_app(&self, offer: &TabOffer, window: &WindowId) -> bool {
+        offer.foreground
+            && offer
+                .opener
+                .is_none_or(|page| offer.click != OfferClick::None && self.page_left_its_tab(page))
+            && offer.popup.is_none()
+            && offer.target_window.is_none()
+            && crate::host_window::behind_an_engine_window(self, window)
+    }
+
+    fn page_left_its_tab(&self, page: ardia_engine::EngineTabId) -> bool {
+        let state = self.shown_state();
+        self.state_tab(page).is_some_and(|tab| {
+            state
+                .windows
+                .values()
+                .all(|window| !crate::reconcile::shown_tabs(&state, window).contains(&tab))
+        })
     }
 
     pub(crate) fn window_for_new_tab_offer(&self, offer: &TabOffer) -> Option<WindowId> {
@@ -233,6 +284,159 @@ impl AppCoordinator {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::extension_windows::tests::{new_tab, new_window, settle, world_on};
+    use crate::host_window::fake::{DesktopProfile, FakeHostWindowBridge};
+    use ardia_engine::{EngineTabId, Rect};
+
+    #[derive(Clone, Copy)]
+    struct Pages {
+        shown: EngineTabId,
+        moved_to_an_app: EngineTabId,
+    }
+
+    struct Case {
+        name: &'static str,
+        comes_forward: bool,
+        behind_the_web_app: bool,
+        offer: fn(TabOffer, Pages, EngineWindowId) -> TabOffer,
+    }
+
+    impl Default for Case {
+        fn default() -> Self {
+            Self {
+                name: "a link in a web app",
+                comes_forward: false,
+                behind_the_web_app: true,
+                offer: |offer, _, _| offer,
+            }
+        }
+    }
+
+    fn cases() -> [Case; 8] {
+        [
+            Case {
+                comes_forward: true,
+                ..Case::default()
+            },
+            Case {
+                name: "no web app covers Ardia",
+                behind_the_web_app: false,
+                ..Case::default()
+            },
+            Case {
+                name: "a link in an app that came from an Ardia tab",
+                comes_forward: true,
+                offer: |offer, pages, _| TabOffer {
+                    opener: Some(pages.moved_to_an_app),
+                    click: OfferClick::PlainMouse,
+                    ..offer
+                },
+                ..Case::default()
+            },
+            Case {
+                name: "a link clicked in the page Ardia shows",
+                offer: |offer, pages, _| TabOffer {
+                    opener: Some(pages.shown),
+                    click: OfferClick::PlainMouse,
+                    ..offer
+                },
+                ..Case::default()
+            },
+            Case {
+                name: "a page in Ardia opened it by itself",
+                offer: |offer, pages, _| TabOffer {
+                    opener: Some(pages.moved_to_an_app),
+                    ..offer
+                },
+                ..Case::default()
+            },
+            Case {
+                name: "an extension chose its window",
+                offer: |offer, _, window| TabOffer {
+                    target_window: Some(window),
+                    ..offer
+                },
+                ..Case::default()
+            },
+            Case {
+                name: "a tab behind",
+                offer: |offer, _, _| TabOffer {
+                    foreground: false,
+                    ..offer
+                },
+                ..Case::default()
+            },
+            Case {
+                name: "a popup",
+                offer: |offer, _, _| TabOffer {
+                    popup: Some(Rect::default()),
+                    ..offer
+                },
+                ..Case::default()
+            },
+        ]
+    }
+
+    #[test]
+    fn only_a_link_from_a_web_app_over_ardia_brings_it_forward() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        for (backend, desktop) in [
+            (EngineBackend::Linux, DesktopProfile::LinuxX11),
+            (EngineBackend::Windows, DesktopProfile::Windows),
+        ] {
+            for case in cases() {
+                let bridge = FakeHostWindowBridge::for_profile(desktop);
+                bridge.set_behind_an_engine_window(case.behind_the_web_app);
+                let _bridge = crate::host_window::install_test_bridge(bridge);
+                let (app, engine, first) = world_on(true, backend);
+                new_window(&app, "https://second.test/");
+                let engine_window = app.engine_window(&first).unwrap();
+                let state = app.store().snapshot();
+                let moved = state.window(first.as_str()).unwrap().tab_ids[0].clone();
+                let shown = new_tab(&app, &first, "https://shown.test/");
+                let pages = Pages {
+                    shown: app.engine_tab(&shown).unwrap(),
+                    moved_to_an_app: app.engine_tab(&moved).unwrap(),
+                };
+                let profile = state.window(first.as_str()).unwrap().profile_id.clone();
+                let profile = app.engine_profile(&profile).unwrap();
+                settle(&app);
+                app.take_effects();
+                let offer = TabOffer {
+                    id: "ardiacore:80".into(),
+                    url: "https://linked.test/".into(),
+                    foreground: true,
+                    profile_id: Some(profile),
+                    window: Some(engine_window),
+                    ..TabOffer::default()
+                };
+                let offer = (case.offer)(offer, pages, engine_window);
+                let before = app.store().snapshot().tabs.len();
+                engine.offer_tab(offer, profile);
+                settle(&app);
+                let name = format!("{backend:?}: {}", case.name);
+                let state = app.store().snapshot();
+                assert_eq!(state.tabs.len(), before + 1, "{name}");
+                if case.comes_forward {
+                    let window = state.window(first.as_str()).unwrap();
+                    let shown: Vec<&str> = crate::reconcile::shown_tabs(&state, window)
+                        .iter()
+                        .map(|tab| state.tab(tab.as_str()).unwrap().url.as_str())
+                        .collect();
+                    assert_eq!(shown, ["https://linked.test/"], "{name}");
+                    assert!(state.shown_peek(first.as_str()).is_none(), "{name}");
+                }
+                let raised: Vec<_> = (app.take_effects().into_iter())
+                    .filter_map(|effect| match effect {
+                        ShellEffect::FocusWindow { window } => Some(window),
+                        _ => None,
+                    })
+                    .collect();
+                let expected = Vec::from_iter(case.comes_forward.then_some(first));
+                assert_eq!(raised, expected, "{name}");
+            }
+        }
+    }
 
     #[test]
     fn every_spelling_of_chromiums_new_tab_page_counts() {

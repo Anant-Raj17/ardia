@@ -100,3 +100,16 @@ fn linux_a_resize_reaches_extensions_once_per_interval(cx: &mut gpui::TestAppCon
     let both = vec![Some((1504, 816)), Some((801, 600))];
     assert_eq!(resize(801., 600., 1), both);
 }
+
+#[test]
+fn only_a_window_without_the_keyboard_is_behind_an_engine_window() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let (app, _engine, window) =
+        crate::extension_windows::tests::world_on(true, ardia_engine::EngineBackend::Linux);
+    app.follow_platform_focus(Some(&window));
+    assert!(!host_window::backend::behind_an_engine_window(
+        &app, &window
+    ));
+    app.follow_platform_focus(None);
+    assert!(host_window::backend::behind_an_engine_window(&app, &window));
+}
