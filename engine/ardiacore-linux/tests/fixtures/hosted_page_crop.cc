@@ -131,8 +131,8 @@ PATCHED_REAPPLY_CROP
     uint32_t buffer_id = 0;
     bool buffer = false;
     gfx::Size size_px;
-    gfx::SizeF stretched_px;
-    gfx::RectF part;
+    gfx::SizeF stretched_px{};
+    gfx::RectF part{};
   };
   Buffer pending_state_, state_;
   int commits = 0;
@@ -228,9 +228,10 @@ std::optional<bool> WaylandSurface::ApplyPendingState() {
   const Shown before = pending;
   window_->ClipRootSurface(state_.size_px, crop, viewport_px);
   assert(has_viewport || crop.IsEmpty());
-  const gfx::SizeF size =
-      viewport_px.IsEmpty() ? gfx::SizeF(state_.size_px) : viewport_px;
   const gfx::RectF source = crop.IsEmpty() ? gfx::RectF(0, 0, 1, 1) : crop;
+  const gfx::SizeF size = viewport_px.IsEmpty() ? gfx::SizeF(state_.size_px.w * source.width(),
+                                                             state_.size_px.h * source.height())
+                                                : viewport_px;
   assert(source.x() >= 0 && source.x() + source.width() <= 1.0001f);
   assert(source.y() >= 0 && source.y() + source.height() <= 1.0001f);
   const auto near = [](float a, float b) { return std::abs(a - b) < 0.01f; };
