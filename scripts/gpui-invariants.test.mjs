@@ -4929,7 +4929,7 @@ test("the window classes match the packaged desktop entries and the Chromium hos
   assert.deepEqual([...host, "ardia"].sort(), classes, "GPUI and the Chromium host give the same windows the same class");
 });
 
-test("Import looks in every Firefox, Zen and Opera folder that Ardia's Flatpak may read, and in no other (#16832)", () => {
+test("Import looks in every Firefox and Zen folder that Ardia's Flatpak may read, and in no other (#16832)", () => {
   const granted = matches(block(read("scripts/linux/linux_formats.py"), /^FLATPAK_IMPORT_FOLDERS = \(([\s\S]*?)^\)/m, "FLATPAK_IMPORT_FOLDERS"), /'([^']+)'/g);
   const folders = matches(read(`${app}/import/browsers.rs`), /"((?:\.|snap\/)[^"]*(?:firefox|zen|opera))"/g);
   const grants = folders.map((folder) => folder.startsWith(".config/") ? folder.replace(".config/", "xdg-config/") : `~/${folder}`);

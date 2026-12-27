@@ -82,22 +82,13 @@ pub fn resolve_source(source: &str, home: Option<&Path>) -> Result<ImportSource,
 }
 
 fn profile_to_import(browser: &BrowserDefinition, root: PathBuf) -> PathBuf {
-    if browser.root_is_profile {
-        return root;
-    }
-    let usual = root.join("Default");
     let found = chromium_profiles(browser, &root);
-    if found
-        .iter()
-        .any(|profile| Path::new(&profile.path) == usual)
-    {
-        return usual;
-    }
-    found
-        .iter()
-        .find(|profile| profile.is_default)
+    let with_id = |id: &str| found.iter().find(|profile| profile.id == id);
+    with_id("Default")
+        .or(with_id("."))
+        .or(found.iter().find(|profile| profile.is_default))
         .or(found.first())
-        .map_or(usual, |profile| PathBuf::from(&profile.path))
+        .map_or(root.join("Default"), |profile| PathBuf::from(&profile.path))
 }
 
 pub fn read_source(source: &ImportSource) -> Result<BookmarkNode, String> {

@@ -250,6 +250,8 @@ fn opera_is_found_and_read_where_each_of_its_packages_keeps_it() {
                 (id, "Default")
             );
             assert_eq!(Path::new(&profile.path), root.join(id));
+            let named = profile_to_import(definition("opera").unwrap(), root.clone());
+            assert_eq!(named, root.join(id), "an import by name");
             for kind in kinds {
                 assert!(opera.kinds.iter().any(|found| found == kind), "{kind}");
             }
@@ -270,6 +272,26 @@ fn opera_is_found_and_read_where_each_of_its_packages_keeps_it() {
             );
         }
     }
+}
+
+#[test]
+fn opera_by_name_reads_the_main_profile_before_a_side_profile() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join(OPERA_FOLDERS[0]);
+    let named = || profile_to_import(definition("opera").unwrap(), root.clone());
+    let state = |last_used: &str| {
+        let text = format!(r#"{{"profile":{{"last_used":"{last_used}"}}}}"#);
+        std::fs::write(root.join("Local State"), text).unwrap();
+    };
+    opera_used(&root, "_side_profiles/work", 100);
+    state("_side_profiles/work");
+    assert_eq!(named(), root.join("_side_profiles/work"));
+    opera_used(&root, ".", 100);
+    state("_side_profiles/work");
+    assert_eq!(named(), root);
+    opera_used(&root, "Default", 100);
+    state("_side_profiles/work");
+    assert_eq!(named(), root.join("Default"));
 }
 
 #[test]
