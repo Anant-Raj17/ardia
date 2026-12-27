@@ -8711,20 +8711,25 @@ unused = { path = "unused", optional = true }
         self.assertNotIn("subprocess", body)
         self.assertEqual(len(re.findall(r"run_tool\(", body)), 3)
 
-    def test_a_test_that_hangs_names_the_line_and_ends_its_worker(self):
+    def test_a_test_that_hangs_names_the_line_and_ends_its_worker_and_its_children(self):
+        pid = self.root / "pid"
         worker = subprocess.run(
             [sys.executable, "-IB", __file__, "--worker"], input="StuckTest.test_waits\n", capture_output=True, text=True,
-            env={**os.environ, "GPUI_TESTS_STUCK_SECONDS": "1"}, timeout=60,
+            env={**os.environ, "GPUI_TESTS_STUCK_SECONDS": "5", "GPUI_TESTS_STUCK_PID": str(pid)}, timeout=60,
         )
-        self.assertNotEqual(worker.returncode, 0)
+        self.assertEqual(worker.returncode, 1)
         self.assertEqual(worker.stdout, "")
-        self.assertRegex(worker.stderr, r"Timeout \(0:00:01\)!(.|\n)*in test_waits")
+        self.assertIn("in test_waits", worker.stderr)
+        child = int(pid.read_text())
+        self.assertNotIn(child, {row for row, _, command in gpui.process_table() if "defunct" not in command})
 
 
 class StuckTest(unittest.TestCase):
-    @unittest.skipUnless(os.environ.get("GPUI_TESTS_STUCK_SECONDS"), "only for the test of the time limit")
+    @unittest.skipUnless(os.environ.get("GPUI_TESTS_STUCK_PID"), "only for the test of the time limit")
     def test_waits(self):
-        time.sleep(30)
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
+        Path(os.environ["GPUI_TESTS_STUCK_PID"]).write_text(str(child.pid))
+        child.wait()
 
 
 def run_tool(command, limit, **options):
@@ -8779,6 +8784,24 @@ def iter_test_ids(suite):
             yield f"{item.__class__.__name__}.{item._testMethodName}"
 
 
+def end_stuck_worker(traces):
+    faulthandler.dump_traceback(file=traces)
+    traces.flush()
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        children = {}
+        for pid, parent, _ in gpui.process_table():
+            children.setdefault(parent, set()).add(pid)
+        left, stopped = [os.getpid()], set()
+        while left:
+            started = children.get(left.pop(), set()) - stopped
+            stopped |= started
+            left.extend(started)
+        for pid in stopped - {os.getpid()}:
+            with contextlib.suppress(OSError):
+                os.kill(pid, 9)
+    os._exit(1)
+
+
 def run_worker():
     protocol = os.fdopen(os.dup(1), "w", buffering=1, encoding="utf-8")
     stderr_capture = tempfile.TemporaryFile(mode="w+b")
@@ -8797,9 +8820,13 @@ def run_worker():
         stderr_capture.truncate(0)
         suite = unittest.defaultTestLoader.loadTestsFromName(test_id, module)
         result = unittest.TestResult()
-        faulthandler.dump_traceback_later(limit, exit=True, file=traces)
+        stuck = threading.Timer(limit, end_stuck_worker, [traces])
+        stuck.daemon = True
+        stuck.start()
+        faulthandler.dump_traceback_later(limit + 60, exit=True, file=traces)
         suite.run(result)
         faulthandler.cancel_dump_traceback_later()
+        stuck.cancel()
         sys.stderr.flush()
         if result.errors or result.failures:
             status = "error" if result.errors else "fail"
