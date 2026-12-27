@@ -11,6 +11,10 @@ pub(super) struct ClockWatch {
 }
 
 impl ClockWatch {
+    pub(super) fn or(self, live: ClockWatch) -> ClockWatch {
+        if self.began.is_some() { self } else { live }
+    }
+
     pub(super) fn now(&self, wall: Millis, through_sleep: Millis) -> Millis {
         self.began.map_or(wall, |(at, passed)| {
             at.saturating_add(through_sleep.saturating_sub(passed))
@@ -41,6 +45,16 @@ impl ScopeState {
 
     pub fn follow_computer_clock(&mut self, clocks: Clocks) {
         self.follow_clock(clocks.wall, clocks.passed);
+    }
+
+    pub fn clone_with_clock(&self) -> ScopeState {
+        let mut copy = self.clone();
+        copy.runtime.clock = self.runtime.clock;
+        copy
+    }
+
+    pub fn has_unsaved_clock_moves(&self) -> bool {
+        self.runtime.clock.unsaved != 0
     }
 
     pub fn take_clock_moves(&mut self) -> Millis {

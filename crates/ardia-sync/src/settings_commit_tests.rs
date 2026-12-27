@@ -134,6 +134,18 @@ fn set_up(
     Arc<CappedReads>,
     Arc<SyncEngine>,
 ) {
+    set_up_at(cap, None)
+}
+
+fn set_up_at(
+    cap: u64,
+    wall: Option<i64>,
+) -> (
+    tempfile::TempDir,
+    tempfile::TempDir,
+    Arc<CappedReads>,
+    Arc<SyncEngine>,
+) {
     let data = tempfile::tempdir().unwrap();
     let folder = tempfile::tempdir().unwrap();
     let fs = Arc::new(CappedReads {
@@ -142,6 +154,7 @@ fn set_up(
         confirmed: Default::default(),
     });
     let on = engine(data.path(), fs.clone());
+    wall.into_iter().for_each(|wall| runs_at(&on, wall));
     on.turn_on(&folder.path().to_string_lossy()).unwrap();
     on.run_cycle_now(false, false);
     fs.lower_to(cap);
@@ -685,12 +698,145 @@ fn going_back_to_the_saved_state_keeps_a_computers_wait_for_its_turn() {
     }
 }
 
+fn runs_at(on: &SyncEngine, wall: i64) {
+    runs_on(on, Clocks { wall, passed: 0 });
+}
+
+fn runs_on(on: &SyncEngine, clocks: Clocks) {
+    let inner = on.inner.lock();
+    inner.writer.outside().run_on(Arc::new(move || clocks));
+}
+
+fn joined_at(on: &SyncEngine, now: i64) {
+    use super::APP_SCOPE;
+    runs_at(on, now);
+    on.save();
+    let mut inner = on.inner.lock();
+    {
+        let mut doc = on.doc.lock();
+        doc.joining = true;
+        doc.setup_at = Some(now);
+    }
+    let app = inner.scopes.get_mut(APP_SCOPE).unwrap();
+    app.await_remote = Some(true);
+    app.await_since = Some(now);
+    let mut other = ScopeState::default();
+    other.damaged.insert("file".to_owned(), now);
+    inner.scopes.insert("waits".to_owned(), other);
+    drop(inner);
+    on.save();
+}
+
+#[test]
+fn a_clock_jump_right_before_the_last_save_survives_a_relaunch() {
+    use super::APP_SCOPE;
+    const DAY: i64 = 86_400_000;
+    let _quiet = ardia_telemetry::test_client::quiet_unless_counting();
+    for jump in [-5 * DAY, 5 * DAY] {
+        for quits in [false, true] {
+            let (data, _folder, fs, on) = set_up(RealFs.read_cap());
+            let now = ardia_state::store::now_ms() - 10 * DAY;
+            joined_at(&on, now);
+            runs_at(&on, now + jump);
+            if quits {
+                let limit = std::time::Instant::now() + super::QUIT_WAIT;
+                on.stop_by(super::quit::Stop::Last, limit);
+            } else {
+                on.save();
+            }
+            drop(on);
+            let relaunched = engine(data.path(), fs);
+            let inner = relaunched.inner.lock();
+            let moved = Some(now + jump);
+            assert_eq!(relaunched.doc.lock().setup_at, moved, "{jump}, {quits}");
+            assert_eq!(inner.scopes[APP_SCOPE].await_since, moved);
+            assert_eq!(inner.scopes["waits"].damaged["file"], now + jump);
+        }
+    }
+}
+
+#[test]
+fn a_round_ends_a_wait_once_a_day_has_passed_on_both_clocks() {
+    use super::APP_SCOPE;
+    const HOUR: i64 = 3_600_000;
+    let _quiet = ardia_telemetry::test_client::quiet_unless_counting();
+    for (hours, waits) in [(23, true), (25, false)] {
+        let (_data, _folder, _fs, on) = set_up(RealFs.read_cap());
+        let now = ardia_state::store::now_ms() - 240 * HOUR;
+        joined_at(&on, now);
+        on.doc.lock().setup_at = None;
+        let passed = hours * HOUR;
+        let wall = now + passed;
+        runs_on(&on, Clocks { wall, passed });
+        on.run_cycle_now(false, false);
+        let await_remote = on.inner.lock().scopes[APP_SCOPE].await_remote;
+        assert_eq!(await_remote == Some(true), waits, "{hours}");
+    }
+}
+
+#[test]
+fn a_clock_jump_right_after_launch_survives_the_next_relaunch() {
+    const DAY: i64 = 86_400_000;
+    let _quiet = ardia_telemetry::test_client::quiet_unless_counting();
+    for jump in [-5 * DAY, 5 * DAY] {
+        let (data, _folder, fs, on) = set_up(RealFs.read_cap());
+        let now = ardia_state::store::now_ms() - 10 * DAY;
+        joined_at(&on, now);
+        drop(on);
+        let launched = engine(data.path(), fs.clone());
+        let Clocks { wall, passed } = Clocks::read();
+        let wall = wall + jump;
+        runs_on(&launched, Clocks { wall, passed });
+        launched.save();
+        drop(launched);
+        let relaunched = engine(data.path(), fs);
+        let setup = relaunched.doc.lock().setup_at.unwrap();
+        assert!((setup - now - jump).abs() < 30_000, "{jump}: {setup}");
+        let since = relaunched.inner.lock().scopes["waits"].damaged["file"];
+        assert!((since - now - jump).abs() < 30_000, "{jump}: {since}");
+    }
+}
+
+#[test]
+fn the_setup_time_moves_in_the_same_save_as_the_waits_of_its_scope() {
+    use super::commits::{Live, Step};
+    use super::{APP_SCOPE, Inner};
+    const DAY: i64 = 86_400_000;
+    let _quiet = ardia_telemetry::test_client::quiet_unless_counting();
+    for jump in [-5 * DAY, 5 * DAY] {
+        let (_data, _folder, _fs, on) = set_up(RealFs.read_cap());
+        let now = ardia_state::store::now_ms() - 10 * DAY;
+        joined_at(&on, now);
+        runs_at(&on, now + jump);
+        let mut inner = on.inner.lock();
+        let Inner {
+            doc,
+            scopes,
+            writer,
+            ..
+        } = &mut *inner;
+        let mut app = scopes.shift_remove(APP_SCOPE).unwrap();
+        app.follow_computer_clock(writer.outside().clocks());
+        let step = Step {
+            deltas: vec![APP_SCOPE.to_owned()],
+            ..Step::default()
+        };
+        writer
+            .commit(doc, scopes, Live::State(APP_SCOPE, &mut app), step)
+            .unwrap();
+        let head = writer.head().unwrap();
+        assert_eq!(head.scopes[APP_SCOPE].await_since, Some(now + jump));
+        assert_eq!(head.doc.setup_at, Some(now + jump), "{jump}");
+        scopes.insert(APP_SCOPE.to_owned(), app);
+    }
+}
+
 #[test]
 fn a_clock_correction_survives_going_back_to_the_saved_state_and_a_relaunch() {
     const DAY: i64 = 86_400_000;
     let _quiet = ardia_telemetry::test_client::quiet_unless_counting();
-    let (data, _folder, fs, on) = set_up(RealFs.read_cap());
     let now = ardia_state::store::now_ms();
+    let (data, _folder, fs, on) = set_up_at(RealFs.read_cap(), Some(now));
     let began = |engine: &SyncEngine| engine.inner.lock().scopes["waits"].damaged["file"];
     let mut state = ScopeState::default();
     state.damaged.insert("file".to_owned(), now);
@@ -700,6 +846,7 @@ fn a_clock_correction_survives_going_back_to_the_saved_state_and_a_relaunch() {
     for (round, saves) in [(1, false), (2, true), (3, false)] {
         let corrected = now + round * 5 * DAY;
         let follow = |at: i64| {
+            runs_at(&on, at);
             let mut inner = on.inner.lock();
             inner.scopes["waits"].follow_computer_clock(Clocks {
                 wall: at,
@@ -733,8 +880,8 @@ fn a_setup_time_ahead_of_the_clock_is_saved_as_now_and_waits_a_day_after_a_relau
     use super::links::{app_scope_of, ready_to_pair};
     const HOUR: i64 = 3_600_000;
     let _quiet = ardia_telemetry::test_client::quiet_unless_counting();
-    let (data, _folder, fs, on) = set_up(RealFs.read_cap());
     let now = ardia_state::store::now_ms();
+    let (data, _folder, fs, on) = set_up_at(RealFs.read_cap(), Some(now));
     let at = |wall: i64| Clocks { wall, passed: 0 };
     {
         let mut doc = on.doc.lock();

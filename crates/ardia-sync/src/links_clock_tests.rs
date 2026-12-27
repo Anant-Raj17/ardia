@@ -1,9 +1,10 @@
 use ardia_state::sync_engine::scope::{
-    Listing, ScopeOptions, SyncScopeArgs, Transport, TransportError, sync_scope,
+    Listing, ScopeOptions, SyncScopeArgs, Transport, TransportError, note_saved_waits, sync_scope,
 };
 use ardia_state::sync_engine::{Adapter, Clock};
 
 use super::*;
+use crate::commits::{Live, Step};
 
 const NOW: i64 = 1_790_000_000_000;
 const HOUR: i64 = 3_600_000;
@@ -119,4 +120,142 @@ fn the_setup_time_of_a_computer_that_has_joined_stays_as_it_is() {
         app_scope_of(&mut doc, &mut scopes, at(now));
         assert_eq!(doc.setup_at, Some(NOW + DAY));
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Event {
+    TimePasses,
+    ClockJumpsAhead,
+    ClockJumpsBack,
+    RoundStarts,
+    AppScopeSyncs,
+    Saves,
+    Restarts,
+}
+
+const EVENTS: [Event; 7] = [
+    Event::TimePasses,
+    Event::ClockJumpsAhead,
+    Event::ClockJumpsBack,
+    Event::RoundStarts,
+    Event::AppScopeSyncs,
+    Event::Saves,
+    Event::Restarts,
+];
+
+struct Computer {
+    doc: parking_lot::Mutex<SyncDoc>,
+    scopes: Scopes,
+    saved_doc: SyncDoc,
+    saved_scopes: Scopes,
+    clocks: Clocks,
+    waited: i64,
+    since_start: i64,
+    jump_unsaved: bool,
+    jump_lost: bool,
+}
+
+impl Computer {
+    fn joins() -> Computer {
+        let (mut doc, mut scopes) = (joining(), Scopes::new());
+        app_scope_of(&mut doc, &mut scopes, at(NOW));
+        scopes.get_mut(APP_SCOPE).unwrap().await_since = Some(NOW);
+        Computer {
+            saved_doc: doc.clone(),
+            saved_scopes: scopes.clone(),
+            doc: parking_lot::Mutex::new(doc),
+            scopes,
+            clocks: at(NOW),
+            waited: 0,
+            since_start: 0,
+            jump_unsaved: false,
+            jump_lost: false,
+        }
+    }
+
+    fn jumps(&mut self, by: i64) {
+        self.clocks.wall += by;
+        self.jump_unsaved = true;
+    }
+
+    fn does(&mut self, event: Event) {
+        match event {
+            Event::TimePasses => {
+                self.clocks.wall += 13 * HOUR;
+                self.clocks.passed += 13 * HOUR;
+                self.waited += 13 * HOUR;
+                self.since_start += 13 * HOUR;
+            }
+            Event::ClockJumpsAhead => self.jumps(5 * DAY),
+            Event::ClockJumpsBack => self.jumps(-5 * DAY),
+            Event::RoundStarts => {
+                app_scope_of(self.doc.get_mut(), &mut self.scopes, self.clocks);
+            }
+            Event::AppScopeSyncs => {
+                let app = self.scopes.get_mut(APP_SCOPE).unwrap();
+                app.follow_computer_clock(self.clocks);
+            }
+            Event::Saves => {
+                let (mut live, mut step) = (Live::None, Step::default());
+                follow_before_saving(
+                    &self.doc,
+                    &mut self.scopes,
+                    &mut live,
+                    &mut step,
+                    self.clocks,
+                );
+                self.saved_doc = self.doc.lock().clone();
+                for name in &step.deltas {
+                    let state = self.scopes[name].clone();
+                    self.saved_scopes.insert(name.clone(), state);
+                }
+                note_saved_waits(&self.saved_scopes, live.every_state(&mut self.scopes));
+                self.jump_unsaved = false;
+            }
+            Event::Restarts => {
+                self.doc = parking_lot::Mutex::new(self.saved_doc.clone());
+                self.scopes = self.saved_scopes.clone();
+                self.since_start = 0;
+                self.jump_lost |= self.jump_unsaved;
+                self.does(Event::Saves);
+            }
+        }
+    }
+
+    fn waits(&self) -> (i64, i64) {
+        let app = &self.scopes[APP_SCOPE];
+        let (now, setup) = (app.waits_now(self.clocks), self.doc.lock().setup_at);
+        (now - setup.unwrap(), now - app.await_since.unwrap())
+    }
+}
+
+#[test]
+fn no_order_of_jumps_saves_and_restarts_changes_a_wait_that_was_saved() {
+    let (mut kept, mut lost) = (0, 0);
+    for walk in 0..EVENTS.len().pow(6) {
+        let events: Vec<Event> = (0..6)
+            .map(|at| EVENTS[walk / EVENTS.len().pow(at) % EVENTS.len()])
+            .collect();
+        let mut computer = Computer::joins();
+        for (done, event) in events.iter().enumerate() {
+            computer.does(*event);
+            if !matches!(event, Event::RoundStarts | Event::Saves | Event::Restarts) {
+                continue;
+            }
+            let case = || format!("{:?}", &events[..=done]);
+            if computer.jump_lost {
+                lost += 1;
+                if *event != Event::Restarts && computer.since_start > DAY {
+                    let doc = computer.doc.lock().clone();
+                    let app = &computer.scopes[APP_SCOPE];
+                    assert!(pairing_overdue(&doc, app, computer.clocks), "{}", case());
+                }
+            } else {
+                kept += 1;
+                let waited = computer.waited;
+                assert_eq!(computer.waits(), (waited, waited), "{}", case());
+            }
+        }
+    }
+    assert!(kept > 100_000 && lost > 10_000, "{kept} kept, {lost} lost");
 }
