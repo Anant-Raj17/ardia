@@ -102,14 +102,19 @@ fn linux_a_resize_reaches_extensions_once_per_interval(cx: &mut gpui::TestAppCon
 }
 
 #[test]
-fn only_a_window_without_the_keyboard_is_behind_an_engine_window() {
-    let _scope = crate::control_scope::ControlScope::isolated();
-    let (app, _engine, window) =
-        crate::extension_windows::tests::world_on(true, ardia_engine::EngineBackend::Linux);
-    app.follow_platform_focus(Some(&window));
-    assert!(!host_window::backend::behind_an_engine_window(
-        &app, &window
-    ));
-    app.follow_platform_focus(None);
-    assert!(host_window::backend::behind_an_engine_window(&app, &window));
+fn only_another_window_of_ardia_in_front_covers_a_window_without_the_keyboard() {
+    let ours = std::process::id();
+    let keyboard = || Some(ardia_state::WindowId::new("w-1"));
+    for (name, keyboard, in_front, covered) in [
+        ("a web app is in front", None, Some(ours), true),
+        ("another program is in front", None, Some(ours + 1), false),
+        ("the desktop doesn't say", None, None, false),
+        ("Ardia has the keyboard", keyboard(), Some(ours), false),
+    ] {
+        assert_eq!(
+            host_window::backend::covered_by_our_own(keyboard, || in_front),
+            covered,
+            "{name}"
+        );
+    }
 }

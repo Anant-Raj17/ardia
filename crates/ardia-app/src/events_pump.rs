@@ -1009,7 +1009,7 @@ impl AppCoordinator {
                 disposition,
             } => {
                 self.note_page_of_waiting_window(window, tab);
-                let (opener, disposition) = self.settle_inserted_tab(tab, opener, disposition);
+                self.finish_adopting_offer(tab, true);
                 self.on_tab_inserted(window, tab, opener, &disposition)
             }
             EngineEvent::TabRemoved { window, tab } => {

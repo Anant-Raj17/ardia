@@ -92,7 +92,7 @@ struct FakeState {
     displays: Vec<LogicalRect>,
     key_occlusion: Option<KeyWindowOcclusion>,
     caller_app: Option<CallerApp>,
-    behind_an_engine_window: bool,
+    behind_an_engine_window: Vec<bool>,
 }
 
 pub struct FakeHostWindowBridge {
@@ -110,7 +110,7 @@ impl FakeHostWindowBridge {
                 displays: vec![LogicalRect::new(0.0, 0.0, 1440.0, 900.0)],
                 key_occlusion: None,
                 caller_app: None,
-                behind_an_engine_window: false,
+                behind_an_engine_window: Vec::new(),
             }),
         })
     }
@@ -149,8 +149,8 @@ impl FakeHostWindowBridge {
         self.state.lock().caller_app = caller;
     }
 
-    pub fn set_behind_an_engine_window(&self, behind: bool) {
-        self.state.lock().behind_an_engine_window = behind;
+    pub fn set_behind_an_engine_window(&self, answers: &[bool]) {
+        self.state.lock().behind_an_engine_window = answers.iter().rev().copied().collect();
     }
 
     pub fn set_title_text(&self, window: &WindowId, title: impl Into<String>) {
@@ -197,7 +197,11 @@ impl HostWindowBridge for FakeHostWindowBridge {
     }
 
     fn behind_an_engine_window(&self, _: &AppCoordinator, _: &WindowId) -> bool {
-        self.state.lock().behind_an_engine_window
+        let answers = &mut self.state.lock().behind_an_engine_window;
+        match answers.len() {
+            0 | 1 => answers.last().copied().unwrap_or(false),
+            _ => answers.pop().unwrap_or(false),
+        }
     }
 
     fn set_frame(

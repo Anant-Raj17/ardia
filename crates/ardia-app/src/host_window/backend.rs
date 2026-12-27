@@ -190,7 +190,17 @@ pub fn is_key_window(coordinator: &AppCoordinator, window: &WindowId) -> Option<
 }
 
 pub fn behind_an_engine_window(coordinator: &AppCoordinator, _: &WindowId) -> bool {
-    coordinator.platform_focus_window().is_none()
+    covered_by_our_own(
+        coordinator.platform_focus_window(),
+        crate::platform::screen_capture::process_in_front,
+    )
+}
+
+pub(crate) fn covered_by_our_own(
+    keyboard: Option<WindowId>,
+    process_in_front: impl FnOnce() -> Option<u32>,
+) -> bool {
+    keyboard.is_none() && process_in_front() == Some(std::process::id())
 }
 
 pub fn key_window_occlusion() -> Option<KeyWindowOcclusion> {
