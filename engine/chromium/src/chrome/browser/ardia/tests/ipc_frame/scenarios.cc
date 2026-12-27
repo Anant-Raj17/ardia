@@ -1,6 +1,7 @@
 #include "chrome/browser/ardia/ac_ipc_frame.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -31,7 +32,7 @@ Rows ReadFixture(const char* path) {
     std::istringstream fields(line);
     std::string side, name, hex, bytes;
     EXPECT(std::getline(fields, side, '\t') && std::getline(fields, name, '\t') && std::getline(fields, hex));
-    EXPECT(hex.size() % 2 == 0);
+    EXPECT(hex.size() % 2 == 0 && std::ranges::all_of(hex, [](unsigned char digit) { return std::isxdigit(digit); }));
     for (size_t at = 0; at < hex.size(); at += 2) {
       bytes.push_back(static_cast<char>(std::stoi(hex.substr(at, 2), nullptr, 16)));
     }
@@ -186,6 +187,7 @@ void NoPayloadReadsOutOfBounds(const std::map<std::string, std::string>& shell) 
 int main(int argc, char** argv) {
   EXPECT(argc == 2);
   const Rows rows = ReadFixture(argv[1]);
+  EXPECT(rows.size() == 4);
   ShellMessagesDecodeFromTheRustBytes(rows.at("shell"));
   EngineMessagesEncodeToTheRustBytes(rows.at("engine"));
   RefusedBytesStayRefused(rows);

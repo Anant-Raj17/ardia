@@ -7,12 +7,14 @@ const FIXTURE: &str = include_str!("fixtures/wire-v1.tsv");
 const EPOCH: EngineEpoch = EngineEpoch(0x0102_0304_0506_0708);
 
 fn bytes(hex: &str) -> Vec<u8> {
-    let parsed: Vec<u8> = (0..hex.len())
+    assert!(
+        hex.len().is_multiple_of(2) && hex.bytes().all(|digit| digit.is_ascii_hexdigit()),
+        "malformed hex: {hex}"
+    );
+    (0..hex.len())
         .step_by(2)
         .filter_map(|at| u8::from_str_radix(hex.get(at..at + 2)?, 16).ok())
-        .collect();
-    assert_eq!(parsed.len() * 2, hex.len(), "malformed hex: {hex}");
-    parsed
+        .collect()
 }
 
 fn rows(side: &str) -> Vec<(&'static str, Vec<u8>)> {
@@ -155,6 +157,15 @@ fn every_engine_fixture_decodes_and_encodes_back_to_the_same_bytes() {
             "{name}"
         );
     }
+}
+
+#[test]
+fn every_fixture_row_is_in_a_group_the_tests_read() {
+    let read: usize = ["shell", "engine", "refused-header", "refused-message"]
+        .iter()
+        .map(|side| rows(side).len())
+        .sum();
+    assert_eq!(read, FIXTURE.lines().count());
 }
 
 #[test]
