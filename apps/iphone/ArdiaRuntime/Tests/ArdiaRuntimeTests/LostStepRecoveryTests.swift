@@ -42,16 +42,92 @@ struct LostStepRecoveryTests {
         losesNext = false
         loss.happen()
       }
-      for _ in 1...3 {
+      let steps: [(page: URL, move: () -> Void, places: [[URL]])] = [
+        (first, { tab.goBack() }, [[], [first], [second]]), (second, { tab.goForward() }, [[first], [second], []]),
+      ]
+      for step in steps + steps + steps {
+        let earlier = tab.lostStep.secondTries
         losesNext = true
-        try await Self.visit(first, in: tab, view) { tab.goBack() }
-        #expect(StepWhileWaitingTests.history(view) == [[], [first], [second]])
-        losesNext = true
-        try await Self.visit(second, in: tab, view) { tab.goForward() }
-        #expect(StepWhileWaitingTests.history(view) == [[first], [second], []])
+        try await Self.visit(step.page, in: tab, view, by: step.move)
+        #expect(tab.lostStep.secondTries - earlier <= 1, "a step is tried again at most once")
+        #expect(StepWhileWaitingTests.history(view) == step.places)
       }
-      #expect(tab.lostStep.secondTries <= 6, "each step is tried again at most once")
       if loss == .cleared, host == "127.0.0.1" { #expect(tab.lostStep.secondTries > 0, "nothing was lost, so this tested nothing") }
+    }
+  }
+
+  @Test("The page's own Back recovers too, unless its address is in the history twice", arguments: [false, true])
+  func pagesOwnBack(isTwice: Bool) async throws {
+    let server = try await SiteServer()
+    defer { server.stop() }
+    try await PageTitleCommitTests.browse(title: "") { _, tab, view, _ in
+      let target = try server.address("/untitled"), between = try server.address("/shown"), last = try server.address("/titled")
+      for page in (isTwice ? [target, between] : []) + [target, last] {
+        try await Self.visit(page, in: tab, view) { tab.load(page) }
+      }
+      var losesNext = true
+      try #require(tab.session).prepareNavigation = { _, _, _ in
+        if losesNext { Loss.cleared.happen() }
+        losesNext = false
+      }
+      let back = { view.evaluateJavaScript("history.back(); 1") { _, _ in } }
+      if isTwice {
+        tab.lostStep.patienceToShow = .milliseconds(20)
+        back()
+        try await waitForPage("the step to be lost") { !losesNext && view.estimatedProgress > progressBeforeLoadStarts }
+        try await Task.sleep(for: .seconds(1))
+        #expect(view.isLoading, "nothing was lost, so this tested nothing")
+        #expect(tab.lostStep.secondTries == 0)
+      } else {
+        try await Self.visit(target, in: tab, view, by: back)
+        #expect(tab.lostStep.secondTries == 1)
+        #expect(StepWhileWaitingTests.history(view) == [[], [target], [last]])
+      }
+    }
+  }
+
+  @Test("A Back that is stopped before WebKit asks about it isn't tried again")
+  func stopBeforeTheQuestion() async throws {
+    let server = try await SiteServer()
+    defer { server.stop() }
+    try await PageTitleCommitTests.browse(title: "") { _, tab, view, _ in
+      let first = try server.address("/untitled"), second = try server.address("/titled", host: "localhost")
+      try await Self.visit(first, in: tab, view) { tab.load(first) }
+      try await Self.visit(second, in: tab, view) { tab.load(second) }
+      tab.lostStep.patienceToStart = .zero
+      var isAsked = false
+      try #require(tab.session).prepareNavigation = { _, _, _ in isAsked = true }
+      tab.goBack()
+      tab.stopLoading()
+      try await waitForPage("WebKit to ask about Back") { isAsked }
+      try await waitForPage("Stop to end the load") { !view.isLoading }
+      #expect(tab.lostStep.secondTries == 0)
+      #expect(!tab.state.isLoading)
+    }
+  }
+
+  enum Interruption: CaseIterable, Sendable { case nothing, dialog, crash }
+
+  @Test("A dialog that opens, even one answered at once, and a crash end the watch", arguments: Interruption.allCases)
+  func interruptions(by interruption: Interruption) async throws {
+    let server = try await SiteServer()
+    defer { server.stop() }
+    try await PageTitleCommitTests.browse(title: "") { _, tab, view, _ in
+      let first = try server.address("/untitled"), second = try server.address("/titled")
+      try await Self.visit(first, in: tab, view) { tab.load(first) }
+      try await Self.visit(second, in: tab, view) { tab.load(second) }
+      tab.lostStep.patienceToStart = .milliseconds(100)
+      tab.lostStep.allowed(try #require(view.backForwardList.backItem))
+      switch interruption {
+      case .nothing: break
+      case .dialog:
+        let dialog = PageRequest(kind: .alert(message: "Hello"), host: "example.com") { _ in }
+        tab.handle(dialog)
+        tab.state.finish(dialog, with: .accepted)
+      case .crash: tab.webViewWebContentProcessDidTerminate(view)
+      }
+      try await Task.sleep(for: .milliseconds(500))
+      #expect(tab.lostStep.secondTries == (interruption == .nothing ? 1 : 0))
     }
   }
 

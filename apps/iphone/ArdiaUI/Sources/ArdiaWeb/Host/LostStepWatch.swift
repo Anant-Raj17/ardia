@@ -6,8 +6,18 @@ final class LostStepWatch {
   var goAgain: (WKBackForwardListItem) -> Void = { _ in }
   private(set) var secondTries = 0
   private var step = LostStep()
+  private var expected: WKBackForwardListItem?
   private var item: WKBackForwardListItem?
   private var timer: Task<Void, Never>?
+
+  func expects(_ item: WKBackForwardListItem?) { expected = item }
+
+  func target(at url: URL?, in list: WKBackForwardList) -> WKBackForwardListItem? {
+    defer { expected = nil }
+    if let expected, expected.url == url { return expected }
+    let visits = (list.backList + [list.currentItem].compactMap(\.self) + list.forwardList).filter { $0.url == url }
+    return visits.count == 1 ? visits[0] : nil
+  }
 
   func allowed(_ item: WKBackForwardListItem) {
     self.item = item
@@ -18,7 +28,11 @@ final class LostStepWatch {
   func answered() { change { $0.answered() } }
   func progressed(to progress: Double) { change { $0.progressed(to: progress) } }
   func ended() { change { $0.ended() } }
-  func replaced() { change { $0.replaced() } }
+
+  func replaced() {
+    expected = nil
+    change { $0.replaced() }
+  }
 
   func triesAgain() {
     secondTries += 1

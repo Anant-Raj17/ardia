@@ -346,6 +346,7 @@ public final class WebTab: NSObject {
   }
 
   func requested(_ navigation: WKNavigation?, to item: WKBackForwardListItem?) {
+    lostStep.expects(item)
     requested(navigation, traversalTarget: item?.url)
     if let navigation, let item { historyStep = (navigation, item) }
   }
@@ -880,18 +881,13 @@ public final class WebTab: NSObject {
     }
   }
 
-  private func steppedItem(at url: URL?, in webView: WKWebView) -> WKBackForwardListItem? {
-    let list = webView.backForwardList
-    let near = [historyStep?.item, list.backItem, list.forwardItem, list.currentItem].compactMap(\.self)
-    return (near + list.backList.reversed() + list.forwardList).first { $0.url == url }
-  }
-
   private func isMoveInPage(to url: URL?, in webView: WKWebView) -> Bool {
     guard let url, url.fragment() != nil, let page = webView.backForwardList.currentItem?.url else { return false }
     return url.absoluteString.prefix { $0 != "#" } == page.absoluteString.prefix { $0 != "#" }
   }
 
   private func saveMoveInPlace(to url: URL) {
+    lostStep.expects(nil)
     navigationCounter &+= 1
     lastCommittedURL = url
     session?.commitNavigation(self, navigationId: navigationCounter, transition: .link)
@@ -1042,6 +1038,7 @@ public final class WebTab: NSObject {
   }
 
   func handle(_ request: PageRequest) {
+    lostStep.ended()
     state.enqueue(request)
   }
 
@@ -1075,7 +1072,14 @@ extension WebTab: WKNavigationDelegate {
   ) async -> (WKNavigationActionPolicy, WKWebpagePreferences) {
     guard webView === self.webView else { return (.cancel, preferences) }
     let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
-    if isMainFrame, navigationAction.navigationType != .backForward { lostStep.replaced() }
+    var stepTarget: WKBackForwardListItem?
+    if isMainFrame {
+      if navigationAction.navigationType == .backForward {
+        stepTarget = lostStep.target(at: navigationAction.request.url, in: webView.backForwardList)
+      } else {
+        lostStep.replaced()
+      }
+    }
     if isMainFrame, let historyRepair {
       let isHistoryMove = [.backForward, .formResubmitted].contains(navigationAction.navigationType)
       let isRefused = isHistoryMove ? webView.backForwardList.currentItem === historyRepair.unreached : historyRepair.next != nil
@@ -1124,8 +1128,9 @@ extension WebTab: WKNavigationDelegate {
           loadStart.asked(traversalTarget: navigationAction.navigationType == .backForward && !request.isRedirect ? request.url : nil)
         }
         if navigationAction.navigationType == .backForward, !request.isRedirect { approvedTraversal = request.url }
-        if navigationAction.navigationType == .backForward, staysOnPage, !isJump, !request.isRedirect, committedGeneration > 0, historyRepair == nil,
-          let item = steppedItem(at: request.url, in: webView) { lostStep.allowed(item) }
+        if let stepTarget, staysOnPage, !isJump, !request.isRedirect, committedGeneration > 0, historyRepair == nil, !loadStart.holdsStop {
+          lostStep.allowed(stepTarget)
+        }
         let isRedirect = request.isRedirect && request.url == webView.url
         if navigationAction.targetFrame != nil, !isRedirect, !isMoveInPage(to: request.url, in: webView) { hasAllowedPage = true }
       }
@@ -1247,6 +1252,7 @@ extension WebTab: WKNavigationDelegate {
   public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
     guard webView === self.webView else { return }
     processEnds += 1
+    lostStep.replaced()
     historyRepair?.next = nil
     endHistoryRepair()
     if state.media != nil {
