@@ -33,7 +33,6 @@ use std::{
 const SPARE_VIEWS: usize = 8;
 pub(super) const BACKING_MARGIN: f64 = 6.;
 const SPARE_IDLE_SYNCS: u32 = 600;
-const GEOMETRY_NOISE: f64 = 1. / 512.;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct GroupKey {
@@ -157,9 +156,6 @@ pub(super) trait PoolOps<V, P> {
     fn placement_parent(&self, _placement: &P) -> *const NSView {
         ptr::null()
     }
-    fn settle(&self, _placement: &P, _applied: &P) -> Option<P> {
-        None
-    }
     fn show(&mut self, view: &V);
     fn hide(&mut self, view: &V);
     fn discard(&mut self, view: V);
@@ -178,14 +174,16 @@ impl<V, K, P: Clone + PartialEq> PoolEntry<V, K, P> {
     fn place(&mut self, placement: &P, ops: &mut impl PoolOps<V, P>) {
         let parent = ops.placement_parent(placement);
         let same_parent = self.placed_parent == parent;
-        let previous = self.applied.as_ref().filter(|_| same_parent);
-        if previous == Some(placement) {
-            return;
-        }
-        let settled = previous.and_then(|previous| ops.settle(placement, previous));
-        let placement = settled.as_ref().unwrap_or(placement);
-        if previous != Some(placement) {
-            ops.apply(&self.view, placement, previous);
+        if !same_parent || self.applied.as_ref() != Some(placement) {
+            ops.apply(
+                &self.view,
+                placement,
+                if same_parent {
+                    self.applied.as_ref()
+                } else {
+                    None
+                },
+            );
             self.applied = Some(placement.clone());
             self.placed_parent = parent;
         }
@@ -366,10 +364,6 @@ impl<V: Clone, K: PoolKey, P: Clone + PartialEq> Pool<V, K, P> {
     }
 }
 
-fn is_finite(region: &LiquidGlassRegion) -> bool {
-    has_finite_geometry(region) && is_visible(region)
-}
-
 fn has_finite_geometry(region: &LiquidGlassRegion) -> bool {
     let bounds = region.bounds;
     let mask = region.content_mask;
@@ -452,25 +446,6 @@ pub(super) struct GlassBacking {
     pub(super) frame: [f64; 4],
 }
 
-fn keep_applied(values: &mut [f64], applied: &[f64]) {
-    if values.len() == applied.len()
-        && values
-            .iter()
-            .zip(applied)
-            .all(|(value, applied)| (value - applied).abs() < GEOMETRY_NOISE)
-    {
-        values.copy_from_slice(applied);
-    }
-}
-
-impl GroupPlacement {
-    fn settled(mut self, applied: &Self) -> Self {
-        keep_applied(&mut self.bounds[2..], &applied.bounds[2..]);
-        keep_applied(&mut self.clip[2..], &applied.clip[2..]);
-        self
-    }
-}
-
 fn host_frame(
     region: &LiquidGlassRegion,
     scale_factor: f64,
@@ -550,30 +525,6 @@ impl GlassPlacement {
                 corners.map(|[x, y]| [width * f64::from(x), height * (1. - f64::from(y))])
             }),
         }
-    }
-
-    fn settled(mut self, applied: &Self) -> Self {
-        keep_applied(&mut self.frame[2..], &applied.frame[2..]);
-        if self.group.is_some() && applied.group.is_some() {
-            keep_applied(&mut self.frame[..2], &applied.frame[..2]);
-        }
-        keep_applied(self.holes.as_flattened_mut(), applied.holes.as_flattened());
-        for (rect, applied) in [
-            (&mut self.clip, &applied.clip),
-            (&mut self.pointed_body, &applied.pointed_body),
-        ] {
-            keep_applied(
-                rect.as_mut_slice().as_flattened_mut(),
-                applied.as_slice().as_flattened(),
-            );
-        }
-        if let (Some(corners), Some(applied)) = (&mut self.triangle, &applied.triangle) {
-            keep_applied(corners.as_flattened_mut(), applied.as_flattened());
-        }
-        if let (Some(backing), Some(applied)) = (&mut self.backing, &applied.backing) {
-            keep_applied(&mut backing.frame, &applied.frame);
-        }
-        self
     }
 
     fn join_pointer(&mut self, pointer: &Self, pixel: f64) -> bool {
@@ -815,17 +766,11 @@ impl GlassLayout {
                     )
                 })
         };
-        let shown_groups = regions
-            .iter()
-            .filter(|region| is_finite(region))
-            .filter_map(alpha_group)
-            .collect::<Vec<_>>();
-        let placed = |region: &&LiquidGlassRegion| {
-            has_finite_geometry(region)
-                && (is_visible(region)
-                    || alpha_group(region).is_some_and(|group| shown_groups.contains(&group)))
-        };
-        for region in regions.iter().filter(placed) {
+        for region in regions.iter().filter(|region| has_finite_geometry(region)) {
+            if !is_visible(region) {
+                assigned.push((region, None));
+                continue;
+            }
             while let Some((_, bounds)) = occluders.next_if(|(order, _)| *order < region.order) {
                 runs.close_under(&bounds, None);
             }
@@ -845,6 +790,24 @@ impl GlassLayout {
             }
             assigned.push((region, group));
         }
+        assigned.retain_mut(|(region, group)| {
+            if is_visible(region) {
+                return true;
+            }
+            let shown = alpha_group(region).and_then(|(id, alpha, clip)| {
+                layout
+                    .groups
+                    .iter_mut()
+                    .filter(|(key, ..)| key.id == id && key.clip == clip)
+                    .max_by_key(|(key, ..)| key.alpha == alpha)
+            });
+            let Some((key, _, bounds)) = shown else {
+                return false;
+            };
+            *bounds = union_rect(*bounds, host_frame(region, scale_factor, gpui_frame));
+            *group = Some(*key);
+            true
+        });
         for (region, group) in assigned {
             let group_origin = group
                 .and_then(|key| layout.group_origin(key))
@@ -1086,7 +1049,10 @@ fn group_member_orders(layout: &GlassLayout) -> Vec<(GroupKey, Vec<(u64, [f64; 4
         .collect()
 }
 
-fn member_restacks_overlap(previous: &[(u64, [f64; 4])], next: &[(u64, [f64; 4])]) -> bool {
+fn member_restacks_overlap<T: PartialEq>(
+    previous: &[(T, [f64; 4])],
+    next: &[(T, [f64; 4])],
+) -> bool {
     for (i, (id_a, frame_a)) in next.iter().enumerate() {
         let Some(prev_a) = previous.iter().position(|(id, _)| id == id_a) else {
             continue;
@@ -1103,11 +1069,21 @@ fn member_restacks_overlap(previous: &[(u64, [f64; 4])], next: &[(u64, [f64; 4])
     false
 }
 
+type SlotMember = (*const NSView, [f64; 4]);
+
+fn keeps_slot_order(previous: &[SlotMember], next: &[SlotMember]) -> bool {
+    previous.len() == next.len()
+        && next
+            .iter()
+            .all(|(view, _)| previous.iter().any(|(kept, _)| kept == view))
+        && !member_restacks_overlap(previous, next)
+}
+
 #[derive(Default)]
 pub(super) struct GlassHost {
     views: Pool<Retained<NSView>, u64, GlassPlacement>,
     groups: Pool<GroupView, GroupKey, GroupPlacement>,
-    slot_members: Vec<(*const NSView, Vec<*const NSView>)>,
+    slot_members: Vec<(*const NSView, Vec<SlotMember>)>,
     group_orders: Vec<(GroupKey, Vec<(u64, [f64; 4])>)>,
     subtree_layouts: u64,
 }
@@ -1121,7 +1097,6 @@ impl GlassHost {
     pub(super) fn changes_shown(&self, layout: &GlassLayout) -> bool {
         self.groups
             .changes_where(&layout.group_frames(), |prev, next| {
-                let next = next.settled(prev);
                 prev.clip != next.clip
                     || prev.spacing != next.spacing
                     || prev.bounds != next.bounds
@@ -1130,10 +1105,6 @@ impl GlassHost {
             || self
                 .views
                 .changes_where(&layout.wanted_views(), |prev, next| {
-                    if prev == next {
-                        return false;
-                    }
-                    let next = next.clone().settled(prev);
                     prev.frame != next.frame
                         || prev.clip != next.clip
                         || prev.holes != next.holes
@@ -1184,7 +1155,7 @@ impl GlassHost {
             shown_views: Vec::new(),
         };
         let views = self.views.sync(&wanted, &mut glass_ops);
-        let slot_members = slots
+        let mut slot_members = slots
             .iter()
             .map(|(group, slot)| {
                 let members = layout
@@ -1192,22 +1163,26 @@ impl GlassHost {
                     .iter()
                     .zip(&views)
                     .filter(|((_, _, placement), _)| placement.group == Some(*group))
-                    .map(|(_, view)| Retained::as_ptr(view))
+                    .map(|((_, _, placement), view)| (Retained::as_ptr(view), placement.frame))
                     .collect::<Vec<_>>();
                 (Retained::as_ptr(slot), members)
             })
             .collect::<Vec<_>>();
         let mut membership_changed_groups = Vec::new();
-        for ((slot_ptr, members), container) in slot_members.iter().zip(&containers) {
+        for ((slot_ptr, members), container) in slot_members.iter_mut().zip(&containers) {
             let previous = self
                 .slot_members
                 .iter()
                 .find(|(ptr, _)| ptr == slot_ptr)
                 .map(|(_, prev)| prev);
-            if previous != Some(members) {
-                order_slot(&container.slot, members);
-                membership_changed_groups.push(container.clone());
+            if let Some(previous) = previous.filter(|previous| keeps_slot_order(previous, members))
+            {
+                members.sort_by_key(|(view, _)| previous.iter().position(|(kept, _)| kept == view));
+                continue;
             }
+            let order = members.iter().map(|(view, _)| *view).collect::<Vec<_>>();
+            order_slot(&container.slot, &order);
+            membership_changed_groups.push(container.clone());
         }
         self.slot_members = slot_members;
         self.group_orders = group_member_orders(layout);
@@ -1419,14 +1394,6 @@ impl PoolOps<Retained<NSView>, GlassPlacement> for GlassOps<'_> {
         self.slot(placement).unwrap_or(self.host)
     }
 
-    fn settle(
-        &self,
-        placement: &GlassPlacement,
-        applied: &GlassPlacement,
-    ) -> Option<GlassPlacement> {
-        Some(placement.clone().settled(applied))
-    }
-
     fn apply(
         &mut self,
         view: &Retained<NSView>,
@@ -1465,12 +1432,13 @@ impl PoolOps<Retained<NSView>, GlassPlacement> for GlassOps<'_> {
         }
         let size_changed =
             previous.is_none_or(|previous| previous.frame[2..4] != placement.frame[2..4]);
+        let moves_only = placed && previous.is_some_and(|previous| moves_only(previous, placement));
         if previous.is_none_or(|previous| previous.frame != placement.frame) {
             note("frame");
             let target = rect(placement.frame);
             if view.frame() != target {
                 layout_writes::record_in_view(Writer::LiquidGlass, view);
-                if placed && previous.is_some() && view.frame().size == target.size {
+                if moves_only && view.frame().size == target.size {
                     view.setFrameOrigin(target.origin);
                 } else {
                     mutated = true;
@@ -1546,6 +1514,20 @@ impl PoolOps<Retained<NSView>, GlassPlacement> for GlassOps<'_> {
     }
 }
 
+fn moves_only(previous: &GlassPlacement, placement: &GlassPlacement) -> bool {
+    previous.frame[2..4] == placement.frame[2..4]
+        && previous.clip == placement.clip
+        && previous.corner_radius == placement.corner_radius
+        && previous.tint == placement.tint
+        && previous.style == placement.style
+        && previous.group == placement.group
+        && previous.appearance == placement.appearance
+        && previous.holes == placement.holes
+        && previous.backing == placement.backing
+        && previous.triangle == placement.triangle
+        && previous.pointed_body == placement.pointed_body
+}
+
 fn group_moves_only(previous: &GroupPlacement, placement: &GroupPlacement) -> bool {
     previous.bounds[2..4] == placement.bounds[2..4]
         && previous.clip == placement.clip
@@ -1590,14 +1572,6 @@ impl PoolOps<GroupView, GroupPlacement> for GroupOps<'_> {
 
     fn placement_parent(&self, _: &GroupPlacement) -> *const NSView {
         self.host
-    }
-
-    fn settle(
-        &self,
-        placement: &GroupPlacement,
-        applied: &GroupPlacement,
-    ) -> Option<GroupPlacement> {
-        Some(placement.settled(applied))
     }
 
     fn apply(
@@ -2038,11 +2012,10 @@ fn back_glass(view: &NSView, placement: &GlassPlacement) {
         .min(width / 2.)
         .min(height / 2.)
         .max(0.);
-    let margin = BACKING_MARGIN - 4. * GEOMETRY_NOISE;
-    let whole = x <= -margin
-        && y <= -margin
-        && x + width >= glass_width + margin
-        && y + height >= glass_height + margin;
+    let whole = x <= -BACKING_MARGIN
+        && y <= -BACKING_MARGIN
+        && x + width >= glass_width + BACKING_MARGIN
+        && y + height >= glass_height + BACKING_MARGIN;
     unsafe {
         let _: () = msg_send![&*under, setFrame: rect(backing.frame)];
         let _: () = msg_send![&*under, setCornerRadius: if whole { radius } else { 0. }];
@@ -3865,193 +3838,6 @@ mod tests {
         fixture.glass.remove();
     }
 
-    fn slid(region: LiquidGlassRegion, offset: f32) -> LiquidGlassRegion {
-        let mut slid = region;
-        let left = region.bounds.origin.x.0 + offset;
-        let right = region.bounds.origin.x.0 + region.bounds.size.width.0 + offset;
-        slid.bounds.origin.x = ScaledPixels(left);
-        slid.bounds.size.width = ScaledPixels(right - left);
-        slid
-    }
-
-    fn swipe_offsets() -> impl Iterator<Item = f32> {
-        (1..=240).map(|frame| frame as f32 * -1.37)
-    }
-
-    #[test]
-    fn a_fractional_swipe_moves_glass_groups_without_a_layout_pass() {
-        let mut fixture = GlassFixture::new();
-        if group_class().is_none() {
-            return;
-        }
-        for columns in 1..=4 {
-            let tiles = (0..columns)
-                .map(|column| {
-                    let mut tile = region(column + 1, 1, 420.3 + column as f32 * 95.83, Some(9));
-                    tile.bounds.size.width = ScaledPixels(83.33);
-                    tile
-                })
-                .collect::<Vec<_>>();
-            fixture.sync(&tiles);
-            let layouts = fixture.glass.subtree_layouts;
-            let size = |glass: &GlassHost| {
-                let group = glass.groups.views().next().unwrap();
-                group.container.frame().size
-            };
-            let settled = size(&fixture.glass);
-            let mut noisy = false;
-            for offset in swipe_offsets() {
-                let tiles = tiles
-                    .iter()
-                    .map(|tile| slid(*tile, offset))
-                    .collect::<Vec<_>>();
-                let layout = GlassLayout::new(&tiles, [], 2., [0., 0., 400., 300.], DARK);
-                noisy |= layout.groups[0].2[2] != settled.width;
-                let calls = fixture.sync(&tiles);
-                assert_eq!(calls, ["group container"], "{columns} {offset}");
-                assert_eq!(fixture.glass.subtree_layouts, layouts, "{columns} {offset}");
-                assert_eq!(size(&fixture.glass), settled);
-                let wanted = f64::from(tiles[0].bounds.origin.x.0) / 2.;
-                assert!((first_container_x(&fixture.glass) - wanted).abs() < 1e-9);
-                assert!(!fixture.glass.changes_shown(&layout), "{columns} {offset}");
-            }
-            assert!(noisy, "{columns} columns never hit the rounding");
-        }
-        fixture.glass.remove();
-    }
-
-    #[test]
-    fn a_fractional_swipe_under_a_clip_moves_standalone_glass_without_a_layout_pass() {
-        let mut fixture = GlassFixture::new();
-        let clip = scaled_rect(0., 0., 440., 600.);
-        let mut tile = masked(region(5, 1, 420.3, None), clip);
-        tile.bounds.size.width = ScaledPixels(83.33);
-        fixture.sync(&[tile]);
-        let layouts = fixture.glass.subtree_layouts;
-        let view = fixture.glass.owned_views().next().unwrap().clone();
-        let settled = view.frame().size;
-        let mut noisy = false;
-        for offset in swipe_offsets() {
-            let tile = slid(tile, offset);
-            noisy |= f64::from(tile.bounds.size.width.0) / 2. != settled.width;
-            fixture.sync(&[tile]);
-            assert_eq!(fixture.glass.subtree_layouts, layouts, "{offset}");
-            assert_eq!(view.frame().size, settled);
-            let wanted = f64::from(tile.bounds.origin.x.0) / 2.;
-            assert!((view.frame().origin.x - wanted).abs() < 1e-9);
-            let layout = GlassLayout::new(&[tile], [], 2., [0., 0., 400., 300.], DARK);
-            assert!(!fixture.glass.changes_shown(&layout), "{offset}");
-        }
-        assert!(noisy);
-
-        let moved = slid(tile, -40.);
-        fixture.sync(&[moved]);
-        let mut wider = moved;
-        wider.bounds.size.width = ScaledPixels(90.);
-        let rounder = LiquidGlassRegion {
-            corner_radius: ScaledPixels(12.),
-            ..wider
-        };
-        let tinted = LiquidGlassRegion {
-            tint: Some(gpui::rgba(0x336699ff)),
-            ..rounder
-        };
-        for changed in [wider, rounder, tinted] {
-            let layouts = fixture.glass.subtree_layouts;
-            fixture.sync(&[slid(changed, -3.)]);
-            assert_eq!(fixture.glass.subtree_layouts, layouts + 1);
-        }
-        fixture.glass.remove();
-    }
-
-    #[test]
-    fn slow_growth_still_reaches_the_glass() {
-        let mut fixture = GlassFixture::new();
-        let mut tile = region(5, 1, 20., None);
-        fixture.sync(&[tile]);
-        let layouts = fixture.glass.subtree_layouts;
-        let view = fixture.glass.owned_views().next().unwrap().clone();
-        for step in 1..=200 {
-            tile.bounds.size.width = ScaledPixels(100. + step as f32 * 0.001);
-            fixture.sync(&[tile]);
-            let wanted = f64::from(tile.bounds.size.width.0) / 2.;
-            assert!((view.frame().size.width - wanted).abs() < GEOMETRY_NOISE);
-        }
-        assert!(fixture.glass.subtree_layouts > layouts);
-        fixture.glass.remove();
-    }
-
-    #[test]
-    fn rounding_noise_settles_on_the_applied_geometry_but_never_moves_the_origin() {
-        let layout = GlassLayout::new(
-            &[region(1, 3, 40., None)],
-            [],
-            2.,
-            [0., 0., 400., 300.],
-            DARK,
-        );
-        let mut applied = layout.regions[0].2.clone();
-        applied.clip = Some([0., 0., 30., 30.]);
-        applied.holes = vec![[2., 3., 6., 7.]];
-        applied.triangle = Some([[0., 0.], [5., 9.], [10., 0.]]);
-        applied.pointed_body = Some([0., 4., 50., 26.]);
-        applied.backing = Some(GlassBacking {
-            color: gpui::rgba(0x112233ff),
-            frame: [-6., -6., 62., 42.],
-        });
-        let shifted = |by: f64| {
-            let mut placement = applied.clone();
-            placement.frame = placement.frame.map(|value| value + by);
-            placement.clip = placement.clip.map(|clip| clip.map(|value| value + by));
-            placement.holes[0][0] += by;
-            placement.triangle.as_mut().unwrap()[1][0] += by;
-            placement.pointed_body.as_mut().unwrap()[1] += by;
-            placement.backing.as_mut().unwrap().frame[2] += by;
-            placement
-        };
-        let noise = shifted(0.000015);
-        let mut expected = applied.clone();
-        expected.frame[..2].copy_from_slice(&noise.frame[..2]);
-        assert_ne!(noise.frame[..2], applied.frame[..2]);
-        assert_eq!(noise.settled(&applied), expected);
-        assert_eq!(shifted(0.25).settled(&applied), shifted(0.25));
-        let mut uncut = applied.clone();
-        uncut.holes.clear();
-        uncut.clip = None;
-        assert_eq!(uncut.clone().settled(&applied), uncut);
-    }
-
-    #[test]
-    fn a_backing_keeps_its_round_corners_on_glass_with_a_settled_size() {
-        if !liquid_glass_available() {
-            return;
-        }
-        let layout = GlassLayout::new(
-            &[region(1, 3, 40., None)],
-            [],
-            2.,
-            [0., 0., 400., 300.],
-            DARK,
-        );
-        let mut placement = layout.regions[0].2.clone();
-        placement.backing = Some(GlassBacking {
-            color: gpui::rgba(0x112233ff),
-            frame: [-6., -6., 62., 42.],
-        });
-        let view = new_glass_view(glass_class(), rect(placement.frame));
-        view.setWantsLayer(true);
-        let radius = |placement: &GlassPlacement| -> f64 {
-            back_glass(&view, placement);
-            let backing = backing_sublayer(&layer_of(&view).unwrap()).unwrap();
-            unsafe { msg_send![&*backing, cornerRadius] }
-        };
-        assert_eq!(radius(&placement), 16.);
-        placement.frame[2] += GEOMETRY_NOISE / 2.;
-        assert_eq!(radius(&placement), 16.);
-        placement.frame[2] += 1.;
-        assert_eq!(radius(&placement), 0.);
-    }
-
     #[test]
     fn a_translated_standalone_glass_view_moves_without_a_layout_pass() {
         let mut fixture = GlassFixture::new();
@@ -4145,6 +3931,89 @@ mod tests {
         let calls = fixture.sync(&tiles(-400.));
         assert_eq!(count(&calls, "hide"), 2, "{calls:?}");
         assert_eq!(count(&calls, "group hide"), 1, "{calls:?}");
+        fixture.glass.remove();
+    }
+
+    #[test]
+    fn covered_tiles_stay_in_their_shown_group_above_a_material() {
+        let clip = scaled_rect(0., 0., 240., 600.);
+        let material = (5, scaled_rect(0., 0., 240., 600.));
+        let layout = |tiles: &[LiquidGlassRegion]| {
+            GlassLayout::with_groups(tiles, [material], 2., [0., 0., 400., 300.], DARK, true)
+        };
+        let whole = layout(&sliding_tiles(10., clip));
+        assert_eq!(whole.groups.len(), 1);
+        for x in [-110., 130.] {
+            let slid = layout(&sliding_tiles(x, clip));
+            assert_eq!(slid.regions.len(), 2, "{x}");
+            assert_eq!(slid.groups.len(), 1, "{x}");
+            assert_eq!(slid.groups[0].0, whole.groups[0].0, "{x}");
+            assert_eq!(slid.groups[0].2[2..], whole.groups[0].2[2..], "{x}");
+        }
+        assert!(layout(&sliding_tiles(-240., clip)).is_empty());
+        let mut elsewhere = sliding_tiles(-110., clip);
+        elsewhere[0].content_mask = scaled_rect(0., 0., 120., 600.);
+        assert_eq!(layout(&elsewhere).regions.len(), 1);
+    }
+
+    fn sliding_tiles(x: f32, clip: Bounds<ScaledPixels>) -> Vec<LiquidGlassRegion> {
+        let mut tiles = [(1, x), (2, x + 120.)]
+            .map(|(id, x)| {
+                let mut tile = masked(region(id, 7, x, Some(9)), clip);
+                tile.alpha = 0.5;
+                if tile.visible_bounds().is_empty() {
+                    tile.alpha = 1.;
+                    tile.order = 0;
+                }
+                tile
+            })
+            .to_vec();
+        tiles.sort_by_key(|tile| tile.order);
+        tiles
+    }
+
+    #[test]
+    fn tiles_crossing_the_clip_move_their_group_without_a_layout_pass() {
+        let mut fixture = GlassFixture::new();
+        if group_class().is_none() {
+            return;
+        }
+        let clip = scaled_rect(0., 0., 240., 600.);
+        fixture.sync(&sliding_tiles(20., clip));
+        let layouts = fixture.glass.subtree_layouts;
+        let placed = fixture.placed();
+        for x in [-40., -99., -110., -130., -99., 20., 119., 130., 150., 20.] {
+            let calls = fixture.sync(&sliding_tiles(x, clip));
+            assert_eq!(calls, ["group container"], "{x}");
+            assert_eq!(fixture.glass.subtree_layouts, layouts, "{x}");
+            assert_eq!(fixture.placed(), placed, "{x}");
+        }
+        fixture.glass.remove();
+    }
+
+    #[test]
+    fn overlapping_members_restack_after_an_order_change_that_was_skipped() {
+        let mut fixture = GlassFixture::new();
+        if group_class().is_none() {
+            return;
+        }
+        let tile = |id, order, x| region(id, order, x, Some(9));
+        fixture.sync(&[tile(1, 1, 20.), tile(2, 2, 140.)]);
+        let slot = fixture.glass.groups.entries[0].view.slot.clone();
+        let stack = || {
+            slot.subviews()
+                .iter()
+                .map(|view| view.frame().origin.x)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(stack(), [0., 60.]);
+        let layouts = fixture.glass.subtree_layouts;
+        fixture.sync(&[tile(2, 1, 140.), tile(1, 2, 20.)]);
+        assert_eq!(fixture.glass.subtree_layouts, layouts);
+        assert_eq!(stack(), [0., 60.]);
+        fixture.sync(&[tile(2, 1, 60.), tile(1, 2, 20.)]);
+        assert_eq!(stack(), [20., 0.]);
+        assert!(fixture.glass.subtree_layouts > layouts);
         fixture.glass.remove();
     }
 
