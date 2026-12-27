@@ -1,9 +1,9 @@
 use crate::primitives::controls::TabControl;
 pub mod glyphs;
+mod recording;
 pub mod rows;
 
 use crate::sidebar::group_list::panel::now_millis;
-use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -28,9 +28,7 @@ use crate::primitives::icons::Icon;
 use crate::primitives::tokens::{line_height, space, type_size};
 use crate::primitives::unread::{UNREAD_DOT, unread_dot};
 use crate::scale::px;
-use crate::sidebar::completed_footer::{SHOWN_FOR, is_open};
-use crate::sidebar::group_list::folder_art::FOLDER_OPEN;
-use crate::sidebar::group_list::motion::{fold_in_motion, group_ui, unhover_on_mount, with_folds};
+use crate::sidebar::group_list::motion::{group_ui, unhover_on_mount};
 use crate::sidebar::group_list::{
     FoldMember, GroupBlock, TITLE_GAP, TITLE_TRAILING, folder_or_icon, group_surface,
     group_title_color,
@@ -44,6 +42,9 @@ pub use glyphs::{
     Glyph, REFRESH_ARROW_RING_OFFSET, SPINNER_BOX, SPINNER_GLYPH, badge_look, completion_glyph,
     glyph, refresh_arrow_spinner, refresh_spinner, sf,
 };
+pub use recording::has_folders;
+use recording::{FolderBlock, folders, note_drawn};
+pub(super) use recording::{PinnedMark, folding, requires_live_render, take_drawn};
 use rows::{
     Completion, Folder, FolderData, Item, Note, Row, Section, active_live_tab, entry_anchor,
     folder_item_tabs, folder_note, folder_rows, keep_key, place_live, pr_badge, service_icon,
@@ -174,67 +175,6 @@ impl LiveClock {
 }
 
 impl Global for LiveClock {}
-
-#[derive(Clone, Copy, Debug, Default)]
-pub(super) struct Drawn {
-    pub(super) moving: bool,
-    pub(super) hovered: bool,
-}
-
-thread_local! {
-    static DRAWN: Cell<Drawn> = const { Cell::new(Drawn { moving: false, hovered: false }) };
-}
-
-fn note_drawn(moving: bool, hovered: bool) {
-    let seen = DRAWN.get();
-    DRAWN.set(Drawn {
-        moving: seen.moving || moving,
-        hovered: seen.hovered || hovered,
-    });
-}
-
-pub(super) fn take_drawn() -> Drawn {
-    DRAWN.take()
-}
-
-pub(super) fn folding(window: &Window, cx: &mut App) -> bool {
-    with_folds(window, cx, |_| fold_in_motion())
-}
-
-#[derive(IntoElement)]
-struct FolderBlock {
-    slot: String,
-    block: GroupBlock,
-}
-
-impl RenderOnce for FolderBlock {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let block = self.block;
-        unhover_on_mount(&block.id, window, cx);
-        let lid = window.use_keyed_state(
-            SharedString::from(format!("live-lid:{}", block.id)),
-            cx,
-            |_, _| (block.collapsed, None::<Instant>),
-        );
-        let turning = lid.update(cx, |(collapsed, turned), _| {
-            if *collapsed != block.collapsed {
-                *collapsed = block.collapsed;
-                *turned = Some(motion_clock::now());
-            }
-            turned.is_some_and(|at| motion_clock::since(at) < FOLDER_OPEN)
-        });
-        let kept: Vec<bool> = block.members.iter().map(|member| member.kept).collect();
-        let ui = group_ui(window, cx);
-        let hovered = ui.innermost(&block.id);
-        let (_, fading) = ui.box_opacity(&block.id, hovered || block.at_rest);
-        let leaving = ui.leaving_rows(&block.id, block.collapsed, &kept).is_some();
-        note_drawn(turning || fading || leaving, hovered);
-        if hovered {
-            crate::sidebar::page_snapshots::drop_slot(&self.slot);
-        }
-        block
-    }
-}
 
 #[derive(IntoElement)]
 pub(crate) struct HoverSwap {
@@ -1290,74 +1230,6 @@ impl PartialEq for LiveFeed {
     }
 }
 
-fn folders<'a>(c: &Chrome<'a>) -> &'a [(Folder, FolderData)] {
-    c.ui.live_feed.as_ref().map_or(&[], |feed| &feed.folders)
-}
-
-pub fn has_folders(c: &Chrome, profile: &ardia_state::ProfileId) -> bool {
-    folders(c).iter().any(|(f, _)| &f.profile_id == profile)
-}
-
-fn completed_shown(data: &FolderData) -> usize {
-    let now = now_millis();
-    data.completed
-        .iter()
-        .filter(|row| now - row.at < SHOWN_FOR)
-        .count()
-}
-
-#[derive(Clone, Debug, Default)]
-pub(super) struct LiveMark {
-    feed: std::sync::Weak<LiveFeed>,
-    completed: usize,
-}
-
-impl PartialEq for LiveMark {
-    fn eq(&self, other: &Self) -> bool {
-        self.completed == other.completed && self.feed.ptr_eq(&other.feed)
-    }
-}
-
-impl Eq for LiveMark {}
-
-impl LiveMark {
-    pub(super) fn now(c: &Chrome, profile: &ardia_state::ProfileId) -> Self {
-        let Some(feed) = c.ui.live_feed.as_ref().filter(|_| has_folders(c, profile)) else {
-            return Self::default();
-        };
-        Self {
-            feed: std::sync::Arc::downgrade(feed),
-            completed: folders(c)
-                .iter()
-                .filter(|(folder, _)| &folder.profile_id == profile)
-                .map(|(_, data)| completed_shown(data))
-                .sum(),
-        }
-    }
-}
-
-fn plays(folder: &Folder, data: &FolderData, completed_open: bool) -> bool {
-    updating(data.status.as_ref())
-        || (data.status.is_none() && data.items.is_empty())
-        || !data.completing.is_empty()
-        || (completed_open && !folder.collapsed && completed_shown(data) > 0)
-}
-
-pub(super) fn requires_live_render(c: &Chrome, profile: &ardia_state::ProfileId) -> bool {
-    let now = motion_clock::now();
-    folders(c)
-        .iter()
-        .filter(|(folder, _)| &folder.profile_id == profile)
-        .any(|(folder, data)| {
-            fold_in_motion()
-                || plays(
-                    folder,
-                    data,
-                    is_open(&format!("{}:{}", c.window.id, folder.id), now),
-                )
-        })
-}
-
 pub fn pinned_list(
     c: &Chrome,
     profile: &ardia_state::ProfileId,
@@ -1485,61 +1357,6 @@ mod ui_tests {
     use super::*;
     use crate::tests::support::Browser;
     use gpui::TestAppContext;
-
-    #[test]
-    fn only_a_folder_that_plays_needs_a_live_render() {
-        let mut states = vec![None];
-        for state in [
-            FetchState::Initializing,
-            FetchState::Idle,
-            FetchState::Updating,
-            FetchState::Error,
-        ] {
-            states.push(Some(Status {
-                state,
-                last_fetch: None,
-                error: None,
-            }));
-        }
-        for status in states {
-            for bits in 0u8..32 {
-                let [completing, completed, open, collapsed, listed] =
-                    [1, 2, 4, 8, 16].map(|b| bits & b != 0);
-                let mut f = folder(FolderKind::PullRequests);
-                f.collapsed = collapsed;
-                let mut data = FolderData {
-                    status,
-                    ..FolderData::default()
-                };
-                if listed {
-                    data.items.push(pr("3", Section::Review, None));
-                }
-                if completing {
-                    data.completing.insert("1".into(), Completion::Merged);
-                }
-                if completed {
-                    data.completed
-                        .push(crate::sidebar::completed_footer::CompletedRow {
-                            item: "2".into(),
-                            title: "Done".into(),
-                            state: Completion::Merged,
-                            at: now_millis(),
-                        });
-                }
-                let spins = status.map_or(!listed, |status| {
-                    matches!(
-                        status.state,
-                        FetchState::Initializing | FetchState::Updating
-                    )
-                });
-                assert_eq!(
-                    plays(&f, &data, open),
-                    spins || completing || (completed && open && !collapsed),
-                    "{status:?} {bits:05b}"
-                );
-            }
-        }
-    }
 
     fn live_pass(clock: &mut LiveClock, batch: usize, rows: usize) -> Vec<Instant> {
         (0..rows)
