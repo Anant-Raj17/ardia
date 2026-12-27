@@ -578,6 +578,16 @@ test("a test that blocks its whole process is still named, with the command it w
   assert.match(stderr, /\n      \d+ \S+ sleep 62\n/);
 });
 
+test("a hung test is named with its group when an earlier test with the same name has finished", (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), "checks-same-name-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  writeFileSync(join(cwd, "package.json"), JSON.stringify({ scripts: { "test:root": 'node --test "*.test.mjs"' } }));
+  writeFileSync(join(cwd, "same.test.mjs"), 'import { describe, test } from "node:test"; describe("iPhone", () => { test("opens", () => {}); }); describe("Android", () => { test("opens", () => new Promise(() => setInterval(() => {}, 1000))); });');
+  const { status, stderr } = spawnSync(process.execPath, [resolve("scripts/ci/select-root-tests.mjs"), "--run"], { cwd, env: { PATH: process.env.PATH, ROOT_TEST_FILE_TIMEOUT_MS: "1500" }, encoding: "utf8", timeout: 30_000 });
+  assert.equal(status, 1);
+  assert.match(stderr, /Still running: "Android > opens" \(1 finished\)/);
+});
+
 test("a file whose test ends but leaves a process holding its output fails, and that process is stopped", (t) => {
   const cwd = mkdtempSync(join(tmpdir(), "checks-left-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));

@@ -573,10 +573,11 @@ function processFamily(pid) {
 
 export function whatHangs(progress, family) {
   const events = progress.split("\n").filter((line) => line.endsWith("}")).map((line) => JSON.parse(line));
-  const finished = events.flatMap(({ finished: name }) => name ?? []);
-  const running = events.flatMap(({ started: name }) => name ?? []).filter((name) => !finished.includes(name));
-  const tests = running.length ? `Still running: ${running.map((name) => `"${name}"`).join(", ")}`
-    : finished.length ? `No test was running, the last one that finished was "${finished.at(-1)}"`
+  const finished = events.filter((event) => event.finished);
+  const ended = new Set(finished.map((event) => event.finished));
+  const running = events.filter((event) => event.started && !ended.has(event.started));
+  const tests = running.length ? `Still running: ${running.map(({ name }) => `"${name}"`).join(", ")}`
+    : finished.length ? `No test was running, the last one that finished was "${finished.at(-1).name}"`
       : "No test had started, so the file itself hangs while it loads";
   return [`${tests} (${finished.length} finished)`, "Its processes, with how long each has run:", ...family.map(({ pid, depth, age, args }) => `  ${"  ".repeat(depth)}${pid} ${age} ${args.length > 200 ? `${args.slice(0, 80)} … ${args.slice(-120)}` : args}`)].join("\n");
 }
