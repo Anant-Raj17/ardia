@@ -109,6 +109,8 @@ pub(crate) struct TestWindowState {
     composites_visual_effects: bool,
     composites_opacity_groups: bool,
     supports_layer_motion: bool,
+    withholds_layer_drawables: bool,
+    layers_shown: Vec<u64>,
     visual_effects: Vec<VisualEffectRegion>,
     pub(crate) fast_popup_host: crate::fast::beyond_window::test_host::TestPopupHost,
 }
@@ -241,6 +243,8 @@ impl TestWindow {
             composites_visual_effects: false,
             composites_opacity_groups: true,
             supports_layer_motion: false,
+            withholds_layer_drawables: false,
+            layers_shown: Vec::new(),
             visual_effects: Vec::new(),
             fast_popup_host: Default::default(),
         })))
@@ -645,6 +649,16 @@ impl TestWindow {
         self.0.lock().supports_layer_motion = supports;
     }
 
+    #[cfg(test)]
+    pub(crate) fn layers_shown(&self) -> Vec<u64> {
+        self.0.lock().layers_shown.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn withhold_layer_drawables(&self) {
+        self.0.lock().withholds_layer_drawables = true;
+    }
+
     pub fn set_composites_visual_effects(&self, composites: bool) {
         self.0.lock().composites_visual_effects = composites;
     }
@@ -852,6 +866,10 @@ impl PlatformWindow for TestWindow {
 
     fn supports_layer_motion(&self) -> bool {
         self.0.lock().supports_layer_motion
+    }
+
+    fn moves_layer(&self, key: u64, _: Option<&crate::LayerMotion>) -> bool {
+        self.0.lock().layers_shown.contains(&key)
     }
 
     fn blurs_painted_frame(&self) -> bool {
@@ -1127,6 +1145,13 @@ impl PlatformWindow for TestWindow {
             .visual_effects
             .clone_from(&scene.visual_effect_regions);
         state.liquid_glass.clone_from(&scene.liquid_glass_regions);
+        state.layers_shown.clear();
+        if state.supports_layer_motion && !state.withholds_layer_drawables {
+            let layers = scene.composited_groups();
+            state
+                .layers_shown
+                .extend(layers.iter().map(|layer| layer.key));
+        }
         let device_size: Size<DevicePixels> =
             state.bounds.size.to_device_pixels(state.scale_factor);
         if let Some(renderer) = &mut state.renderer {

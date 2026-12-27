@@ -2738,6 +2738,7 @@ pub struct Window {
     pub(crate) image_cache_stack: Vec<AnyImageCache>,
     pub(crate) rendered_frame: Frame,
     pub(crate) next_frame: Frame,
+    sliding_layers: FxHashMap<u64, (EntityId, LayerMotion)>,
     next_hitbox_id: HitboxId,
     /// For each element being prepainted, from the outermost, the first
     /// hitbox it inserted, which holds the hitboxes inserted after it.
@@ -4157,6 +4158,7 @@ impl Window {
             focused_text_input: None,
             rendered_frame: Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone())),
             next_frame: Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone())),
+            sliding_layers: FxHashMap::default(),
             next_frame_callbacks,
             next_hitbox_id: HitboxId(0),
             hitbox_owners: HitboxOwners::default(),
@@ -5182,6 +5184,7 @@ impl Window {
     pub(crate) fn advance_scene_animations(&mut self, cx: &App) {
         let elapsed = cx.background_executor().now() - cx.synced_animation_epoch;
         self.rendered_frame.scene.advance_animations(elapsed);
+        self.advance_sliding_layers(cx.background_executor().now());
     }
 
     /// Runs all callbacks scheduled via [`Self::on_next_frame`], returning how many ran.
@@ -6750,6 +6753,7 @@ impl Window {
                 .set_native_view_input(&self.native_view_input_steps());
         }
         let submitted = crate::fast::composition::present(self);
+        self.resume_sliding_layers();
         self.note_present(submitted);
         if submitted {
             self.note_submitted();
@@ -6783,6 +6787,7 @@ impl Window {
         let submitted = self
             .platform_window
             .draw_first_frame(&self.rendered_frame.scene);
+        self.resume_sliding_layers();
         self.finish_first_presentation(submitted, started_at..Instant::now(), cx);
     }
 

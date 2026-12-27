@@ -2484,6 +2484,7 @@ impl MacWindow {
             this.link_frames_deferred_for_groups += 1;
             return false;
         }
+        this.composited_groups.keep_motions(&composited.groups);
         native_view_layout.apply_composited(&this, scene, composited.groups);
         native_views::update_background(&mut this, scene);
         native_views::scene_drawn(&mut this, scene);

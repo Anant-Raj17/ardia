@@ -1,8 +1,10 @@
 use super::*;
 use crate::{
-    Context, IntoElement, Render, SpringConfig, SpringState, Styled as _, TestAppContext, canvas,
-    rgb, size,
+    AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, RequestFrameOptions,
+    SpringConfig, SpringState, StyleRefinement, Styled as _, TestAppContext, canvas, div, rgb,
+    size,
 };
+use std::{cell::Cell, rc::Rc};
 
 const PAGE: f32 = 300.;
 const SETTLE: Duration = Duration::from_millis(300);
@@ -318,4 +320,145 @@ fn a_page_resting_outside_the_clip_slides_into_it_whole(cx: &mut TestAppContext)
         assert_eq!(shown_span(cx, slid, false), expected, "redrawn {slid:?}");
         assert_eq!(shown_span(cx, slid, true), expected, "in a layer {slid:?}");
     }
+}
+
+struct CachedPage {
+    motion: LayerMotion,
+    paints: Rc<Cell<usize>>,
+}
+
+impl Render for CachedPage {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let mut layer = layer_at(px(0.));
+        layer.motion = self.motion.clone();
+        let paints = self.paints.clone();
+        canvas(
+            |_, _, _| {},
+            move |_, _, window, cx| {
+                paints.set(paints.get() + 1);
+                let at = |left: f32, width: f32| {
+                    Bounds::new(point(px(left), px(20.)), size(px(width), px(50.)))
+                };
+                window.with_opacity(Some(0.5), true, |window| {
+                    window.paint_quad(crate::fill(at(0., 10.), rgb(0xffffff)));
+                });
+                let page = at(CLIP_LEFT, PAGE);
+                let snapshot = window.capture_scene_snapshot(page, |window| {
+                    window.paint_quad(crate::fill(page, rgb(PAGE_COLOR)));
+                });
+                window.paint_sliding_layer(&layer, &snapshot, Point::default(), page, cx);
+            },
+        )
+        .size_full()
+    }
+}
+
+struct Shell {
+    page: Entity<CachedPage>,
+    covered: bool,
+}
+
+impl Render for Shell {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let filling = StyleRefinement::default().absolute().size_full();
+        let cover = self.covered.then(|| {
+            div()
+                .absolute()
+                .top(px(30.))
+                .left(px(CLIP_LEFT + 10.))
+                .size(px(20.))
+                .bg(rgb(0x00ff00))
+        });
+        div()
+            .size_full()
+            .relative()
+            .child(self.page.clone().cached(filling))
+            .children(cover)
+    }
+}
+
+fn a_withdrawn_layer_resumes(cx: &mut TestAppContext, covers: bool) {
+    let paints = Rc::new(Cell::new(0));
+    let counted = paints.clone();
+    let window = cx.add_window(move |_, cx| Shell {
+        page: cx.new(|_| CachedPage {
+            motion: LayerMotion::Idle(PAGE),
+            paints: counted,
+        }),
+        covered: false,
+    });
+    let platform = cx.test_window(window.into());
+    platform.set_supports_layer_motion(true);
+    let present = || {
+        platform.simulate_frame_request(RequestFrameOptions {
+            require_presentation: true,
+            ..Default::default()
+        })
+    };
+    let offset = |cx: &mut TestAppContext| {
+        let shown = window.update(cx, |_, window, _| {
+            let mut groups = window.rendered_frame.scene.groups.iter();
+            let slide = groups.find_map(|group| group.slide).expect("a slide");
+            slide.offset.0 / window.scale_factor()
+        });
+        shown.unwrap()
+    };
+    let update = |cx: &mut TestAppContext, change: &dyn Fn(&mut Shell, &mut Context<Shell>)| {
+        window.update(cx, |shell, _, cx| change(shell, cx)).unwrap();
+    };
+    present();
+    present();
+    update(cx, &|shell, cx| {
+        shell.page.update(cx, |page, cx| {
+            let mut layer = layer_at(px(PAGE));
+            let now = cx.background_executor().now();
+            layer.settle(px(0.), Duration::from_secs(1), now, |elapsed| {
+                px(PAGE * (1. - elapsed.as_secs_f32()))
+            });
+            page.motion = layer.motion;
+            cx.notify();
+        })
+    });
+    present();
+    present();
+    assert_eq!(platform.layers_shown(), [1], "composited at first");
+    let composited_paints = paints.get();
+
+    cx.background_executor
+        .advance_clock(Duration::from_millis(400));
+    if !covers {
+        platform.withhold_layer_drawables();
+    }
+    update(cx, &|shell, cx| {
+        shell.covered = covers;
+        cx.notify();
+    });
+    present();
+    assert!(platform.layers_shown().is_empty(), "drawn inline");
+    assert_eq!(paints.get(), composited_paints, "from cached paint");
+    assert!((offset(cx) - 180.).abs() < 0.5, "at {}", offset(cx));
+
+    cx.background_executor
+        .advance_clock(Duration::from_millis(100));
+    present();
+    assert_eq!(paints.get(), composited_paints + 1, "the page draws again");
+    assert!((offset(cx) - 150.).abs() < 0.5, "at {}", offset(cx));
+
+    cx.background_executor.advance_clock(Duration::from_secs(1));
+    present();
+    assert_eq!(offset(cx), 0.);
+    let settled = paints.get();
+    present();
+    present();
+    assert_eq!(paints.get(), settled, "a page at rest asks for no frames");
+}
+
+#[crate::test]
+fn a_page_covered_after_its_layer_was_shown_keeps_moving(cx: &mut TestAppContext) {
+    a_withdrawn_layer_resumes(cx, true);
+}
+
+#[crate::test]
+fn a_page_whose_layer_loses_its_drawable_keeps_moving(cx: &mut TestAppContext) {
+    a_withdrawn_layer_resumes(cx, false);
 }

@@ -100,7 +100,10 @@ impl Window {
         self.platform_window.supports_layer_motion()
     }
 
-    pub fn move_sliding_layer(&self, layer: &SlidingLayer) -> bool {
+    pub fn move_sliding_layer(&mut self, layer: &SlidingLayer) -> bool {
+        if let Some((_, motion)) = self.sliding_layers.get_mut(&layer.key) {
+            *motion = layer.motion.clone();
+        }
         self.platform_window
             .moves_layer(layer.key, Some(&layer.motion))
     }
@@ -120,27 +123,54 @@ impl Window {
         let rest = moved.scale(scale);
         let slide = snapshot.slide(layer.key, rest, clip.scale(scale), offset.scale(scale));
         let widest = self.viewport_size().width.scale(scale);
-        if layer.motion.animation(now).is_some() {
-            let (key, view) = (layer.key, self.current_view());
-            crate::fast::layers::invalidate::note_animation_frame(self, view);
-            self.on_next_frame(move |window, cx| {
-                if !window.platform_window.moves_layer(key, None) {
-                    cx.notify(view);
-                }
-            });
-        }
         if self.supports_layer_motion()
             && self.fast_layers.painting.is_none()
             && let Some(slide) = slide.filter(|slide| slide.page.size.width <= widest)
             && self.next_frame.scene.try_push_sliding_layer(slide)
         {
+            let shown = (self.current_view(), layer.motion.clone());
+            self.sliding_layers.insert(layer.key, shown);
             self.move_sliding_layer(layer);
             let rest = point(rest.x - slide.page.origin.x, rest.y);
             let scene = &mut self.next_frame.scene;
             scene.replay_snapshot_translated(snapshot, rest, slide.texture());
             scene.pop_group();
         } else {
+            if layer.motion.animation(now).is_some() {
+                self.request_animation_frame();
+            }
             self.replay_scene_snapshot_translated(snapshot, moved + point(offset, px(0.)), clip);
+        }
+    }
+
+    pub(super) fn advance_sliding_layers(&mut self, now: Instant) {
+        if self.sliding_layers.is_empty() {
+            return;
+        }
+        let scale = self.scale_factor();
+        let mut shown = Vec::new();
+        for slide in self.rendered_frame.scene.slides_mut() {
+            if let Some((_, motion)) = self.sliding_layers.get(&slide.key) {
+                slide.offset = px(motion.offset(now)).scale(scale);
+                shown.push(slide.key);
+            }
+        }
+        self.sliding_layers.retain(|key, (_, motion)| {
+            if motion.animation(now).is_none() {
+                *motion = LayerMotion::Idle(motion.rest());
+            }
+            shown.contains(key)
+        });
+    }
+
+    pub(super) fn resume_sliding_layers(&self) {
+        for (key, (view, motion)) in &self.sliding_layers {
+            if matches!(motion, LayerMotion::Animating(_))
+                && !self.platform_window.moves_layer(*key, None)
+            {
+                let view = *view;
+                self.on_next_frame(move |_, cx| cx.notify(view));
+            }
         }
     }
 }

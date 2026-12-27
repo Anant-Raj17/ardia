@@ -270,6 +270,19 @@ impl Scene {
         });
     }
 
+    pub(crate) fn slides_mut(&mut self) -> impl Iterator<Item = &mut LayerSlide> {
+        let painted = self.paint_operations.iter_mut();
+        let styles = painted.filter_map(|operation| match operation {
+            PaintOperation::StartGroup(style) => style.slide.as_mut(),
+            _ => None,
+        });
+        styles.chain(
+            self.groups
+                .iter_mut()
+                .filter_map(|group| group.slide.as_mut()),
+        )
+    }
+
     pub(crate) fn try_push_sliding_layer(&mut self, slide: LayerSlide) -> bool {
         let pixels = |slide: &LayerSlide| slide.page.size.width.0 * slide.page.size.height.0;
         let mut spent = pixels(&slide);

@@ -925,6 +925,14 @@ impl CompositedHost {
         layer.motion.is_some()
     }
 
+    pub(super) fn keep_motions(&mut self, drawn: &[PreparedGroup]) {
+        for layer in &mut self.layers {
+            if !drawn.iter().any(|ready| ready.group.key == layer.key) {
+                layer.motion = None;
+            }
+        }
+    }
+
     pub(super) fn is_idle(&self) -> bool {
         self.layers.is_empty()
     }
@@ -1598,6 +1606,14 @@ mod tests {
         assert!(!composited.moves_layer(7, None));
         assert!(composited.moves_layer(7, Some(&motion)));
         assert!(composited.moves_layer(7, None));
+        composited.keep_motions(&groups);
+        assert!(composited.moves_layer(7, None));
+        composited.keep_motions(&[]);
+        assert!(
+            !composited.moves_layer(7, None),
+            "a page drawn inline redraws before its layer is withdrawn"
+        );
+        assert!(composited.moves_layer(7, Some(&motion)));
         let before = CompositedLayout {
             planned_after: 0,
             ..CompositedLayout::default()
