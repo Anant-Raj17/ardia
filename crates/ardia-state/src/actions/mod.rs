@@ -1106,7 +1106,7 @@ impl BrowserState {
         tx.settle_pins(prev, moved);
         tx.pages_into_splits(prev);
         tx.mirror_tabs(prev);
-        tx.unshare_tabs(prev);
+        tx.settle_keys(prev);
         tx.pinned_tabs_leave_live(prev);
         tx.expand_pins_on_pin(prev);
         tx.settle_containers(prev);

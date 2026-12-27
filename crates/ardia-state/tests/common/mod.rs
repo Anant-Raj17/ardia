@@ -504,7 +504,32 @@ pub fn pages_taken_from_the_front(before: &BrowserState, after: &BrowserState) -
     taken
 }
 
+fn check_keys(state: &BrowserState) {
+    let members = ardia_state::groups::pinned_group_members(&state.groups);
+    let shares_tabs = state.settings.share_tabs_across_windows;
+    let tabs = state.tabs.values().map(|t| {
+        let pinned = t.pin.is_some() || members.contains(&t.id);
+        (("tab", &t.profile_id, t.pin_key()), pinned)
+    });
+    let folders = state
+        .groups
+        .values()
+        .map(|g| (("group", &g.profile_id, g.pin_key()), g.pinned));
+    let mut holders: HashMap<_, Vec<bool>> = HashMap::new();
+    for (key, pinned) in tabs.chain(folders) {
+        holders.entry(key).or_default().push(pinned);
+    }
+    for (key, pinned) in holders {
+        let copies = pinned.iter().all(|p| *p) || (shares_tabs && !pinned.contains(&true));
+        assert!(
+            pinned.len() < 2 || copies,
+            "different entries share a key: {key:?}, pinned {pinned:?}"
+        );
+    }
+}
+
 pub fn check_invariants(state: &BrowserState) {
+    check_keys(state);
     let mut placed: HashSet<&TabId> = HashSet::new();
     for (id, w) in state.windows.iter() {
         assert_eq!(&w.id, id);

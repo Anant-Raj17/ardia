@@ -80,6 +80,7 @@ mod shared_split_copies;
 mod shared_tab_close;
 mod shared_tab_moves;
 mod shared_tabs;
+mod shared_keys;
 mod shared_ungroup;
 mod sharing_keeps_pages;
 mod shown_counts;

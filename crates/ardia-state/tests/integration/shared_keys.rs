@@ -1,0 +1,204 @@
+use crate::common::{World, check_invariants};
+use ardia_state::actions::{Action, GroupPatch, ProfilePatch};
+use ardia_state::ids::{GroupId, ProfileId, TabId, WindowId};
+use ardia_state::model::{Orientation, TabPin};
+use std::collections::BTreeSet;
+
+const MAIL: &str = "https://mail.example/";
+
+struct TwoWindows {
+    w: World,
+    windows: [WindowId; 2],
+    pages: [TabId; 2],
+    folders: Option<[GroupId; 2]>,
+}
+
+fn activate(w: &mut World, tab: &TabId) {
+    w.act(Action::ActivateTab { tab: tab.clone() });
+}
+
+fn in_two_windows(in_folder: bool) -> TwoWindows {
+    let mut w = World::new();
+    let first = w.open();
+    let mail = w.open_tab(&first, MAIL);
+    if in_folder {
+        let made = w.act(Action::CreateGroup {
+            tabs: vec![mail.clone()],
+            name: "Work".into(),
+        });
+        let patch = GroupPatch {
+            pinned: Some(true),
+            ..GroupPatch::default()
+        };
+        let group = made.group.expect("a folder");
+        w.act(Action::UpdateGroup { group, patch });
+    } else {
+        w.set_pin(&mail, Some(TabPin::Row));
+    }
+    let second = w.open();
+    let of = |w: &World, window: &WindowId| {
+        let mut tabs = w.state.tabs.values();
+        let copy = tabs.find(|t| t.window_id == *window && t.pin_key() == mail.as_str());
+        copy.expect("the pin is in both windows").id.clone()
+    };
+    let pages = [of(&w, &first), of(&w, &second)];
+    for page in &pages {
+        activate(&mut w, page);
+    }
+    let pages = [of(&w, &first), of(&w, &second)];
+    let folder = |window: &WindowId| {
+        let mut groups = w.state.groups.values();
+        groups
+            .find(|g| g.window_id == *window)
+            .map(|g| g.id.clone())
+    };
+    let folders = folder(&first).zip(folder(&second)).map(|(a, b)| [a, b]);
+    assert_eq!(folders.is_some(), in_folder);
+    TwoWindows {
+        w,
+        windows: [first, second],
+        pages,
+        folders,
+    }
+}
+
+impl TwoWindows {
+    fn keys(&self) -> [&str; 2] {
+        let key = |id: &TabId| self.w.state.tabs[id].pin_key();
+        [key(&self.pages[0]), key(&self.pages[1])]
+    }
+
+    fn are_apart(&self, case: &str) {
+        let [a, b] = self.keys();
+        assert_ne!(a, b, "{case}");
+        check_invariants(&self.w.state);
+    }
+}
+
+#[test]
+fn unpinning_in_either_window_leaves_the_same_two_keys() {
+    let mut left = Vec::new();
+    for from in [0, 1] {
+        let mut t = in_two_windows(false);
+        let page = t.pages[from].clone();
+        t.w.set_pin(&page, None);
+        t.are_apart(&format!("window {from}"));
+        left.push(t.keys().map(str::to_owned));
+    }
+    assert_eq!(left[0], left[1]);
+}
+
+#[test]
+fn a_page_that_leaves_its_folder_in_either_window_has_a_key_of_its_own() {
+    for from in [0, 1] {
+        for way in ["ungroup", "unpin", "leave", "split"] {
+            let case = format!("{way} in window {from}");
+            let mut t = in_two_windows(true);
+            let group = t.folders.clone().expect("folders")[from].clone();
+            let page = t.pages[from].clone();
+            let action = match way {
+                "ungroup" => Action::Ungroup { group },
+                "unpin" => Action::UpdateGroup {
+                    group,
+                    patch: GroupPatch {
+                        pinned: Some(false),
+                        ..GroupPatch::default()
+                    },
+                },
+                "leave" => Action::RemoveFromGroups { tabs: vec![page] },
+                _ => {
+                    let window = t.windows[from].clone();
+                    let other = t.w.open_tab(&window, "https://other.example/");
+                    Action::SplitTabs {
+                        tabs: vec![other, page],
+                        orientation: Orientation::Horizontal,
+                    }
+                }
+            };
+            t.w.act(action);
+            check_invariants(&t.w.state);
+            if way != "split" {
+                t.are_apart(&case);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_page_that_comes_back_from_another_profile_leaves_the_key_to_the_page_that_stayed() {
+    for in_folder in [false, true] {
+        for from in [0, 1] {
+            let case = format!("in a folder {in_folder}, window {from}");
+            let mut t = in_two_windows(in_folder);
+            let home = t.w.default_profile();
+            let work = t.w.create_profile("Work");
+            let stays = t.pages[1 - from].clone();
+            let go = |t: &mut TwoWindows, profile: &ProfileId| {
+                t.w.act(Action::MoveTabsToProfile {
+                    tabs: vec![t.pages[from].clone()],
+                    profile: profile.clone(),
+                    before: None,
+                    background: false,
+                });
+                check_invariants(&t.w.state);
+            };
+            go(&mut t, &work);
+            let was = t.w.state.tabs[&stays].pin_key().to_owned();
+            go(&mut t, &home);
+            let now = t.w.state.tabs.get(&stays).map(|t| t.pin_key());
+            assert!(now.is_none_or(|key| key == was), "{case}: {now:?}, {was}");
+        }
+    }
+}
+
+#[test]
+fn a_shared_top_app_keeps_its_key_when_it_moves_next_to_a_page_with_it() {
+    let mut t = in_two_windows(false);
+    let home = t.w.default_profile();
+    let work = t.w.create_profile("Work");
+    let [moves, stays] = t.pages.clone();
+    let go = |w: &mut World, profile: &ProfileId| {
+        w.act(Action::MoveTabsToProfile {
+            tabs: vec![moves.clone()],
+            profile: profile.clone(),
+            before: None,
+            background: false,
+        });
+        check_invariants(&w.state);
+    };
+    go(&mut t.w, &work);
+    t.w.set_pin(&moves, Some(TabPin::TILE));
+    let key = t.w.state.tabs[&moves].pin_key().to_owned();
+    assert_eq!(t.w.state.tabs[&stays].pin_key(), key);
+    t.w.act(Action::ShareProfileData {
+        profile: work.clone(),
+        with: home.clone(),
+    });
+    for profile in [work, home] {
+        let patch = ProfilePatch {
+            share_top_apps: Some(true),
+            ..ProfilePatch::default()
+        };
+        t.w.act(Action::UpdateProfile { profile, patch });
+        check_invariants(&t.w.state);
+    }
+    let tiles = t.w.state.tabs.values().filter(|t| t.is_pinned());
+    let keys: BTreeSet<&str> = tiles.map(|t| t.pin_key()).collect();
+    assert_eq!(keys, BTreeSet::from([key.as_str()]));
+    assert!(!t.w.state.tabs[&stays].is_pinned());
+}
+
+#[test]
+fn copies_of_one_pin_keep_sharing_their_key() {
+    for in_folder in [false, true] {
+        let mut t = in_two_windows(in_folder);
+        let [a, b] = t.keys();
+        assert_eq!(a, b);
+        let window = t.windows[1].clone();
+        t.w.open_tab(&window, "https://other.example/");
+        t.w.open();
+        let [a, b] = t.keys();
+        assert_eq!(a, b);
+        check_invariants(&t.w.state);
+    }
+}
