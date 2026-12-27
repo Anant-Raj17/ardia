@@ -1,6 +1,8 @@
+use std::sync::mpsc::channel;
 use std::time::Instant;
 
 use super::*;
+use crate::persistence::pause_next_admitted_rename_in;
 
 const COPY: &str = "session-backup-1.json";
 
@@ -21,6 +23,57 @@ fn close(opened: &Opened) {
             .store
             .shutdown_by(Instant::now() + Duration::from_secs(20))
     );
+}
+
+fn crash(opened: &Opened) {
+    assert!(opened.store.abandon_unsaved(Duration::from_secs(20)));
+}
+
+#[test]
+fn a_start_from_a_copy_waits_until_the_copy_is_saved() {
+    let (_folder, dir) = data_dir();
+    put_a_copy(&dir);
+    let (reached, resume) = pause_next_admitted_rename_in(dir.root());
+    let (tell, started) = channel();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let opened = opened(&dir, SETTLED);
+            tell.send(dir.exists(SESSION)).unwrap();
+            crash(&opened);
+        });
+        reached.recv_timeout(Duration::from_secs(20)).unwrap();
+        let early = started.recv_timeout(Duration::from_millis(300));
+        resume.send(()).unwrap();
+        assert!(early.is_err(), "the start didn't wait");
+        assert!(started.recv_timeout(Duration::from_secs(20)).unwrap());
+    });
+}
+
+#[test]
+fn a_copy_opens_even_if_saving_it_gets_stuck() {
+    let (_folder, dir) = data_dir();
+    put_a_copy(&dir);
+    let (reached, resume) = pause_next_admitted_rename_in(dir.root());
+    let opened = opened(&dir, SETTLED);
+    let stuck = reached.recv_timeout(Duration::from_secs(20)).is_ok();
+    let saved_early = dir.exists(SESSION);
+    drop(resume);
+    assert!(stuck && !saved_early);
+    assert!(from_a_copy(&opened));
+    assert!(!opened.store.snapshot().tabs.is_empty());
+    close(&opened);
+    assert!(dir.exists(SESSION));
+}
+
+#[test]
+fn a_copy_that_cant_be_saved_still_opens() {
+    let (_folder, dir) = data_dir();
+    put_a_copy(&dir);
+    assert!(dir.fence().close(Duration::from_secs(1)));
+    let opened = opened(&dir, SETTLED);
+    assert!(from_a_copy(&opened));
+    assert!(!opened.store.snapshot().tabs.is_empty());
+    assert!(!dir.exists(SESSION));
 }
 
 #[test]
@@ -113,6 +166,24 @@ fn an_old_set_aside_session_comes_back_when_no_copy_can_be_used() {
 }
 
 #[test]
+fn a_copy_dated_in_the_future_doesnt_hide_the_good_ones() {
+    for note in [UNFINISHED, JUST_SET_ASIDE] {
+        let (_folder, dir) = data_dir();
+        put_a_copy(&dir);
+        let in_an_hour = now_ms() + 3_600_000;
+        let copy = format!("{{\"backupAt\":{in_an_hour},\"session\":{SAVED}}}");
+        dir.write_atomic("session-backup-2.json", copy.as_bytes())
+            .unwrap();
+        put_an_old_session_aside(&dir);
+        let opened = opened(&dir, note);
+        let SessionSource::Backup { name, .. } = &opened.report.source else {
+            panic!("{note:?}: {:?}", opened.report.source);
+        };
+        assert_eq!(name, "session-backup-2.json", "{note:?}: written last");
+    }
+}
+
+#[test]
 fn a_copy_dated_in_the_future_never_beats_what_the_guard_took() {
     let (_folder, dir) = data_dir();
     let in_an_hour = now_ms() + 3_600_000;
@@ -148,7 +219,7 @@ fn starts_until_one_is_empty(unfinished_before: u32, old_one_aside: bool) -> Vec
         let opened = opened(&dir, note);
         let empty = opened.store.snapshot().tabs.is_empty();
         starts.push(opened.report.source.clone());
-        close(&opened);
+        crash(&opened);
         if empty {
             break;
         }
