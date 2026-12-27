@@ -161,8 +161,13 @@ class DesktopHostParityTests(unittest.TestCase):
     def test_a_place_an_extension_asks_for_leaves_out_the_invisible_border(self):
         frame = body(self.win_host, r'gfx::Rect Host::AppFrame\(')
         self.assertLess(frame.index('DIPToScreenRect(nullptr, bounds)'), frame.index('InsideBorder('))
-        self.assertIn('!::IsIconic(window) && !::IsZoomed(window)', frame)
-        self.assertRegex(frame, r'ScaleToRoundedRect\(place, 1\.0f / scale\)')
+        self.assertIn('MonitorFromRect(&asked, MONITOR_DEFAULTTONEAREST)', frame)
+        self.assertEqual(re.findall(r'GetSystemMetricsForMonitor\(monitor, (\w+)\)', frame),
+                         ['SM_CXPADDEDBORDER', 'SM_CXSIZEFRAME', 'SM_CYSIZEFRAME'])
+        self.assertRegex(frame, r'place\.height\(\)\}, 2 \* side, bottom\)')
+        for open_window in ('attached_windows_', 'GetWindowRect', 'GetClientRect'):
+            self.assertNotIn(open_window, frame)
+        self.assertRegex(frame, r'ScaleToRoundedRect\([^;]*1\.0f / scale\)')
 
     def test_the_extension_windows_patch_is_live_on_every_system_that_applies_it(self):
         accepted = (HERE / 'accepted-patches.txt').read_text().split()

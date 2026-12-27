@@ -15,6 +15,7 @@ use ardia_state::model::{PageEngine, PageKind};
 use ardia_state::windows::{BrowserWindow, WindowKind};
 use ardia_state::{BrowserState, ProfileId, TabId, WindowId};
 use ardia_ui::UtilityWindowKind;
+use ardia_ui::host::Opening;
 use serde_json::{Value, json};
 
 use crate::coordinator::{AppCoordinator, Applied, HostedWindow, ShellEffect};
@@ -640,7 +641,18 @@ impl AppCoordinator {
     }
 
     pub(crate) fn keep_exact_place(&self, window: &WindowId) {
-        self.bridge.lock().placed_windows.insert(window.clone());
+        self.bridge.lock().exact_places.insert(window.clone());
+    }
+
+    pub(crate) fn opening_of(&self, window: &WindowId) -> Opening {
+        let first = self.opens_for_the_first_time(window);
+        if self.bridge.lock().exact_places.remove(window) {
+            Opening::ExactPlace
+        } else if first {
+            Opening::New
+        } else {
+            Opening::Restored
+        }
     }
 
     pub(crate) fn request_gpui_window(
@@ -2990,6 +3002,7 @@ impl AppCoordinator {
         bridge.app_windows.remove(window);
         bridge.engine_made.remove(window);
         bridge.placed_windows.remove(window);
+        bridge.exact_places.remove(window);
         bridge.toolbar_snapshots.remove(window);
         bridge.snapshots_pending.remove(window);
         bridge.pin_dialogs.remove(window);

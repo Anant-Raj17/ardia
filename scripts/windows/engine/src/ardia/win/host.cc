@@ -2501,25 +2501,23 @@ gfx::Rect Host::WindowBounds(uint64_t app_window, const gfx::Size&) const {
 }
 
 gfx::Rect Host::AppFrame(const gfx::Rect& bounds) const {
-  gfx::Rect place =
-      display::win::GetScreenWin()->DIPToScreenRect(nullptr, bounds);
-  for (HWND window : attached_windows_) {
-    RECT outer;
-    RECT client;
-    if (!::IsIconic(window) && !::IsZoomed(window) &&
-        ::GetWindowRect(window, &outer) && ::GetClientRect(window, &client)) {
-      const auto inside = ardia::desktop_extension_windows::InsideBorder(
-          {place.x(), place.y(), place.width(), place.height()},
-          (outer.right - outer.left) - (client.right - client.left),
-          (outer.bottom - outer.top) - (client.bottom - client.top));
-      place = gfx::Rect(inside.x, inside.y, inside.width, inside.height);
-      break;
-    }
-  }
+  const auto* screen = display::win::GetScreenWin();
+  const gfx::Rect place = screen->DIPToScreenRect(nullptr, bounds);
+  const RECT asked = place.ToRECT();
+  HMONITOR monitor = ::MonitorFromRect(&asked, MONITOR_DEFAULTTONEAREST);
+  const int padding =
+      screen->GetSystemMetricsForMonitor(monitor, SM_CXPADDEDBORDER);
+  const int side =
+      screen->GetSystemMetricsForMonitor(monitor, SM_CXSIZEFRAME) + padding;
+  const int bottom =
+      screen->GetSystemMetricsForMonitor(monitor, SM_CYSIZEFRAME) + padding;
+  const auto inside = ardia::desktop_extension_windows::InsideBorder(
+      {place.x(), place.y(), place.width(), place.height()}, 2 * side, bottom);
   const float scale = display::Screen::Get()
                           ->GetDisplayMatching(bounds)
                           .device_scale_factor();
-  return gfx::ScaleToRoundedRect(place, 1.0f / scale);
+  return gfx::ScaleToRoundedRect(
+      gfx::Rect(inside.x, inside.y, inside.width, inside.height), 1.0f / scale);
 }
 
 uint64_t Host::WindowWithFocus() const {

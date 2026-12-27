@@ -7,9 +7,9 @@ use crate::extension_windows::tests::{
 };
 use ardia_engine::mock::MockCall;
 use ardia_engine::{
-    BrowserEngine, EngineBackend, EngineEvent, MockBrowserEngine, TabOffer, WindowCommand,
+    BrowserEngine, EngineBackend, EngineEvent, MockBrowserEngine, Rect, TabOffer, WindowCommand,
 };
-use ardia_state::model::TabPin;
+use ardia_state::model::{Frame, TabPin};
 
 fn world(presents: bool) -> (Arc<AppCoordinator>, Arc<MockBrowserEngine>, WindowId) {
     world_on(presents, EngineBackend::Mock)
@@ -642,9 +642,9 @@ fn a_new_window_opens_at_the_bounds_an_extension_asked_for() {
                 "{from}"
             );
             assert_eq!(
-                app.opens_for_the_first_time(&made),
-                bounds.is_none(),
-                "{from}: a window with a place of its own never steps aside"
+                app.opening_of(&made) == ardia_ui::host::Opening::ExactPlace,
+                bounds.is_some(),
+                "{from}: only a window with a place of its own keeps it exactly"
             );
         }
     }
