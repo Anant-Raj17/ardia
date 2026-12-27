@@ -212,8 +212,7 @@ impl Manager {
         if let Some(watcher) = watcher {
             let watcher = ManuallyDrop::new(watcher);
             stops.stop_on_a_thread("ardia-plugins-v3-unwatch", move || {
-                ManuallyDrop::into_inner(watcher).stop();
-                true
+                ManuallyDrop::into_inner(watcher).stop()
             });
         }
         let serial = self.lifecycle.try_lock_until(deadline);

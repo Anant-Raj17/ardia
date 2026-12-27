@@ -579,16 +579,16 @@ impl HotReloader {
         self.workers.lock().take().map(|(_, ends)| ends)
     }
 
-    pub fn stop(&self) {
+    pub fn stop(&self) -> bool {
         self.reload_nothing_more();
-        if let Some(watcher) = self.watcher.lock().take() {
-            watcher.stop();
-        }
+        let watcher = self.watcher.lock().take();
+        let ended = watcher.is_none_or(|watcher| watcher.stop());
         let mut state = self.state.lock();
         state.watched.clear();
         state.queue.clear();
         state.baselines.clear();
         state.settle = Settle::new(QUIET, LONGEST_WAIT);
         state.armed = false;
+        ended
     }
 }

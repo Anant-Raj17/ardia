@@ -16,6 +16,10 @@ test("every part that can write to the data folder at quit counts until it has e
   assert.match(extras, /scripts\.stop_for_quit\(&mut stops\)/, "the user script worker");
   assert.match(extras, /stops\.ended_by\(deadline\)/, "and both are waited for until the quit's deadline");
   assert.match(bodyOf("config_theme.rs", "stop"), /\.stop_for_quit\(stops\)/);
+  for (const [path, name] of [["config_theme/watching.rs", "stop_for_quit"], ["plugins/v3/manager_ops.rs", "close_by"], ["plugins/v3/manager_safe.rs", "stop_hot_reload"]]) {
+    assert.doesNotMatch(bodyOf(path, name), /\.stop\(\);\s*true/, `${path}: a watcher's stop can give up on a handler that still runs, so pass its answer on`);
+  }
+  assert.match(bodyOf("folder_watch/stopping.rs", "stop_by"), /finished\.recv_timeout\(left\) == Ok\(true\)/, "an answer isn't enough: the watcher has to say its handler ended");
   const plugins = bodyOf("plugins/v3/manager_ops.rs", "shutdown_by");
   assert.match(plugins, /updates\.by\(deadline\) && self\.journal\.finish_by\(deadline\)/, "the journal is saved again after the last update on its way");
   assert.match(plugins, /self\.close_by\(deadline\);[\s\S]*scans\.by\(deadline\)/, "a hot reload can wait for the lifecycle lock, so its scan is waited for after close_by let go of it");

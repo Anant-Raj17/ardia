@@ -305,8 +305,7 @@ impl Manager {
         let scans = hot.start_no_more_workers();
         let hot = ManuallyDrop::new(hot);
         stops.stop_on_a_thread("ardia-plugins-v3-hot-stop", move || {
-            ManuallyDrop::into_inner(hot).stop();
-            true
+            ManuallyDrop::into_inner(hot).stop()
         });
         scans
     }

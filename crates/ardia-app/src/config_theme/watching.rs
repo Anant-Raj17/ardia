@@ -98,8 +98,7 @@ impl ConfigTheme {
         if let Some(watcher) = self.stop_watching() {
             let watcher = ManuallyDrop::new(watcher);
             stops.stop_on_a_thread("ardia-theme-unwatch", move || {
-                ManuallyDrop::into_inner(watcher).stop();
-                true
+                ManuallyDrop::into_inner(watcher).stop()
             });
         }
     }
