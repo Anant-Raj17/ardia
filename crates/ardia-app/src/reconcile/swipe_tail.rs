@@ -13,6 +13,7 @@ const LOOK_AGAIN: Duration = Duration::from_millis(32);
 
 #[derive(Debug)]
 struct Held {
+    generation: u64,
     window: WindowId,
     until: Instant,
 }
@@ -20,19 +21,28 @@ struct Held {
 #[derive(Debug, Default)]
 pub(crate) struct SwipeTail {
     held: Option<Held>,
+    generation: u64,
 }
 
 impl SwipeTail {
-    fn hold(&mut self, window: WindowId, now: Instant) -> bool {
+    fn hold(&mut self, window: WindowId, now: Instant) -> Option<u64> {
         if let Some(held) = &mut self.held {
             held.window = window;
-            return false;
+            return None;
         }
+        self.generation += 1;
         self.held = Some(Held {
+            generation: self.generation,
             window,
             until: now + LONGEST_HOLD,
         });
-        true
+        Some(self.generation)
+    }
+
+    fn is_held(&self, generation: u64) -> bool {
+        self.held
+            .as_ref()
+            .is_some_and(|held| held.generation == generation)
     }
 
     fn waits(&self, now: Instant, swiping: impl FnOnce(&WindowId) -> bool) -> bool {
@@ -63,9 +73,9 @@ impl AppCoordinator {
     pub(crate) fn reconcile_for_swipe(&self, window: WindowId) {
         let fresh = self.bridge.lock().swipe_tail.hold(window, self.clock_now());
         self.reconcile_in(false);
-        if !fresh {
+        let Some(generation) = fresh else {
             return;
-        }
+        };
         let clock = self.clock();
         let me = self.weak();
         self.spawn(async move {
@@ -74,6 +84,9 @@ impl AppCoordinator {
                 let Some(app) = me.upgrade() else {
                     return;
                 };
+                if !app.bridge.lock().swipe_tail.is_held(generation) {
+                    return;
+                }
                 if slept.is_err() || !app.swipe_tail_waits() {
                     app.finish_swipe_tail();
                     return;
@@ -141,16 +154,15 @@ mod tests {
             let mut now = start;
             let mut swiping = [false; 2];
             let mut held_since = None;
+            let mut timers = Vec::new();
             for _ in 0..STEPS {
                 match code % 6 {
                     event @ (0 | 1) => {
                         let which = event as usize;
                         swiping[which] = true;
-                        assert_eq!(
-                            tail.hold(windows[which].clone(), now),
-                            held_since.is_none(),
-                            "one timer runs for each hold"
-                        );
+                        let timer = tail.hold(windows[which].clone(), now);
+                        assert_eq!(timer.is_some(), held_since.is_none());
+                        timers.extend(timer);
                         held_since.get_or_insert(now);
                     }
                     2 => swiping[0] = false,
@@ -161,6 +173,11 @@ mod tests {
                     }
                 }
                 code /= 6;
+                assert_eq!(
+                    timers.iter().filter(|timer| tail.is_held(**timer)).count(),
+                    usize::from(held_since.is_some()),
+                    "each hold keeps only the timer it started"
+                );
                 let waits = tail.waits(now, |window| swiping[usize::from(*window == windows[1])]);
                 if waits {
                     let since = held_since.expect("only held work waits");
@@ -394,6 +411,27 @@ mod tests {
         assert_eq!(state.tab(opened.as_str()).unwrap().profile_id, swiped.work);
         assert!(swiped.hidden_zoomed());
         assert!(!swiped.world.app.release_swipe_tail());
+    }
+
+    #[test]
+    fn a_timer_ends_with_its_own_hold_even_when_a_new_swipe_holds_again() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let swiped = Swiped::new();
+        swiped.slide();
+        swiped.switch();
+        let app = &swiped.world.app;
+        let one_timer = app.poll_parked();
+        for _ in 0..3 {
+            assert!(app.release_swipe_tail());
+            app.reconcile_for_swipe(swiped.window.clone());
+        }
+        assert_eq!(app.poll_parked(), one_timer + 3, "none has woken yet");
+        swiped.at(LOOK_AGAIN);
+        assert_eq!(app.poll_parked(), one_timer);
+        assert!(app.swipe_tail_waits(), "the newest hold still waits");
+        swiped.at(Duration::from_secs(1));
+        assert_eq!(app.poll_parked(), one_timer - 1);
+        assert!(swiped.hidden_zoomed());
     }
 
     #[test]

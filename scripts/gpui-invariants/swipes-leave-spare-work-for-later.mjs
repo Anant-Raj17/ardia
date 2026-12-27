@@ -9,7 +9,7 @@ test("a moving window never draws over a finished frame that is about to show (#
   const draws = [...production(read(`${mac}/gesture_present.rs`)).matchAll(/(?<!fn )\bdraw\(window_state,/g)];
   assert.equal(draws.length, 2, "only present_for and a live resize draw");
   const present = bodyOf(`${mac}/gesture_present.rs`, "present_for");
-  assert.match(present, /turn_for\(asker, frame_presents_this_turn\(&lock\)\)/);
+  assert.match(present, /turn_for\(asker, lock\.deferred_presents\.has_ready\(\)\)/, "a frame the GPU finished counts before the main queue hears of it");
   assert.match(present, /Turn::Now => draw\(window_state, metal_frames\),\s*Turn::AfterCommit => schedule_immediate\(window_state, metal_frames\)/);
   assert.match(present, /schedule_tick\(window_state, metal_frames\);\s*\}$/, "a frame that waits is still asked for again");
   assert.match(bodyOf(`${mac}/gesture_present.rs`, "present_if_due"), /Asker::BeforeCommit/, "its callers run just before Core Animation commits, so drawing there keeps the finished frame off the screen for a whole draw");

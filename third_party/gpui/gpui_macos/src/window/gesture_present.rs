@@ -118,20 +118,12 @@ enum Turn {
     AfterFinishedFrame,
 }
 
-fn turn_for(asker: Asker, frame_presents_this_turn: bool) -> Turn {
+fn turn_for(asker: Asker, finished_frame_waits: bool) -> Turn {
     match asker {
         Asker::BeforeCommit => Turn::AfterCommit,
-        Asker::Motion if frame_presents_this_turn => Turn::AfterFinishedFrame,
+        Asker::Motion if finished_frame_waits => Turn::AfterFinishedFrame,
         Asker::Motion | Asker::Key => Turn::Now,
     }
-}
-
-fn frame_presents_this_turn(state: &MacWindowState) -> bool {
-    !state.deferred_presents.is_empty()
-        && state
-            .deferred_present_delivery
-            .as_ref()
-            .is_some_and(|delivery| delivery.is_observing_commit())
 }
 
 pub(super) fn present_if_due(
@@ -155,7 +147,7 @@ fn present_for(
             lock.exit_gesture_mode();
             return;
         }
-        turn_for(asker, frame_presents_this_turn(&lock))
+        turn_for(asker, lock.deferred_presents.has_ready())
     };
     if !layout_writes::in_layout_or_display_callback() && metal_frames.gesture_frame_due() {
         match turn {
@@ -398,6 +390,7 @@ mod tests {
     struct SwipedWindow {
         queue: DeferredPresents<GpuFrame, Contents>,
         with_gpu: VecDeque<Rc<Cell<bool>>>,
+        notified: bool,
         observing_commit: bool,
         uncommitted: Option<usize>,
         after_commit: bool,
@@ -409,12 +402,12 @@ mod tests {
     }
 
     impl SwipedWindow {
-        fn present(&mut self, asker: Asker, turn: impl Fn(Asker, bool) -> Turn) {
-            let finished = self.observing_commit && !self.queue.is_empty();
+        fn present(&mut self, asker: Asker, turn: impl Fn(Asker, bool, bool) -> Turn) {
+            let finished = self.queue.has_ready();
             if !self.wanted {
                 return;
             }
-            match turn(asker, finished) {
+            match turn(asker, finished, self.observing_commit) {
                 Turn::Now if self.queue.len() < 2 => {}
                 Turn::AfterCommit => {
                     self.after_commit = true;
@@ -434,11 +427,15 @@ mod tests {
         fn gpu_finishes(&mut self) {
             if let Some(ready) = self.with_gpu.pop_front() {
                 ready.set(true);
-                self.observing_commit = true;
+                self.notified = true;
             }
         }
 
-        fn run_loop_waits(&mut self, turn: impl Fn(Asker, bool) -> Turn) {
+        fn main_queue_hears(&mut self) {
+            self.observing_commit |= std::mem::take(&mut self.notified);
+        }
+
+        fn run_loop_waits(&mut self, turn: impl Fn(Asker, bool, bool) -> Turn) {
             if std::mem::take(&mut self.observing_commit)
                 && let Some((_, Contents(frames))) = self.queue.take_ready()
             {
@@ -451,19 +448,21 @@ mod tests {
             }
         }
 
-        fn run(mut code: u32, steps: u32, turn: impl Fn(Asker, bool) -> Turn) -> Self {
+        fn run(mut code: u32, steps: u32, turn: impl Fn(Asker, bool, bool) -> Turn) -> Self {
             let mut window = Self::default();
             for _ in 0..steps {
-                match code % 4 {
+                match code % 5 {
                     0 => window.wanted = true,
                     1 => window.present(Asker::Motion, &turn),
                     2 => window.gpu_finishes(),
+                    3 => window.main_queue_hears(),
                     _ => window.run_loop_waits(&turn),
                 }
-                code /= 4;
+                code /= 5;
             }
             for _ in 0..4 {
                 window.gpu_finishes();
+                window.main_queue_hears();
                 window.run_loop_waits(&turn);
                 window.present(Asker::Motion, &turn);
             }
@@ -473,10 +472,10 @@ mod tests {
 
     #[test]
     fn a_finished_frame_is_on_screen_before_motion_draws_the_next_one() {
-        const STEPS: u32 = 8;
-        let (mut over_finished, mut before_commit) = (0, 0);
-        for code in 0..4u32.pow(STEPS) {
-            let window = SwipedWindow::run(code, STEPS, turn_for);
+        const STEPS: u32 = 7;
+        let (mut over_finished, mut before_commit, mut before_the_main_queue_hears) = (0, 0, 0);
+        for code in 0..5u32.pow(STEPS) {
+            let window = SwipedWindow::run(code, STEPS, |asker, ready, _| turn_for(asker, ready));
             assert_eq!(window.draws_over_finished, 0, "sequence {code}");
             assert_eq!(window.draws_before_commit, 0, "sequence {code}");
             assert!(!window.wanted, "sequence {code} left a frame undrawn");
@@ -484,13 +483,21 @@ mod tests {
                 window.shown, window.drawn,
                 "sequence {code} never showed its newest frame"
             );
-            let unguarded = SwipedWindow::run(code, STEPS, |_, _| Turn::Now);
+            let unguarded = SwipedWindow::run(code, STEPS, |_, _, _| Turn::Now);
             over_finished += unguarded.draws_over_finished;
             before_commit += unguarded.draws_before_commit;
+            before_the_main_queue_hears += SwipedWindow::run(code, STEPS, |asker, _, observing| {
+                turn_for(asker, observing)
+            })
+            .draws_over_finished;
         }
         assert!(
             over_finished > 0 && before_commit > 0,
             "drawing at once does both"
+        );
+        assert!(
+            before_the_main_queue_hears > 0,
+            "waiting only for the commit observer misses a frame the GPU just finished"
         );
     }
 
