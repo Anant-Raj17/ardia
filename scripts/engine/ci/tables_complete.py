@@ -9,16 +9,22 @@ fresh engine-<key12>/windows-engine-<key12> release was expected. Each one must 
 outputs, and every row (fresh or reused) must name the SHA-256 its <asset>.published.json marker records on the
 release the row names.
 
-Exit 0 (every built platform produced a row and every row is SHA-verified) lets commit-tables open the PR. Exit 3
-(a built platform produced no row, e.g. its builder was cancelled by post-job concurrency, or its release has no
-finished publish yet) defers: the run opens nothing and a later complete run or a re-run does it, so the tables never
-advance one platform while another is left on a stale key. Exit 1 (a row names the wrong release tag for its key, or a
-SHA-256 that its published.json doesn't record) fails loudly: the tables would be inconsistent and a maintainer looks.
+A built platform can still finish without a row: a concurrent run can merge its key into main and publish it, so this
+run's locked recheck finds nothing to do. That platform isn't stale, so when its current engine key is already pinned
+on main (the committed prebuilt table or prebuilt.json already resolves it) a missing row does not defer the others.
+
+Exit 0 (every built platform produced a row or is already pinned, and every row is SHA-verified) lets commit-tables
+open the PR. Exit 3 (a built platform produced no row and isn't pinned on main, e.g. its builder was cancelled by
+post-job concurrency, or its release has no finished publish yet) defers: the run opens nothing and a later complete
+run or a re-run does it, so the tables never advance one platform while another is left on a stale key. Exit 1 (a row
+names the wrong release tag for its key, or a SHA-256 that its published.json doesn't record) fails loudly: the tables
+would be inconsistent and a maintainer looks.
 """
 
 import argparse
 import json
 import os
+import pathlib
 import re
 import subprocess
 import sys
@@ -33,6 +39,15 @@ ASSETS = {
     "win-x64": ("windows-engine", "ardia-chromium-win-x64.zip"),
     "win-arm64": ("windows-engine", "ardia-chromium-win-arm64.zip"),
 }
+FAMILIES = {"mac-arm64": "macos", "mac-x64": "macos", "linux-x64": "linux",
+            "linux-arm64": "linux", "win-x64": "win", "win-arm64": "win"}
+TABLES = {
+    "mac-arm64": "packages/ardiacore/prebuilt-engines.tsv",
+    "mac-x64": "packages/ardiacore/prebuilt-engines-mac-x64.tsv",
+    "linux-x64": "packages/ardiacore/prebuilt-engines-linux.tsv",
+    "linux-arm64": "packages/ardiacore/prebuilt-engines-linux-arm64.tsv",
+}
+WINDOWS_PIN = "scripts/windows/engine/prebuilt.json"
 
 
 def fail(message):
@@ -87,6 +102,28 @@ class Releases:
         return recorded
 
 
+class Checkout:
+    def __init__(self, root):
+        self.root = pathlib.Path(root)
+        self.keys = {}
+
+    def engine_key(self, family):
+        if family not in self.keys:
+            done = subprocess.run([str(self.root / "engine/engine-key.sh"), "--platform", family],
+                                  cwd=self.root, capture_output=True, text=True)
+            if done.returncode != 0:
+                fail(f"could not compute main's {family} engine key: {(done.stderr or '').strip()[:240]}")
+            self.keys[family] = done.stdout.strip()
+        return self.keys[family]
+
+    def pinned(self, platform):
+        key = self.engine_key(FAMILIES[platform])
+        if platform in TABLES:
+            text = (self.root / TABLES[platform]).read_text()
+            return any(line.split("\t", 1)[0] == key for line in text.splitlines() if line and line[0] != "#")
+        return json.loads((self.root / WINDOWS_PIN).read_text()).get("key") == key
+
+
 def parse_rows(rows_json):
     rows = {}
     data = json.loads(rows_json)
@@ -105,6 +142,7 @@ def main():
     parser.add_argument("--rows-json", required=True)
     parser.add_argument("--wanted", action="append", default=[])
     parser.add_argument("--repo", default=None)
+    parser.add_argument("--checkout", default=None)
     args = parser.parse_args()
 
     repo = args.repo or os.environ.get("GITHUB_REPOSITORY", "ardia-browser/ardia")
@@ -115,10 +153,12 @@ def main():
         wanted += [p for p in parsed if p not in wanted]
 
     releases = Releases(repo)
+    checkout = Checkout(args.checkout or pathlib.Path(__file__).resolve().parents[3])
     deferred = []
     for platform in wanted:
-        if platform not in rows:
-            deferred.append(f"{platform}: this run built it but published no row (its builder didn't finish)")
+        if platform in rows or checkout.pinned(platform):
+            continue
+        deferred.append(f"{platform}: this run built it but published no row and main doesn't pin its current key (its builder didn't finish)")
     for platform, match in sorted(rows.items()):
         if platform not in ASSETS:
             fail(f"unknown platform {platform}")

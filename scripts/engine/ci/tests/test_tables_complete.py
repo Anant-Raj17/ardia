@@ -23,6 +23,15 @@ ASSETS = {
     "win-x64": ("windows-engine", "ardia-chromium-win-x64.zip"),
     "win-arm64": ("windows-engine", "ardia-chromium-win-arm64.zip"),
 }
+TABLE_PATHS = {
+    "mac-arm64": "packages/ardiacore/prebuilt-engines.tsv",
+    "mac-x64": "packages/ardiacore/prebuilt-engines-mac-x64.tsv",
+    "linux-x64": "packages/ardiacore/prebuilt-engines-linux.tsv",
+    "linux-arm64": "packages/ardiacore/prebuilt-engines-linux-arm64.tsv",
+}
+WINDOWS_PIN_PATH = "scripts/windows/engine/prebuilt.json"
+UNPINNED = {"macos": "d0" * 20, "linux": "e0" * 20, "win": "f0" * 20}
+FAKE_ENGINE_KEY = '#!/bin/sh\n[ "$1" = --platform ] || exit 2\ncat "$(dirname "$0")/../keys/$2"\n'
 
 FAKE_GH = r'''#!/usr/bin/env python3
 import json, os, pathlib, sys
@@ -65,9 +74,23 @@ class TablesCompleteTest(unittest.TestCase):
         self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="tables-complete-test-"))
         write(self.tmp / "bin/gh", FAKE_GH, 0o755)
         self.releases = {}
+        self.checkout = self.build_checkout()
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def build_checkout(self, *, keys=None, tables=None, win_pin=None):
+        keys = {**UNPINNED, **(keys or {})}
+        tables = tables or {}
+        root = self.tmp / "repo"
+        write(root / "engine/engine-key.sh", FAKE_ENGINE_KEY, 0o755)
+        for family, key in keys.items():
+            write(root / "keys" / family, key + "\n")
+        for platform, path in TABLE_PATHS.items():
+            lines = "".join(f"{key}\tengine-{key[:12]}\t{SHAS.get(platform, '9' * 64)}\n" for key in tables.get(platform, []))
+            write(root / path, "# header\n" + lines)
+        write(root / WINDOWS_PIN_PATH, json.dumps({"key": win_pin or "0f" * 20}))
+        return root
 
     def release(self, platform, *, key=None, sha=None, marker_sha=None, missing_marker=False, no_digest=False):
         key = key or KEYS[platform]
@@ -98,7 +121,7 @@ class TablesCompleteTest(unittest.TestCase):
                    GH_FIXTURE=str(self.tmp / "gh"), GH_TOKEN="fixture", GH_RETRY_NO_SLEEP="1")
         if env_extra:
             env.update(env_extra)
-        argv = ["python3", "-I", str(SCRIPT), "--rows-json", json.dumps({"job": rows})]
+        argv = ["python3", "-I", str(SCRIPT), "--rows-json", json.dumps({"job": rows}), "--checkout", str(self.checkout)]
         for group in wanted:
             argv += ["--wanted", json.dumps(group)]
         return subprocess.run(argv, env=env, capture_output=True, text=True)
@@ -119,6 +142,15 @@ class TablesCompleteTest(unittest.TestCase):
         self.assertIn("win-x64", result.stdout)
         self.assertIn("win-arm64", result.stdout)
         self.assertIn("deferring", result.stdout)
+
+    def test_a_built_platform_with_no_row_already_pinned_on_main_does_not_block_the_others(self):
+        for platform in ("mac-arm64", "mac-x64", "linux-x64", "linux-arm64"):
+            self.release(platform)
+        self.checkout = self.build_checkout(keys={"win": "c1" * 20}, win_pin="c1" * 20)
+        result = self.run_gate(self.rows(["mac-arm64", "mac-x64", "linux-x64", "linux-arm64"]),
+                               ["linux-x64", "win-x64", "linux-arm64"], ["mac-arm64", "win-arm64", "mac-x64"])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("every row is SHA-verified", result.stdout)
 
     def test_a_row_whose_publish_is_unfinished_defers(self):
         self.release("linux-x64", missing_marker=True)
