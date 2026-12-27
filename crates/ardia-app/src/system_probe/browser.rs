@@ -50,7 +50,7 @@ impl Prompt {
     fn choose<F>(
         &mut self,
         mut request: impl FnMut() -> Option<F>,
-        probe: impl Fn() -> bool,
+        probe: impl Fn() -> Option<bool>,
     ) -> bool
     where
         F: FnOnce(&dyn Fn() -> bool) -> bool,
@@ -58,11 +58,11 @@ impl Prompt {
         while let Some(confirm) = request() {
             *self.state.lock() = State::Waiting(std::thread::current());
             let confirmed = confirm(&|| matches!(*self.state.lock(), State::Waiting(_)));
-            let accepted = probe();
+            let status = probe();
             let mut state = self.state.lock();
-            if confirmed || accepted {
+            if confirmed || status != Some(false) {
                 *state = State::Opening;
-                return accepted;
+                return status == Some(true);
             }
             if !matches!(*state, State::Reopen) {
                 *state = State::Idle;
@@ -71,7 +71,7 @@ impl Prompt {
             }
             *state = State::Opening;
         }
-        probe()
+        probe() == Some(true)
     }
 }
 
@@ -100,6 +100,14 @@ fn make_default_browser_with(
     let Some(mut prompt) = STATE.with(|state| Prompt::request(state)) else {
         return;
     };
+    let completion = Arc::new(Mutex::new(Some(done)));
+    let finish = move |accepted| {
+        let done = completion.lock().take();
+        if let Some(done) = done {
+            done(accepted);
+        }
+    };
+    let worker_finished = finish.clone();
     let started = crate::counted::thread_under(
         "ardia-default-browser",
         crate::counted::token(),
@@ -108,16 +116,17 @@ fn make_default_browser_with(
                 if !cfg!(test) {
                     ardia_telemetry::counts::count("default_browser_prompts_opened");
                 }
-                prompt.choose(request, crate::system_probe::reprobe_default_browser)
+                prompt.choose(request, crate::system_probe::reprobe_default_browser_status)
             } else {
                 false
             };
-            done(accepted);
+            worker_finished(accepted);
             drop(prompt);
         },
     );
     if let Err(problem) = started {
         log::warn!("[system] Ardia wasn't made the default browser: {problem}");
+        finish(false);
     }
 }
 
@@ -242,7 +251,7 @@ fn repeated_requests_share_one_worker_and_only_reopen_while_waiting() {
                         assert!(Prompt::request(&state).is_none());
                         opened.then_some(confirm)
                     },
-                    || accepted,
+                    || Some(accepted),
                 );
                 assert_eq!(opens, 1 + usize::from(opened && !accepted && clicks > 0));
                 assert_eq!(waits.get(), if opened { opens } else { 0 });
@@ -290,7 +299,7 @@ fn a_retry_wakes_the_chooser_and_checks_for_acceptance_before_reopening() {
                     opens += 1;
                     (opens == 1).then_some(confirm)
                 },
-                || accepted,
+                || Some(accepted),
             );
             drop(prompt);
             done.send(opens).unwrap();
@@ -307,35 +316,38 @@ fn a_retry_wakes_the_chooser_and_checks_for_acceptance_before_reopening() {
 }
 
 #[test]
-fn a_retry_during_the_final_check_is_kept_unless_the_choice_was_accepted() {
-    for accepted in [false, true] {
-        let state = Arc::new(Mutex::new(State::Idle));
-        let mut prompt = Prompt::request(&state).unwrap();
-        let mut opens = 0;
-        let checks = std::cell::Cell::new(0);
-        let result = prompt.choose(
-            || {
-                opens += 1;
-                assert!(opens <= 2);
-                Some(|_: &dyn Fn() -> bool| false)
-            },
-            || {
-                checks.set(checks.get() + 1);
-                if checks.get() == 1 {
-                    assert!(Prompt::request(&state).is_none());
-                }
-                accepted
-            },
-        );
-        assert_eq!(result, accepted);
-        assert_eq!(opens, if accepted { 1 } else { 2 });
-        let next = Prompt::request(&state);
-        assert_eq!(next.is_some(), !accepted);
-        drop(prompt);
-        if next.is_some() {
-            assert!(Prompt::request(&state).is_none());
+fn a_retry_during_the_final_check_requires_an_eligible_nondefault_browser() {
+    for confirmed in [false, true] {
+        for status in [Some(false), Some(true), None] {
+            let state = Arc::new(Mutex::new(State::Idle));
+            let mut prompt = Prompt::request(&state).unwrap();
+            let mut opens = 0;
+            let checks = std::cell::Cell::new(0);
+            let result = prompt.choose(
+                || {
+                    opens += 1;
+                    assert!(opens <= 2);
+                    Some(|_: &dyn Fn() -> bool| confirmed)
+                },
+                || {
+                    checks.set(checks.get() + 1);
+                    if checks.get() == 1 {
+                        assert!(Prompt::request(&state).is_none());
+                    }
+                    status
+                },
+            );
+            assert_eq!(result, status == Some(true));
+            let retry = !confirmed && status == Some(false);
+            assert_eq!(opens, if retry { 2 } else { 1 });
+            let next = Prompt::request(&state);
+            assert_eq!(next.is_some(), retry);
+            drop(prompt);
+            if next.is_some() {
+                assert!(Prompt::request(&state).is_none());
+            }
+            drop(next);
+            assert!(Prompt::request(&state).is_some());
         }
-        drop(next);
-        assert!(Prompt::request(&state).is_some());
     }
 }

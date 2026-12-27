@@ -268,9 +268,11 @@ pub fn prewarm_default_browser_then(on_ready: impl FnOnce(bool) + Send + 'static
 }
 
 pub fn reprobe_default_browser() -> bool {
-    DEFAULT_BROWSER
-        .reprobe(default_browser_status)
-        .unwrap_or(false)
+    reprobe_default_browser_status().unwrap_or(false)
+}
+
+pub(crate) fn reprobe_default_browser_status() -> Option<bool> {
+    DEFAULT_BROWSER.reprobe(default_browser_status)
 }
 
 #[cfg(test)]
