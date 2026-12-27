@@ -17,7 +17,9 @@ impl Tx<'_> {
         let mut last = None;
         let mut arrivals = Arrivals::new();
         for id in tabs {
-            if self.move_tab_into_profile(id, profile, before, &mut arrivals) {
+            if let Some(copy) = self.shared_top_app_in(id, profile) {
+                last = Some(copy);
+            } else if self.move_tab_into_profile(id, profile, before, &mut arrivals) {
                 last = Some(id.clone());
             }
         }
@@ -25,6 +27,9 @@ impl Tx<'_> {
             self.out.tab = Some(last.clone());
             if !background {
                 self.switch_to(last);
+                let window = self.s.tabs.get(last).map(|t| t.window_id.clone());
+                let window = window.and_then(|id| self.s.windows.get(&id));
+                self.out.tab = window.and_then(|w| w.active_tab().cloned());
             }
         }
         Ok(())
@@ -298,11 +303,6 @@ impl Tx<'_> {
 
 impl Tx<'_> {
     fn shared_top_app_copy(&self, tab: &Tab, profile: &ProfileId) -> Option<TabId> {
-        if !crate::pin_share::is_top_app(tab)
-            || !crate::pin_share::top_apps_shared(self.s, &tab.profile_id, profile)
-        {
-            return None;
-        }
         self.s
             .windows
             .get(&tab.window_id)?
@@ -314,21 +314,34 @@ impl Tx<'_> {
                     .get(id)
                     .filter(|t| {
                         &t.profile_id == profile
-                            && crate::pin_share::is_top_app(t)
+                            && self.s.in_pinned_container(t.id.as_str())
                             && t.pin_key() == tab.pin_key()
                     })
                     .map(|t| t.id.clone())
             })
     }
 
-    fn parked_top_app_copy(&self, tab: &Tab, profile: &ProfileId) -> bool {
-        crate::pin_share::is_top_app(tab)
-            && crate::pin_share::top_apps_shared(self.s, &tab.profile_id, profile)
-            && self.s.persisted.parked_pins.get(profile).is_some_and(|p| {
-                p.tabs
-                    .iter()
-                    .any(|t| t.group_id.is_none() && t.id == tab.pin_key())
-            })
+    fn shared_top_app_in(&mut self, id: &TabId, profile: &ProfileId) -> Option<TabId> {
+        let tab = self.s.tabs.get(id).cloned()?;
+        if tab.profile_id == *profile
+            || !self.droppable(&tab)
+            || !crate::pin_share::is_top_app(&tab)
+            || !crate::pin_share::top_apps_shared(self.s, &tab.profile_id, profile)
+        {
+            return None;
+        }
+        if let Some(copy) = self.shared_top_app_copy(&tab, profile) {
+            return Some(copy);
+        }
+        let copy = self.tile_copy(&tab, profile);
+        if let Some(w) = self.window_mut(&tab.window_id) {
+            w.tab_ids.push(copy.clone());
+            w.active_tab_ids
+                .entry(profile.clone())
+                .or_insert_with(|| copy.clone());
+        }
+        self.reorder_window(&tab.window_id);
+        Some(copy)
     }
 
     fn droppable(&self, tab: &Tab) -> bool {
@@ -362,9 +375,9 @@ impl Tx<'_> {
             }
             if tab.profile_id == *profile {
                 push_unique(&mut placed, id);
-            } else if let Some(copy) = self.shared_top_app_copy(&tab, profile) {
+            } else if let Some(copy) = self.shared_top_app_in(id, profile) {
                 push_unique(&mut placed, &copy);
-            } else if !self.parked_top_app_copy(&tab, profile) {
+            } else {
                 push_unique(&mut arriving, id);
                 push_unique(&mut placed, id);
             }
