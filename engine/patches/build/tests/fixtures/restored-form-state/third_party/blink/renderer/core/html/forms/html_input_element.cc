@@ -1,3 +1,5 @@
+#include "third_party/blink/renderer/core/html/forms/form_controller.h"
+
 namespace blink {
 
 void HTMLInputElement::SetChecked(bool now_checked,

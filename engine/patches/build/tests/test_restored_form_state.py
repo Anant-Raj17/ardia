@@ -30,8 +30,9 @@ class RestoredFormStateTests(unittest.TestCase):
                     if not header.exists():
                         header.parent.mkdir(parents=True, exist_ok=True)
                         header.write_text('#include "stand_ins.h"\n')
-            built = subprocess.run([COMPILER, '-std=c++20', '-O1', '-I', str(root), '-o', str(root / 'walk'),
-                                    str(root / 'driver.cc'), str(root / FORMS / 'form_controller.cc')],
+            sources = [root / 'driver.cc', *(root / FORMS / name for name in
+                                             ('form_controller.cc', 'html_input_element.cc', 'listed_element.cc'))]
+            built = subprocess.run([COMPILER, '-std=c++20', '-O1', '-I', str(root), '-o', str(root / 'walk'), *map(str, sources)],
                                    capture_output=True, text=True, timeout=300)
             self.assertEqual(built.returncode, 0, built.stderr[:4000])
             ran = subprocess.run([str(root / 'walk')], capture_output=True, text=True, timeout=300)

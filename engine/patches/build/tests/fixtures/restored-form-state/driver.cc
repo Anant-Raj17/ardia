@@ -6,8 +6,6 @@
 #include <vector>
 
 #include "third_party/blink/renderer/core/html/forms/form_controller.h"
-#include "third_party/blink/renderer/core/html/forms/html_input_element.cc"
-#include "third_party/blink/renderer/core/html/forms/listed_element.cc"
 
 namespace blink {
 
