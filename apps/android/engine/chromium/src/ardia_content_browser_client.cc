@@ -34,6 +34,13 @@ ArdiaBrowserContext* ArdiaContentBrowserClient::browser_context() {
   return browser_main_parts_ ? browser_main_parts_->browser_context() : nullptr;
 }
 
+ArdiaBrowserContext*
+ArdiaContentBrowserClient::off_the_record_browser_context() {
+  return browser_main_parts_
+             ? browser_main_parts_->off_the_record_browser_context()
+             : nullptr;
+}
+
 std::unique_ptr<content::BrowserMainParts>
 ArdiaContentBrowserClient::CreateBrowserMainParts(bool is_integration_test) {
   auto parts = std::make_unique<ArdiaBrowserMainParts>();
@@ -69,7 +76,7 @@ void ArdiaContentBrowserClient::ConfigureNetworkContextParams(
   network_context_params->user_agent = GetUserAgent();
   network_context_params->accept_language = "en-us,en";
   network_context_params->enable_zstd = true;
-  if (!in_memory && context) {
+  if (!in_memory && context && !context->IsOffTheRecord()) {
     base::FilePath base_path = context->GetPath();
     if (!relative_partition_path.empty()) {
       base_path = base_path.Append(relative_partition_path);

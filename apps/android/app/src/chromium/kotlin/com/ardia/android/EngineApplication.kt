@@ -70,6 +70,9 @@ private class ChromiumTabs : BundledTabs {
 
     private fun start(host: Activity): ArdiaTabManager {
         if (!CommandLine.isInitialized()) CommandLine.init(emptyArray())
+        val cmd = CommandLine.getInstance()
+        if (!cmd.hasSwitch("enable-gpu-rasterization")) cmd.appendSwitch("enable-gpu-rasterization")
+        if (!cmd.hasSwitch("enable-zero-copy")) cmd.appendSwitch("enable-zero-copy")
         DeviceUtils.updateDeviceSpecificUserAgentSwitch(host)
         LibraryLoader.getInstance().ensureInitialized()
         val surface = ArdiaTabManager(host)

@@ -32,12 +32,18 @@ The preview builds with `-PardiaChromium=<engine directory>` and one matching
 The app ID is `com.ardia.browser.chromium.preview`. The Gradle selector disables release
 variants and refuses upgrade targets. Normal builds use the system provider.
 
-Ordinary web tabs each hold a Chromium WebContents. Switching tabs moves the shared rendering
-surface between them. Private browsing and restored WebView state stay on the WebView path.
-A Chromium page cannot create an unmanaged popup. Native Chromium data clearing, session
-serialization, permission and blocking integrations, media controls, reading, find, zoom and
-tab previews are incomplete. Use a disposable emulator and test data. Removing the preview
-package clears its profile.
+Web tabs (including private tabs via an isolated off-the-record `ArdiaBrowserContext`) each hold a
+Chromium `WebContents`. Switching tabs moves the shared rendering surface between them.
+`ArdiaBrowserMainParts` and `ArdiaTabManager` pre-warm a spare renderer process via
+`SpareRenderProcessHostManager` so new tabs avoid cold-start stalls. `ChromiumPage` observes
+Chromium's `GestureListenerManager` with default `RootScrollOffsetUpdateFrequency.NONE` so 120Hz
+flings incur zero per-frame compositor-to-UI-thread IPC while still driving instant bottom-bar
+collapse/expand and deferring hardware `PixelCopy` snapshots/tone work until flings settle.
+Native page zoom (`HostZoomMap`), GPU rasterization, and zero-copy compositing are wired.
+Restored WebView state stays on the WebView path. A Chromium page cannot create an unmanaged popup.
+Native Chromium data clearing, session serialization, permission and blocking integrations, media
+controls, reading and find are incomplete. Use a disposable emulator and test data. Removing the
+preview package clears its profile.
 
 The x64 job runs the Ardia instrumentation test on Android 14. It verifies the real Chromium
 User-Agent, opens local pages in two real browser tabs, verifies the active WebContents and

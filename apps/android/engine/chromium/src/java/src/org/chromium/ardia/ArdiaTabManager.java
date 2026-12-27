@@ -34,16 +34,22 @@ public class ArdiaTabManager extends FrameLayout {
         private long mNativeTab;
         private final WebContents mWebContents;
         private final ContentView mContentView;
+        private final boolean mIsPrivate;
         private boolean mDestroyed;
 
-        Tab(long nativeTab, WebContents webContents, ContentView contentView) {
+        Tab(long nativeTab, WebContents webContents, ContentView contentView, boolean isPrivate) {
             mNativeTab = nativeTab;
             mWebContents = webContents;
             mContentView = contentView;
+            mIsPrivate = isPrivate;
         }
 
         public WebContents getWebContents() {
             return mWebContents;
+        }
+
+        public boolean isPrivate() {
+            return mIsPrivate;
         }
 
         public boolean isDestroyed() {
@@ -57,6 +63,8 @@ public class ArdiaTabManager extends FrameLayout {
 
     public ArdiaTabManager(Context context) {
         super(context);
+        setWillNotDraw(true);
+        setBackground(null);
     }
 
     public void setWindow(WindowAndroid window) {
@@ -75,14 +83,15 @@ public class ArdiaTabManager extends FrameLayout {
         return mActiveTab;
     }
 
-    public Tab openTab(String url) {
+    public Tab openTab(String url, boolean isPrivate) {
         ThreadUtils.assertOnUiThread();
         if (mWindow == null || mRenderView == null) {
             throw new IllegalStateException("No render surface");
         }
-        long nativeTab = ArdiaTabManagerJni.get().createTab();
+        long nativeTab = ArdiaTabManagerJni.get().createTab(isPrivate);
         WebContents webContents = ArdiaTabManagerJni.get().getWebContents(nativeTab);
         ContentView contentView = ContentView.createContentView(getContext(), webContents);
+        contentView.setBackground(null);
         ViewAndroidDelegate delegate = ViewAndroidDelegate.createBasicDelegate(contentView);
         webContents.setDelegates(
                 "",
@@ -92,10 +101,16 @@ public class ArdiaTabManager extends FrameLayout {
                 WebContents.createDefaultInternalsHolder());
         SelectionPopupController.fromWebContents(webContents)
                 .setActionModeCallback(actionCallback(webContents));
-        Tab tab = new Tab(nativeTab, webContents, contentView);
+        Tab tab = new Tab(nativeTab, webContents, contentView, isPrivate);
         selectTab(tab);
         webContents.getNavigationController().loadUrl(new LoadUrlParams(url));
         return tab;
+    }
+
+    public void setZoomFactor(Tab tab, double zoomFactor) {
+        ThreadUtils.assertOnUiThread();
+        if (tab.isDestroyed() || tab.mNativeTab == 0) return;
+        ArdiaTabManagerJni.get().setZoomFactor(tab.mNativeTab, zoomFactor);
     }
 
     public void selectTab(Tab next) {
@@ -192,9 +207,11 @@ public class ArdiaTabManager extends FrameLayout {
 
     @NativeMethods
     interface Natives {
-        long createTab();
+        long createTab(boolean isPrivate);
 
         WebContents getWebContents(long nativeTab);
+
+        void setZoomFactor(long nativeTab, double zoomFactor);
 
         void closeTab(long nativeTab);
     }

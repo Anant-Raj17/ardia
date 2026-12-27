@@ -104,10 +104,9 @@ class DevelopmentWebViewEngine(
         }
 
     internal var multiProfileSupported: Boolean? = null
-
     private val multiProfileFeature: Boolean by lazy { WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) }
-
-    override val separatesPrivatePages: Boolean get() = multiProfileSupported ?: multiProfileFeature
+    private val webViewSeparatesPrivatePages: Boolean get() = multiProfileSupported ?: multiProfileFeature
+    override val separatesPrivatePages: Boolean get() = bundled != null || webViewSeparatesPrivatePages
 
     internal var passkeysSupported: Boolean? = null
 
@@ -240,7 +239,7 @@ class DevelopmentWebViewEngine(
         bundled?.existing(id)?.let { return it }
         val existing = roster.page(id)
         if (existing == null && bundled != null && setup.canUseBundledChromium()) return bundled.open(id, setup)
-        if (existing == null && setup.isPrivate && !separatesPrivatePages) throw PrivatePagesUnavailableException()
+        if (existing == null && setup.isPrivate && !webViewSeparatesPrivatePages) throw PrivatePagesUnavailableException()
         val page = existing ?: WebViewPage(id, setup.isPrivate, this, setup, popup = null).also { roster.register(it, id) }
         if (primed) roster.prime(id) else roster.activate(id)
         return page
@@ -248,7 +247,7 @@ class DevelopmentWebViewEngine(
 
     override fun openPopup(id: String, popup: PopupRequest): Page {
         check(!popup.isClaimed) { "This popup already has a page" }
-        if (popup.isPrivate && !separatesPrivatePages) throw PrivatePagesUnavailableException()
+        if (popup.isPrivate && !webViewSeparatesPrivatePages) throw PrivatePagesUnavailableException()
         popup.isClaimed = true
         existing(id)?.let { close(id) }
         val page = WebViewPage(id, popup.isPrivate, this, PageSetup(url = popup.url, isPrivate = popup.isPrivate), popup)
@@ -434,7 +433,7 @@ class DevelopmentWebViewEngine(
 
     @SuppressLint("RequiresFeature")
     internal fun createWebView(isPrivate: Boolean): WebView {
-        if (isPrivate && !separatesPrivatePages) throw PrivatePagesUnavailableException()
+        if (isPrivate && !webViewSeparatesPrivatePages) throw PrivatePagesUnavailableException()
         prepareProfiles()
         val webView = spare.acquire(isPrivate)
         if (isPrivate) WebViewCompat.setProfile(webView, privateProfile())

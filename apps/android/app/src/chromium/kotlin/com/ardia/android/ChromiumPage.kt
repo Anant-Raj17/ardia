@@ -1,8 +1,18 @@
 package com.ardia.android
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.graphics.Bitmap
+import android.graphics.Rect
+import android.os.Handler
+import android.os.Looper
+import android.view.PixelCopy
 import android.view.View
 import android.widget.Toast
 import com.ardia.browser.BrowserUrl
+import com.ardia.browser.Capture
+import com.ardia.browser.CaptureRoute
 import com.ardia.browser.FindResult
 import com.ardia.browser.FullscreenVideo
 import com.ardia.browser.Page
@@ -12,11 +22,17 @@ import com.ardia.browser.PageRequest
 import com.ardia.browser.PageSecurity
 import com.ardia.browser.PageSetup
 import com.ardia.browser.PageState
+import com.ardia.browser.PageZoom
 import com.ardia.browser.ReadableContentException
+import com.ardia.browser.ScrollDirection
 import com.ardia.browser.VisitKind
+import kotlin.coroutines.resume
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.suspendCancellableCoroutine
 import org.chromium.ardia.ArdiaTabManager
+import org.chromium.content_public.browser.GestureListenerManager
+import org.chromium.content_public.browser.GestureStateListener
 import org.chromium.content_public.browser.LoadUrlParams
 import org.chromium.content_public.browser.NavigationHandle
 import org.chromium.content_public.browser.Visibility
@@ -28,17 +44,21 @@ internal class ChromiumPage(
     setup: PageSetup,
     private val remove: () -> Unit,
 ) : Page {
-    override val isPrivate = false
+    override val isPrivate = setup.isPrivate
     override val state = MutableStateFlow(PageState(url = setup.url, title = setup.title))
     override val view = MutableStateFlow<View?>(null)
     override val events = MutableSharedFlow<PageEvent>(extraBufferCapacity = 16)
     override val request = MutableStateFlow<PageRequest?>(null)
     override val fullscreen = MutableStateFlow<FullscreenVideo?>(null)
     override val find = MutableStateFlow<FindResult?>(null)
+    override val scrollRevision = MutableStateFlow(0L)
     private var manager: ArdiaTabManager? = null
     private var tab: ArdiaTabManager.Tab? = null
     private var observer: WebContentsObserver? = null
+    private var gestures: GestureListenerManager? = null
+    private var gestureListener: GestureStateListener? = null
     private var visit = setup.firstVisit
+    @Volatile private var flinging = false
     private val contents get() = tab?.takeUnless { it.isDestroyed }?.webContents?.takeUnless { it.isDestroyed }
     private val navigation get() = contents?.navigationController
 
@@ -49,12 +69,66 @@ internal class ChromiumPage(
             surface.selectTab(current)
             current.webContents.updateWebContentsVisibility(Visibility.VISIBLE)
         } else {
-            val opened = surface.openTab(requireNotNull(state.value.url))
+            val opened = surface.openTab(requireNotNull(state.value.url), isPrivate)
             tab = opened
             val contents = opened.webContents
+            if (state.value.pageZoom != 1.0) {
+                surface.setZoomFactor(opened, state.value.pageZoom)
+            }
             state.value = state.value.nextNavigation().copy(isLive = true, isLoading = true)
+            val listener = object : GestureStateListener() {
+                override fun onScrollStarted(scrollOffsetY: Int, scrollExtentY: Int, isDirectionUp: Boolean) {
+                    val direction = if (isDirectionUp) ScrollDirection.Up else ScrollDirection.Down
+                    val atTop = scrollOffsetY <= 1
+                    val prev = state.value
+                    if (prev.scrollDirection != direction || prev.isScrolledToTop != atTop) {
+                        state.value = prev.copy(scrollDirection = direction, isScrolledToTop = atTop)
+                    }
+                    scrollRevision.value = scrollRevision.value + 1
+                }
+
+                override fun onVerticalScrollDirectionChanged(directionUp: Boolean, currentScrollRatio: Float) {
+                    val direction = if (directionUp) ScrollDirection.Up else ScrollDirection.Down
+                    val prev = state.value
+                    if (prev.scrollDirection != direction) {
+                        state.value = prev.copy(scrollDirection = direction)
+                    }
+                }
+
+                override fun onFlingStartGesture(scrollOffsetY: Int, scrollExtentY: Int, isDirectionUp: Boolean) {
+                    flinging = true
+                    val direction = if (isDirectionUp) ScrollDirection.Up else ScrollDirection.Down
+                    val atTop = scrollOffsetY <= 1
+                    val prev = state.value
+                    if (prev.scrollDirection != direction || prev.isScrolledToTop != atTop) {
+                        state.value = prev.copy(scrollDirection = direction, isScrolledToTop = atTop)
+                    }
+                    scrollRevision.value = scrollRevision.value + 1
+                }
+
+                override fun onFlingEndGesture(scrollOffsetY: Int, scrollExtentY: Int) {
+                    flinging = false
+                    val atTop = scrollOffsetY <= 1
+                    val prev = state.value
+                    if (prev.isScrolledToTop != atTop) {
+                        state.value = prev.copy(isScrolledToTop = atTop)
+                    }
+                }
+
+                override fun onScrollEnded(scrollOffsetY: Int, scrollExtentY: Int) {
+                    flinging = false
+                    val atTop = scrollOffsetY <= 1
+                    val prev = state.value
+                    if (prev.isScrolledToTop != atTop) {
+                        state.value = prev.copy(isScrolledToTop = atTop)
+                    }
+                }
+            }
+            gestures = GestureListenerManager.fromWebContents(contents)?.also { it.addListener(listener) }
+            gestureListener = listener
             observer = object : WebContentsObserver(contents) {
                 override fun didStartLoading(url: GURL) {
+                    flinging = false
                     state.value = state.value.nextNavigation().copy(isLoading = true, progress = 0f)
                 }
 
@@ -73,9 +147,9 @@ internal class ChromiumPage(
                     state.value = state.value.copy(
                         url = url, title = contents.title, canGoBack = history.canGoBack(),
                         canGoForward = history.canGoForward(), visibleCommits = state.value.visibleCommits + 1,
-                        security = if (BrowserUrl.scheme(url) == "http") PageSecurity.Insecure else PageSecurity.None,
+                        security = PageSecurity.of(url, false),
                     )
-                    if (BrowserUrl.isWeb(url)) {
+                    if (!isPrivate && BrowserUrl.isWeb(url)) {
                         events.tryEmit(PageEvent.Visited(url, contents.title, if (handle.isSameDocument) VisitKind.SameDocument else visit))
                     }
                     visit = VisitKind.Link
@@ -87,6 +161,8 @@ internal class ChromiumPage(
 
                 override fun webContentsDestroyed() {
                     if (tab === opened) {
+                        flinging = false
+                        detachGestures()
                         tab = null
                         observer = null
                         view.value = null
@@ -99,12 +175,22 @@ internal class ChromiumPage(
         view.value = surface
     }
 
+    private fun detachGestures() {
+        val listener = gestureListener
+        if (listener != null) gestures?.removeListener(listener)
+        gestureListener = null
+        gestures = null
+    }
+
     fun hide() {
+        flinging = false
         view.value = null
         tab?.takeUnless { it.isDestroyed }?.webContents?.updateWebContentsVisibility(Visibility.HIDDEN)
     }
 
     fun release() {
+        flinging = false
+        detachGestures()
         observer?.observe(null)
         observer = null
         hide()
@@ -147,7 +233,7 @@ internal class ChromiumPage(
 
     override fun download(url: String, fileName: String?) {
         if (!BrowserUrl.isWeb(url)) return
-        events.tryEmit(PageEvent.Download(PageDownload(url, fileName ?: "download", null, -1, null, null, null, false)))
+        events.tryEmit(PageEvent.Download(PageDownload(url, fileName ?: "download", null, -1, null, null, null, isPrivate)))
     }
 
     private fun unavailable() {
@@ -158,11 +244,67 @@ internal class ChromiumPage(
     override fun findNext() = unavailable()
     override fun findPrevious() = unavailable()
     override fun endFind() { find.value = null }
-    override fun setPageZoom(zoom: Double) = unavailable()
-    override fun zoomIn() = unavailable()
-    override fun zoomOut() = unavailable()
+
+    override fun setPageZoom(zoom: Double) {
+        val clamped = PageZoom.clamp(zoom)
+        state.value = state.value.copy(pageZoom = clamped)
+        val liveTab = tab?.takeUnless { it.isDestroyed } ?: return
+        manager?.setZoomFactor(liveTab, clamped)
+    }
+
+    override fun zoomIn() {
+        PageZoom.next(state.value.pageZoom)?.let(::setPageZoom)
+    }
+
+    override fun zoomOut() {
+        PageZoom.previous(state.value.pageZoom)?.let(::setPageZoom)
+    }
+
     override suspend fun readableContent() = throw ReadableContentException(ReadableContentException.Reason.NotReadable)
-    override suspend fun snapshot(maxWidth: Int, windowCopy: Boolean) = null
+
+    override suspend fun snapshot(maxWidth: Int, windowCopy: Boolean): Capture? {
+        if (!windowCopy || flinging) return null
+        val hostView = view.value ?: return null
+        if (!hostView.isAttachedToWindow || !hostView.isShown || hostView.width <= 0 || hostView.height <= 0 || !hostView.isHardwareAccelerated) return null
+        val window = hostView.context.findActivity()?.window ?: return null
+        val location = IntArray(2)
+        hostView.getLocationInWindow(location)
+        val source = Rect(location[0], location[1], location[0] + hostView.width, location[1] + hostView.height)
+        val targetWidth = maxWidth.coerceIn(1, hostView.width)
+        val targetHeight = (hostView.height.toLong() * targetWidth / hostView.width).toInt().coerceAtLeast(1)
+        val bitmap = Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.ARGB_8888)
+        val ok = suspendCancellableCoroutine { continuation ->
+            try {
+                PixelCopy.request(
+                    window,
+                    source,
+                    bitmap,
+                    { result -> continuation.resume(result == PixelCopy.SUCCESS, onCancellation = { _, _, _ -> bitmap.recycle() }) },
+                    Handler(Looper.getMainLooper()),
+                )
+            } catch (_: IllegalArgumentException) {
+                continuation.resume(false, onCancellation = { _, _, _ -> bitmap.recycle() })
+            }
+        }
+        if (!ok) {
+            bitmap.recycle()
+            return null
+        }
+        return Capture(bitmap, CaptureRoute.WindowCopy)
+    }
+
     override suspend fun sampleTone(topInset: Int, bottomInset: Int) = null
+
+    override suspend fun awaitToneSettled(): Boolean = !flinging
+
     override fun saveState() = null
+
+    private fun Context.findActivity(): Activity? {
+        var current: Context? = this
+        while (current is ContextWrapper) {
+            if (current is Activity) return current
+            current = current.baseContext
+        }
+        return null
+    }
 }

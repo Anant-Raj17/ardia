@@ -14,4 +14,4 @@ interface BundledTabs {
 }
 
 internal fun PageSetup.canUseBundledChromium() =
-    !isPrivate && savedState == null && BrowserUrl.isWeb(url)
+    savedState == null && BrowserUrl.isWeb(url)

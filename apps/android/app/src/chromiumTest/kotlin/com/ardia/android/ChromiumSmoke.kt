@@ -65,8 +65,8 @@ class ChromiumSmoke : EngineComparison() {
         startActivitySync(Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         waitForIdleSync()
         withContext(Dispatchers.Main) {
-            fun open(name: String): Page {
-                val id = requireNotNull(browser.openTab("$base/$name", TabOrigin.SEARCH, false))
+            fun open(name: String, isPrivate: Boolean = false): Page {
+                val id = requireNotNull(browser.openTab("$base/$name", TabOrigin.SEARCH, isPrivate))
                 return requireNotNull(browser.shownPage.value).also { check(it.id == id) }
             }
             val major = BuildConfig.CHROMIUM_VERSION.substringBefore('.')
@@ -79,11 +79,19 @@ class ChromiumSmoke : EngineComparison() {
             val surface = page.view.value as ArdiaTabManager
             val contents = requireNotNull(surface.activeTab).webContents
             check(surface.isAttachedToWindow)
+            page.zoomIn()
+            check(page.state.value.pageZoom > 1.0)
+            page.zoomOut()
+            check(page.state.value.pageZoom == 1.0)
             page.load("$base/second")
             page.state.first { it.title == "second" && it.canGoBack && !it.isLoading }
             val other = open("other")
             other.state.first { it.title == "other" && !it.isLoading }
             check(requireNotNull(surface.activeTab).webContents !== contents)
+            val privatePage = open("incognito", isPrivate = true)
+            privatePage.state.first { it.title == "incognito" && !it.isLoading }
+            check(requireNotNull(surface.activeTab).isPrivate)
+            browser.closeTab(privatePage.id)
             browser.showTab(page.id)
             check(requireNotNull(surface.activeTab).webContents === contents)
             check(page.goBack())
