@@ -10,41 +10,52 @@ test("a segmented highlight follows a second click but stops for keyboard or sta
   const script = /<script>([\s\S]*?)<\/script>/.exec(read("components/SegmentedControl.astro"))?.[1];
   assert.ok(script);
   const mount = new Function("document", "matchMedia", "getComputedStyle", stripTypeScriptTypes(script));
-  for (const interrupt of ["prefers-reduced-motion: reduce", "forced-colors: active", "keyboard", "finish"]) {
+  const option = (left: number) => ({ getBoundingClientRect: () => ({ left, right: left + 20 }) });
+  const liveClip = "inset(0px 30px 0px 10px round 11px)";
+  for (const interrupt of ["prefers-reduced-motion: reduce", "forced-colors: active", "change", "keyboard", "finish"]) {
     const media = Object.assign(new EventTarget(), { matches: false });
     let sliding = false;
-    const slides: { cancel(): void; onfinish?(): void; playState: string }[] = [];
-    const label = { getBoundingClientRect: () => ({ left: 0, right: 20 }) };
+    let checked = option(0);
+    let focusVisible = false;
+    const slides: { clipPath: string[]; cancel(): void; onfinish?(): void; playState: string }[] = [];
     const highlight = {
-      ...label,
-      animate() {
-        const slide = { playState: "running", cancel() { this.playState = "idle"; } };
+      getBoundingClientRect: () => ({ left: 0, right: 60 }),
+      animate({ clipPath }: { clipPath: string[] }) {
+        const slide = { clipPath, playState: "running", cancel() { this.playState = "idle"; } };
         slides.push(slide);
         return slide;
       },
     };
     const group = Object.assign(new EventTarget(), {
-      querySelector: (selector: string) => selector === ".highlight" ? highlight : label,
-      closest: () => ({ ...label }),
-      matches: () => false,
+      querySelector: (selector: string) => selector === ".highlight" ? highlight : checked,
+      closest: () => checked,
+      matches: (selector: string) => selector === ":focus-visible" && focusVisible,
       toggleAttribute: () => { sliding = true; },
       removeAttribute: () => { sliding = false; },
     });
     mount(
       { querySelectorAll: (selector: string) => selector === ".segments.expanding" ? [] : [group] },
       (query: string) => query.includes(`(${interrupt})`) ? media : new EventTarget(),
-      () => ({ clipPath: "inset(0)" }),
+      () => ({ clipPath: liveClip }),
     );
-    for (let i = 0; i < 2; i++) {
+    for (const left of [20, 40]) {
       group.dispatchEvent(new Event("pointerdown"));
+      checked = option(left);
       group.dispatchEvent(new Event("change"));
     }
     slides[0].onfinish?.();
     assert.equal(sliding, true);
     assert.deepEqual(slides.map(s => s.playState), ["idle", "running"]);
+    assert.deepEqual(slides[1].clipPath, [liveClip, "inset(0 0px 0 40px round var(--segment-radius))"]);
     if (interrupt === "finish") slides[1].onfinish?.();
-    else if (interrupt === "keyboard") group.dispatchEvent(new Event("change"));
-    else {
+    else if (interrupt === "change" || interrupt === "keyboard") {
+      if (interrupt === "keyboard") {
+        group.dispatchEvent(new Event("pointerdown"));
+        focusVisible = true;
+      }
+      checked = option(20);
+      group.dispatchEvent(new Event("change"));
+    } else {
       media.matches = true;
       media.dispatchEvent(new Event("change"));
     }
