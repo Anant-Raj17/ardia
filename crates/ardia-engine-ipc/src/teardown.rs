@@ -9,7 +9,7 @@ use crate::process::EngineProcess;
 pub(crate) mod tests;
 
 pub(crate) const PATIENCE: Duration = Duration::from_secs(5);
-const RETRY_EVERY: Duration = Duration::from_secs(1);
+const RETRY_EVERY: Duration = Duration::from_millis(250);
 
 pub(crate) type KillTree =
     Box<dyn FnMut(&mut EngineProcess, Duration) -> Result<(), TeardownError> + Send>;
@@ -63,12 +63,15 @@ impl Teardown {
         }
     }
 
-    pub fn wait_until_gone(mut self) -> Result<(), TeardownError> {
-        let mut kill: KillTree = Box::new(EngineProcess::kill_tree_within);
-        self.attempt(&mut kill, PATIENCE);
-        while self.process.is_some() {
+    pub(crate) fn wait_until_gone(
+        mut self,
+        mut kill: KillTree,
+        wanted: impl Fn() -> bool,
+    ) -> Result<(), TeardownError> {
+        self.attempt(&mut kill, Duration::ZERO);
+        while self.process.is_some() && wanted() {
             thread::sleep(RETRY_EVERY);
-            self.attempt(&mut kill, PATIENCE);
+            self.attempt(&mut kill, Duration::ZERO);
         }
         self.outcome()
     }

@@ -44,18 +44,22 @@ pub(crate) fn refused_teardown() -> Teardown {
     Teardown::of(process, &mut refuse)
 }
 
+pub(crate) fn really_kill() -> KillTree {
+    Box::new(EngineProcess::kill_tree_within)
+}
+
 #[test]
 fn a_refused_teardown_keeps_its_error_until_the_tree_is_gone() {
     let teardown = refused_teardown();
     assert_eq!(teardown.outcome(), Err(REFUSED));
-    assert_eq!(teardown.wait_until_gone(), Ok(()));
+    assert_eq!(teardown.wait_until_gone(really_kill(), || true), Ok(()));
 }
 
 #[test]
 fn a_teardown_nobody_saw_is_never_reported_as_done() {
     let teardown = Teardown::new(Some(TeardownError::SupervisorPanicked), None);
     assert_eq!(
-        teardown.wait_until_gone(),
+        teardown.wait_until_gone(really_kill(), || true),
         Err(TeardownError::SupervisorPanicked)
     );
 }

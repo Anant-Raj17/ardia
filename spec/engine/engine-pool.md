@@ -22,8 +22,8 @@ profile inside the regular profile's engine; the pool gives each Incognito sessi
   window gets a new `SessionId`. An open session is never stopped for memory, because its cookies exist nowhere else.
 - **One engine per profile folder.** A profile demanded again while its old engine is still stopping, or after that
   engine failed on its own, waits until the old process tree is confirmed gone, then starts. If it can't be confirmed,
-  the pool reports `TeardownFailed` and the profile stays closed. The keeper keeps trying, and the profile starts once
-  the tree is gone.
+  the pool reports `TeardownFailed` and the profile stays closed. The keeper keeps trying while the pool exists, and
+  the profile starts once the tree is gone.
 
 These follow what the app does today (`crates/ardia-app/src/idle_profiles.rs`): shown and held profiles stay loaded,
 Incognito is not unloaded, and turning Memory Saver off turns unloading off. That code also never unloads the personal
@@ -42,8 +42,16 @@ channel. The keeper then shuts the host down, which kills and reaps the process 
 picks that up without waiting. The `engine-ipc-client-blocking` ast-grep rule covers `pool.rs` and `pool/plan.rs`.
 
 An engine being stopped still uses memory for up to `shutdown_grace_ms`, so for that time there can be more processes
-than `max_live_engines`. Before the app quits it calls `shutdown` and keeps calling `pump` until `is_drained`. An engine
-that reported `TeardownFailed` keeps `is_drained` false while it runs, so a quitting app stops waiting for that one.
+than `max_live_engines`.
+
+**Quitting.** Before the app quits it calls `shutdown` and keeps calling `pump` until one of these is true:
+
+- `is_drained()`: every engine is confirmed gone.
+- The app's own deadline has passed. Set it above `shutdown_grace_ms` plus the 5 s a teardown may take.
+
+The deadline is required. An engine that reported `TeardownFailed` keeps `is_drained()` false until its processes are
+gone, which may be never. That event alone is no reason to quit, because other engines may still be stopping. At the
+deadline the app drops the pool. Each keeper that is retrying then tries one last kill and ends, within about 250 ms.
 
 ## Calling it
 

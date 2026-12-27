@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use crate::{EngineClient, EngineEvent, EngineLaunch, HostConfig, Stamped, TeardownError};
@@ -11,7 +12,7 @@ mod proofs;
 #[cfg(test)]
 mod tests;
 
-use keeper::{LiveEngine, Report};
+use keeper::{LiveEngine, PoolLink, Report};
 pub use plan::{EngineLease, PoolConfig, ProfileId, ProfileKey, SessionId};
 use plan::{Phase, Plan, PlanInput, Slot, Step};
 
@@ -32,6 +33,7 @@ pub struct EnginePool {
     host: HostConfig,
     launch: Box<dyn Fn(ProfileKey) -> EngineLaunch + Send>,
     stopped: (Sender<Report>, Receiver<Report>),
+    open: Arc<()>,
     notices: Vec<(EngineLease, PoolEvent)>,
 }
 
@@ -52,6 +54,7 @@ impl EnginePool {
             host,
             launch: Box::new(launch),
             stopped: channel(),
+            open: Arc::default(),
             notices: Vec::new(),
         }
     }
@@ -148,9 +151,13 @@ impl EnginePool {
             .retain(|slot| slot.in_use || slot.phase != Phase::Cold);
     }
 
+    fn link(&self) -> PoolLink {
+        (self.stopped.0.clone(), Arc::downgrade(&self.open))
+    }
+
     fn start(&mut self, now_ms: u64, lease: EngineLease) -> PoolEvent {
         let launch = (self.launch)(lease.key);
-        match keeper::start(lease, launch, self.host, self.stopped.0.clone()) {
+        match keeper::start(lease, launch, self.host, self.link()) {
             Ok(engine) => {
                 self.engines.push(engine);
                 PoolEvent::Started

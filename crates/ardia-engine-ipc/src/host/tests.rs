@@ -8,7 +8,7 @@ use super::{Driver, EngineHost, HostConfig, Shared};
 use crate::client::{EngineClient, connect};
 use crate::process::EngineProcess;
 use crate::supervisor::SupervisorConfig;
-use crate::teardown::tests::{REFUSED, idle_engine};
+use crate::teardown::tests::{REFUSED, idle_engine, really_kill};
 use crate::teardown::{PATIENCE, Teardown, TeardownError};
 
 type Killed = Arc<Mutex<Vec<u32>>>;
@@ -66,7 +66,7 @@ fn shutdown_returns_a_failed_teardown_and_counts_it_once() {
     let teardown = shut_down_at_once(usize::MAX);
     assert_eq!(teardown.outcome(), Err(REFUSED));
     assert_eq!(failures_counted(), Some(1));
-    assert_eq!(teardown.wait_until_gone(), Ok(()));
+    assert_eq!(teardown.wait_until_gone(really_kill(), || true), Ok(()));
 }
 
 #[test]

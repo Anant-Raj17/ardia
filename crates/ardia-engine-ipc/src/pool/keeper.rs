@@ -1,11 +1,15 @@
 use std::io;
+use std::sync::Weak;
 use std::sync::mpsc::{Receiver, Sender, SyncSender, sync_channel};
 use std::thread;
 
 use super::plan::EngineLease;
-use crate::{EngineClient, EngineHost, EngineLaunch, HostConfig, Teardown, TeardownError};
+use crate::teardown::{KillTree, Teardown, TeardownError};
+use crate::{EngineClient, EngineHost, EngineLaunch, EngineProcess, HostConfig};
 
 pub(super) type Report = (EngineLease, Result<(), TeardownError>);
+
+pub(super) type PoolLink = (Sender<Report>, Weak<()>);
 
 pub(super) struct LiveEngine {
     pub(super) lease: EngineLease,
@@ -17,12 +21,12 @@ pub(super) fn start(
     lease: EngineLease,
     launch: EngineLaunch,
     config: HostConfig,
-    stopped: Sender<Report>,
+    pool: PoolLink,
 ) -> io::Result<LiveEngine> {
     let (keeper, hosts) = sync_channel(1);
     thread::Builder::new()
         .name(format!("ardia-engine-keeper-{}", lease.serial))
-        .spawn(move || keep(lease, hosts, stopped))?;
+        .spawn(move || keep(lease, hosts, pool))?;
     let (host, client) = EngineHost::start(launch, config)?;
     let handed_over = keeper.try_send(host);
     handed_over.map_err(|_| io::Error::other("the engine keeper stopped too early"))?;
@@ -33,18 +37,22 @@ pub(super) fn start(
     })
 }
 
-fn keep(lease: EngineLease, hosts: Receiver<EngineHost>, stopped: Sender<Report>) {
-    let Ok(host) = hosts.recv() else {
-        return report(lease, Teardown::default(), &stopped);
-    };
-    while hosts.recv().is_ok() {}
-    report(lease, host.shutdown(), &stopped);
+fn keep(lease: EngineLease, hosts: Receiver<EngineHost>, pool: PoolLink) {
+    let mut teardown = Teardown::default();
+    if let Ok(host) = hosts.recv() {
+        while hosts.recv().is_ok() {}
+        teardown = host.shutdown();
+    }
+    let kill = Box::new(EngineProcess::kill_tree_within);
+    report(lease, teardown, &pool, kill);
 }
 
-pub(super) fn report(lease: EngineLease, teardown: Teardown, stopped: &Sender<Report>) {
+pub(super) fn report(lease: EngineLease, teardown: Teardown, pool: &PoolLink, kill: KillTree) {
+    let (reports, open) = pool;
     let outcome = teardown.outcome();
-    let pool_is_gone = stopped.send((lease, outcome)).is_err();
-    if outcome.is_err() && !pool_is_gone && teardown.wait_until_gone().is_ok() {
-        let _ignored_once_the_pool_is_gone = stopped.send((lease, Ok(())));
+    let _ignored_once_the_pool_is_gone = reports.send((lease, outcome));
+    let pool_is_open = || open.strong_count() > 0;
+    if outcome.is_err() && teardown.wait_until_gone(kill, pool_is_open).is_ok() {
+        let _ignored_once_the_pool_is_gone = reports.send((lease, Ok(())));
     }
 }

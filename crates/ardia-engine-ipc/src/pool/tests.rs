@@ -1,5 +1,7 @@
 use std::collections::HashSet;
 use std::sync::mpsc::channel;
+use std::thread;
+use std::time::Duration;
 
 use super::invariants::{FIRST, KEYS, PRIVATE, SECOND, SLOTS, Slots, checked_step};
 use super::keeper::report;
@@ -7,11 +9,12 @@ use super::plan::{
     EngineLease, Phase, Plan, PlanInput, PoolConfig, ProfileId, ProfileKey, Slot, Step,
 };
 use super::{EnginePool, PoolEvent};
-use crate::teardown::tests::{REFUSED, refused_teardown};
+use crate::teardown::tests::{REFUSED, really_kill, refused_teardown};
 use crate::{EngineLaunch, HostConfig};
 
 const NOW: u64 = 10;
 const IDLE_AFTER: u64 = 2;
+const DEADLINE: Duration = Duration::from_secs(10);
 const NOBODY: PlanInput = PlanInput::Use(ProfileKey::Regular(ProfileId(99)));
 
 fn pool(max_live_engines: usize, idle_evict_after_ms: Option<u64>) -> (Plan, Slots) {
@@ -234,14 +237,19 @@ fn pumped(pool: &mut EnginePool) -> Vec<(EngineLease, PoolEvent)> {
     events
 }
 
-#[test]
-fn a_profile_stays_closed_after_a_failed_teardown_until_its_tree_is_gone() {
+fn pool_with_nothing_to_run() -> EnginePool {
     let config = PoolConfig {
         max_live_engines: 4,
         idle_evict_after_ms: Some(0),
     };
-    let nothing_to_run = |_| EngineLaunch::new("/nonexistent/ardia-engine");
-    let mut pool = EnginePool::new(config, HostConfig::default(), nothing_to_run);
+    EnginePool::new(config, HostConfig::default(), |_| {
+        EngineLaunch::new("/nonexistent/ardia-engine")
+    })
+}
+
+#[test]
+fn a_profile_stays_closed_after_a_failed_teardown_until_its_tree_is_gone() {
+    let mut pool = pool_with_nothing_to_run();
     let profile = ProfileId(1);
     pool.set_in_use(NOW, profile, true);
     assert!(pool.demand(NOW, FIRST));
@@ -277,9 +285,38 @@ fn a_keeper_reports_a_failed_teardown_and_then_that_the_tree_is_gone() {
         key: FIRST,
         serial: 1,
     };
-    let (stopped, reports) = channel();
-    report(lease, refused_teardown(), &stopped);
-    drop(stopped);
-    let reports: Vec<_> = reports.iter().collect();
+    let pool = pool_with_nothing_to_run();
+    report(lease, refused_teardown(), &pool.link(), really_kill());
+    let reports: Vec<_> = pool.stopped.1.try_iter().collect();
     assert_eq!(reports, [(lease, Err(REFUSED)), (lease, Ok(()))]);
+}
+
+#[test]
+fn a_keeper_whose_engine_never_ends_stops_retrying_once_its_pool_is_dropped() {
+    let lease = EngineLease {
+        key: FIRST,
+        serial: 1,
+    };
+    let pool = pool_with_nothing_to_run();
+    let link = pool.link();
+    let (retry, retries) = channel();
+    let (end, ended) = channel();
+    let teardown = refused_teardown();
+    thread::spawn(move || {
+        let refuse = Box::new(move |_: &mut _, _| {
+            let _ignored_after_the_test = retry.send(());
+            Err(REFUSED)
+        });
+        report(lease, teardown, &link, refuse);
+        let _ignored_after_the_test = end.send(());
+    });
+    for _ in 0..2 {
+        assert!(retries.recv_timeout(DEADLINE).is_ok());
+    }
+    assert!(ended.try_recv().is_err());
+    drop(pool);
+    assert!(
+        ended.recv_timeout(DEADLINE).is_ok(),
+        "the keeper still retries for a pool that is gone"
+    );
 }
