@@ -8,7 +8,7 @@ use super::{
     sliding_layer,
 };
 use gpui::{
-    Bounds, CompositedGroup, DevicePixels, GlassClip, GlassHole, LayerSlide, LiquidGlassRegion,
+    Bounds, CompositedGroup, DevicePixels, GlassClip, GlassHole, LiquidGlassRegion,
     LiquidGlassStyle, Rgba, ScaledPixels, Size,
 };
 use gpui_apple::metal_renderer::DrawablesInUse;
@@ -125,19 +125,19 @@ impl Prepared {
         })
     }
 
-    fn keep_slides_in_order(&mut self, groups: &[CompositedGroup]) {
-        let slides = groups.iter().filter_map(|group| group.slide);
-        let inline = LayerSlide::drawn_inline(slides, |key| {
-            self.groups.iter().any(|ready| ready.group.key == key)
-        });
-        self.groups.retain(|ready| {
-            let kept = ready.group.slide.is_none() || !inline.contains(&ready.group.key);
-            if !kept {
-                self.targets
-                    .retain(|target| target.index != ready.group.index);
+    fn keep_paint_order(&mut self, groups: &[CompositedGroup]) {
+        let mut inline: Vec<Bounds<ScaledPixels>> = Vec::new();
+        for group in groups.iter().rev() {
+            let shown = group.slide.map_or(group.bounds, |slide| slide.clip);
+            let is_ready = |ready: &PreparedGroup| ready.group.index == group.index;
+            if inline.iter().any(|over| over.intersects(&shown))
+                || group.slide.is_some() && !self.groups.iter().any(is_ready)
+            {
+                inline.push(shown);
+                self.groups.retain(|ready| !is_ready(ready));
+                self.targets.retain(|target| target.index != group.index);
             }
-            kept
-        });
+        }
     }
 
     pub(super) fn none() -> Self {
@@ -470,7 +470,7 @@ pub(super) struct ContainerPlacement {
     pub(super) glass: Option<SurfaceGlass>,
     pub(super) glass_frame: Option<[f64; 4]>,
     pub(super) clipped: bool,
-    pub(super) slide: Option<(f32, [f64; 2])>,
+    pub(super) slide: Option<(f32, [f64; 4])>,
     pub(super) children: Vec<ChildGlass>,
     pub(super) rounded_clips: Vec<ContainerClip>,
     pub(super) holes: Vec<ContainerHole>,
@@ -496,16 +496,23 @@ impl CompositedLayout {
                 .iter()
                 .map(|prepared| {
                     let [x, y, _, _] = prepared.pixels.frame_in_host(scale_factor, gpui_frame);
-                    let mut shown = prepared.pixels;
+                    let mut shown = prepared
+                        .pixels
+                        .frame_in_gpui_view(scale_factor, gpui_frame[3]);
                     let slide = prepared.group.slide.map(|slide| {
-                        let left = slide.clip.left().0.floor().max(0.);
-                        shown.x = left as u32;
-                        shown.width = (slide.clip.right().0.ceil() - left) as u32;
-                        let at = f64::from(slide.page.origin.x.0 - left) / scale_factor;
-                        let width = f64::from(prepared.pixels.width) / scale_factor;
-                        (slide.offset.0 / scale_factor as f32, [at, width])
+                        let points = |value: ScaledPixels| f64::from(value.0) / scale_factor;
+                        let [_, bottom, width, height] = shown;
+                        shown = [
+                            points(slide.clip.left()),
+                            gpui_frame[3] - points(slide.clip.bottom()),
+                            points(slide.clip.size.width),
+                            points(slide.clip.size.height),
+                        ];
+                        let left = points(slide.page.left()) - shown[0];
+                        let page = [left, bottom - shown[1], width, height];
+                        (slide.offset.0 / scale_factor as f32, page)
                     });
-                    let frame = to_host(shown.frame_in_gpui_view(scale_factor, gpui_frame[3]));
+                    let frame = to_host(shown);
                     let glass_frame = prepared.group.glass.as_ref().map(|surface| {
                         surface_frame_in_container(surface, prepared.pixels, scale_factor)
                     });
@@ -580,6 +587,7 @@ struct CompositedLayer {
     acquisition: Acquisition,
     applied: Option<ContainerPlacement>,
     motion: Option<gpui::LayerMotion>,
+    slid: bool,
     below: Option<u64>,
     prepared: u64,
 }
@@ -652,6 +660,7 @@ impl CompositedLayer {
             acquisition: Acquisition::default(),
             applied: None,
             motion: None,
+            slid: false,
             below: None,
             prepared: 0,
         }
@@ -695,8 +704,9 @@ impl CompositedLayer {
         let content_frame = if self.stage.is_some() {
             NSRect::new(NSPoint::new(-gx, -gy), NSSize::new(width, height))
         } else {
-            let [at, width] = placement.slide.map_or([0., width], |(_, span)| span);
-            NSRect::new(NSPoint::new(at, 0.), NSSize::new(width, height))
+            let whole = [0., 0., width, height];
+            let [x, y, width, height] = placement.slide.map_or(whole, |(_, page)| page);
+            NSRect::new(NSPoint::new(x, y), NSSize::new(width, height))
         };
         if self.applied.as_ref().map(|applied| applied.clipped) != Some(placement.clipped) {
             unsafe {
@@ -913,7 +923,8 @@ impl CompositedHost {
 
     pub(super) fn moves_layer(&mut self, key: u64, motion: Option<&gpui::LayerMotion>) -> bool {
         let mut layers = self.layers.iter_mut();
-        let Some(layer) = layers.find(|layer| layer.key == key && layer.applied.is_some()) else {
+        let shown = |layer: &&mut CompositedLayer| layer.slid && layer.applied.is_some();
+        let Some(layer) = layers.find(|layer| layer.key == key && shown(layer)) else {
             return false;
         };
         if let Some(motion) = motion
@@ -927,7 +938,8 @@ impl CompositedHost {
 
     pub(super) fn keep_motions(&mut self, drawn: &[PreparedGroup]) {
         for layer in &mut self.layers {
-            if !drawn.iter().any(|ready| ready.group.key == layer.key) {
+            let slides = |ready: &PreparedGroup| ready.group.slide.map(|slide| slide.key);
+            if !drawn.iter().any(|ready| slides(ready) == Some(layer.key)) {
                 layer.motion = None;
             }
         }
@@ -1159,9 +1171,9 @@ impl CompositedHost {
                 .as_ref()
                 .map_or(gpui_view, |(_, view): &(u64, Retained<NSView>)| &**view);
             layer.place(placement.clone(), host, anchor, reorder);
-            if layer.motion.is_none()
-                && let Some((offset, _)) = placement.slide
-            {
+            let slid = std::mem::replace(&mut layer.slid, placement.slide.is_some());
+            if layer.motion.is_none() && (slid || layer.slid) {
+                let offset = placement.slide.map_or(0., |(offset, _)| offset);
                 sliding_layer::drive(&layer.container, &gpui::LayerMotion::Idle(offset));
             }
             previous = Some((layer.key, layer.container.clone()));
@@ -1253,7 +1265,7 @@ pub(super) fn prepare(
             });
         prepared.groups.push(group);
     }
-    prepared.keep_slides_in_order(groups);
+    prepared.keep_paint_order(groups);
     prepared
 }
 
@@ -1512,11 +1524,12 @@ mod tests {
             let clip = scaled(left, 20., 100., 100.);
             let mut group = test_glass_group();
             (group.index, group.key, group.glass) = (index, index as u64, None);
-            group.slide = Some(LayerSlide {
+            group.slide = Some(gpui::LayerSlide {
                 key: group.key,
                 clip,
                 page: clip,
                 offset: ScaledPixels(0.),
+                layered: true,
             });
             group
         };
@@ -1534,7 +1547,7 @@ mod tests {
                         height: 100,
                     },
                 }));
-            prepared.keep_slides_in_order(&groups);
+            prepared.keep_paint_order(&groups);
             let kept = prepared.groups.iter().map(|ready| ready.group.index);
             kept.collect::<Vec<_>>()
         };
@@ -1542,6 +1555,36 @@ mod tests {
         assert_eq!(shown(&[0, 2]), [2], "the page under a missing one");
         assert_eq!(shown(&[1, 2]), [1, 2], "the page over a missing one");
         assert_eq!(shown(&[0, 1]), [0, 1], "a missing page elsewhere");
+    }
+
+    #[test]
+    fn glass_under_a_page_without_a_drawable_waits_for_it() {
+        let glass = test_glass_group();
+        let mut page = test_glass_group();
+        (page.index, page.key, page.glass) = (1, 1, None);
+        page.slide = Some(gpui::LayerSlide {
+            key: 1,
+            clip: scaled(100., 20., 200., 100.),
+            page: scaled(100., 20., 200., 100.),
+            offset: ScaledPixels(0.),
+            layered: true,
+        });
+        let window = size(DevicePixels(800), DevicePixels(600));
+        let ready = |group: &CompositedGroup| PreparedGroup {
+            group: group.clone(),
+            pixels: PixelRect::covering(group.bounds, window).unwrap(),
+        };
+        let groups = [glass.clone(), page.clone()];
+        let mut both = Prepared::none();
+        both.groups.extend([ready(&glass), ready(&page)]);
+        both.keep_paint_order(&groups);
+        assert_eq!(both.groups.len(), 2);
+        assert!(!both.missing_visible_glass(&groups, window));
+        let mut without_page = Prepared::none();
+        without_page.groups.push(ready(&glass));
+        without_page.keep_paint_order(&groups);
+        assert!(without_page.groups.is_empty(), "glass would cover the page");
+        assert!(without_page.missing_visible_glass(&groups, window));
     }
 
     #[test]
@@ -1558,7 +1601,7 @@ mod tests {
             unsafe { msg_send![msg_send![class!(NSView), alloc], initWithFrame: frame] };
         host.addSubview(&gpui_view);
         let window = size(DevicePixels(800), DevicePixels(600));
-        let clip = scaled(20., 20., 200., 100.);
+        let clip = scaled(20.75, 20.5, 99.5, 99.);
         let group = CompositedGroup {
             index: 0,
             key: 7,
@@ -1574,6 +1617,7 @@ mod tests {
                 clip,
                 page: scaled(220., 20., 300., 100.),
                 offset: ScaledPixels(60.),
+                layered: true,
             }),
         };
         let mut composited = CompositedHost::default();
@@ -1595,13 +1639,14 @@ mod tests {
             |rect| rect,
         );
         assert!(layout.containers[0].clipped);
-        assert_eq!(layout.containers[0].slide, Some((30., [100., 150.])));
         let placed = composited.place(&layout, &host, &gpui_view);
         let shown = placed[0].view.frame();
-        assert_eq!((shown.origin.x, shown.size.width), (10., 100.));
+        assert_eq!(shown.origin, NSPoint::new(10.375, 300. - 59.75));
+        assert_eq!(shown.size, NSSize::new(49.75, 49.5), "exactly the clip");
         let page = placed[0].content.frame();
-        assert_eq!((page.origin.x, page.size.width), (100., 150.));
-        assert_eq!(page.size.height, shown.size.height);
+        assert_eq!(shown.origin.x + page.origin.x, 110.);
+        assert_eq!(shown.origin.y + page.origin.y, 300. - 60.);
+        assert_eq!(page.size, NSSize::new(150., 50.), "every page pixel");
         drop(placed);
         assert!(!composited.moves_layer(7, None));
         assert!(composited.moves_layer(7, Some(&motion)));
@@ -1623,6 +1668,59 @@ mod tests {
             !composited.moves_layer(7, None),
             "a withdrawn page redraws again"
         );
+    }
+
+    #[test]
+    fn a_container_reused_without_a_slide_sheds_its_offset() {
+        let Some(device) = objc2_metal::MTLCreateSystemDefaultDevice() else {
+            return;
+        };
+        let like = CAMetalLayer::new();
+        like.setDevice(Some(&device));
+        let frame = NSRect::new(NSPoint::new(0., 0.), NSSize::new(400., 300.));
+        let host: Retained<NSView> =
+            unsafe { msg_send![msg_send![class!(NSView), alloc], initWithFrame: frame] };
+        let gpui_view: Retained<NSView> =
+            unsafe { msg_send![msg_send![class!(NSView), alloc], initWithFrame: frame] };
+        host.addSubview(&gpui_view);
+        let window = size(DevicePixels(800), DevicePixels(600));
+        let mut group = test_glass_group();
+        group.glass = None;
+        let plain = group.clone();
+        group.slide = Some(gpui::LayerSlide {
+            key: group.key,
+            clip: group.bounds,
+            page: group.bounds,
+            offset: ScaledPixels(60.),
+            layered: true,
+        });
+        let mut composited = CompositedHost::default();
+        composited.layers_for(std::slice::from_ref(&group), &like, 2., window);
+        let place = |composited: &mut CompositedHost, group: &CompositedGroup| {
+            let groups = [PreparedGroup {
+                group: group.clone(),
+                pixels: PixelRect::covering(group.bounds, window).unwrap(),
+            }];
+            let view = [0., 0., 400., 300.];
+            let layout =
+                CompositedLayout::new(&groups, 2., view, composited.preparations(), |rect| rect);
+            composited.keep_motions(&groups);
+            let placed = composited.place(&layout, &host, &gpui_view);
+            let path = objc2_foundation::ns_string!("sublayerTransform.translation.x");
+            unsafe {
+                let layer: Retained<AnyObject> = msg_send![placed[0].view, layer];
+                let offset: Retained<AnyObject> = msg_send![&*layer, valueForKeyPath: path];
+                let offset: f64 = msg_send![&*offset, doubleValue];
+                offset
+            }
+        };
+        assert_eq!(place(&mut composited, &group), 30.);
+        let motion = gpui::LayerMotion::Tracking(45.);
+        assert!(composited.moves_layer(9, Some(&motion)));
+        assert_eq!(place(&mut composited, &group), 45.);
+        assert_eq!(place(&mut composited, &plain), 0.);
+        assert!(!composited.moves_layer(9, Some(&motion)));
+        assert_eq!(place(&mut composited, &plain), 0.);
     }
 
     #[test]

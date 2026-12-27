@@ -121,8 +121,10 @@ impl Window {
         let offset = px(layer.motion.offset(now));
         let scale = self.scale_factor();
         let rest = moved.scale(scale);
+        let window = Bounds::new(Point::default(), self.viewport_size());
+        let clip = clip.intersect(&window);
         let slide = snapshot.slide(layer.key, rest, clip.scale(scale), offset.scale(scale));
-        let widest = self.viewport_size().width.scale(scale);
+        let widest = window.size.width.scale(scale);
         if self.supports_layer_motion()
             && self.fast_layers.painting.is_none()
             && let Some(slide) = slide.filter(|slide| slide.page.size.width <= widest)
@@ -149,12 +151,12 @@ impl Window {
         }
         let scale = self.scale_factor();
         let mut shown = Vec::new();
-        for slide in self.rendered_frame.scene.slides_mut() {
+        self.rendered_frame.scene.place_slides(&mut |slide| {
             if let Some((_, motion)) = self.sliding_layers.get(&slide.key) {
                 slide.offset = px(motion.offset(now)).scale(scale);
                 shown.push(slide.key);
             }
-        }
+        });
         self.sliding_layers.retain(|key, (_, motion)| {
             if motion.animation(now).is_none() {
                 *motion = LayerMotion::Idle(motion.rest());

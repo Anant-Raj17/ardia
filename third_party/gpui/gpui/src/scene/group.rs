@@ -56,6 +56,7 @@ pub struct LayerSlide {
     pub clip: Bounds<ScaledPixels>,
     pub page: Bounds<ScaledPixels>,
     pub offset: ScaledPixels,
+    pub layered: bool,
 }
 
 impl LayerSlide {
@@ -64,19 +65,9 @@ impl LayerSlide {
         Bounds::new(origin, self.page.size)
     }
 
-    #[allow(missing_docs)]
-    pub fn drawn_inline(
-        slides: impl DoubleEndedIterator<Item = Self>,
-        composited: impl Fn(u64) -> bool,
-    ) -> Vec<u64> {
-        let mut inline: Vec<Self> = Vec::new();
-        for slide in slides.rev() {
-            let under = |later: &Self| later.clip.intersects(&slide.clip);
-            if !composited(slide.key) || inline.iter().any(under) {
-                inline.push(slide);
-            }
-        }
-        inline.into_iter().map(|slide| slide.key).collect()
+    fn on_screen(&self) -> Bounds<ScaledPixels> {
+        let end = self.clip.bottom_right().map(|edge| edge.round());
+        Bounds::from_corners(self.clip.origin.map(|edge| edge.round()), end)
     }
 }
 
@@ -121,6 +112,7 @@ impl SceneSnapshot {
             clip,
             page,
             offset,
+            layered: false,
         })
     }
 }
@@ -270,41 +262,76 @@ impl Scene {
         });
     }
 
-    pub(crate) fn slides_mut(&mut self) -> impl Iterator<Item = &mut LayerSlide> {
-        let painted = self.paint_operations.iter_mut();
-        let styles = painted.filter_map(|operation| match operation {
-            PaintOperation::StartGroup(style) => style.slide.as_mut(),
-            _ => None,
-        });
-        styles.chain(
-            self.groups
-                .iter_mut()
-                .filter_map(|group| group.slide.as_mut()),
-        )
+    pub(crate) fn place_slides(&mut self, place: &mut dyn FnMut(&mut LayerSlide)) {
+        for operation in &mut self.paint_operations {
+            if let PaintOperation::StartGroup(style) = operation {
+                style.slide.iter_mut().for_each(&mut *place);
+            }
+        }
+        for group in &mut self.groups {
+            group.slide.iter_mut().for_each(&mut *place);
+            if group.upper_key.is_some() {
+                group.content.borrow_mut().place_slides(place);
+            }
+        }
     }
 
     pub(crate) fn try_push_sliding_layer(&mut self, slide: LayerSlide) -> bool {
-        let pixels = |slide: &LayerSlide| slide.page.size.width.0 * slide.page.size.height.0;
-        let mut spent = pixels(&slide);
-        for operation in &self.paint_operations {
-            if let PaintOperation::StartGroup(style) = operation {
-                spent += style.slide.as_ref().map_or(0., pixels);
+        let empty = slide.on_screen().is_empty() || slide.page.is_empty();
+        if empty || self.effects_active() || self.composites_without_effects() {
+            return false;
+        }
+        self.push_styled_group(GroupStyle {
+            alpha: 1.,
+            blur: None,
+            surface: None,
+            slide: Some(slide),
+        });
+        true
+    }
+
+    pub(super) fn choose_sliding_layers(&mut self) {
+        if self.groups.iter().all(|group| group.slide.is_none()) {
+            return;
+        }
+        let (mut layered, mut inline) = (Vec::new(), Vec::<Bounds<ScaledPixels>>::new());
+        let (mut spent, mut inside) = (0., false);
+        for operation in self.paint_operations.iter().rev() {
+            let shown = match operation {
+                PaintOperation::StartGroup(style) if style.slide.is_some() => {
+                    inside = false;
+                    continue;
+                }
+                _ if inside => continue,
+                PaintOperation::Primitive(Primitive::Group(PaintGroup {
+                    slide: Some(slide),
+                    ..
+                })) => {
+                    inside = true;
+                    let pixels = slide.page.size.width.0 * slide.page.size.height.0;
+                    let slides = self.groups.iter().filter_map(|group| group.slide);
+                    if spent + pixels <= MAX_SLIDING_PIXELS
+                        && slides.filter(|other| other.key == slide.key).count() == 1
+                        && !inline.iter().any(|over| over.intersects(&slide.clip))
+                    {
+                        spent += pixels;
+                        layered.push(slide.key);
+                        continue;
+                    }
+                    slide.clip
+                }
+                PaintOperation::Primitive(primitive) => primitive.clipped_bounds(),
+                PaintOperation::LiquidGlass(region) => region.visible_bounds(),
+                PaintOperation::VisualEffect(region) => region.visible_bounds(),
+                _ => continue,
+            };
+            inline.push(shown);
+        }
+        for group in &mut self.groups {
+            if let Some(slide) = &mut group.slide {
+                slide.layered = layered.contains(&slide.key);
             }
         }
-        let admitted = !slide.clip.is_empty()
-            && !slide.page.is_empty()
-            && spent <= MAX_SLIDING_PIXELS
-            && !self.effects_active()
-            && !self.composites_without_effects();
-        if admitted {
-            self.push_styled_group(GroupStyle {
-                alpha: 1.,
-                blur: None,
-                surface: None,
-                slide: Some(slide),
-            });
-        }
-        admitted
     }
 
     pub(crate) fn push_styled_group(&mut self, style: GroupStyle) {
@@ -387,7 +414,7 @@ impl Scene {
             .reduce(|joined, bounds| joined.join(&bounds));
         let bounds = match surface {
             Some(surface) if !surface.bounds.is_empty() => Some(surface.bounds),
-            _ => slide.map(|slide| slide.clip).or(bounds),
+            _ => slide.map(|slide| slide.on_screen()).or(bounds),
         };
         let Some(bounds) = bounds else {
             insert_lifted(self);
@@ -1096,7 +1123,7 @@ impl Scene {
         at: DrawOrder,
         glass: Bounds<ScaledPixels>,
     ) -> Option<Bounds<ScaledPixels>> {
-        if matches!(&primitive, Primitive::Group(group) if group.surface.is_some() || group.slide.is_some() || group.upper_key.is_some())
+        if matches!(&primitive, Primitive::Group(group) if group.surface.is_some() || group.slide.is_some_and(|slide| slide.layered) || group.upper_key.is_some())
         {
             self.push_primitive(primitive, at);
             return None;
@@ -1396,7 +1423,7 @@ impl Scene {
             .enumerate()
             .filter_map(|(index, group)| self.composited_group(index, group))
             .collect::<Vec<_>>();
-        let mut composited = candidates
+        candidates
             .iter()
             .filter(|group| {
                 candidates
@@ -1406,17 +1433,11 @@ impl Scene {
                     == 1
             })
             .cloned()
-            .collect::<Vec<_>>();
-        let slides = self.groups.iter().filter_map(|group| group.slide);
-        let inline = LayerSlide::drawn_inline(slides, |key| {
-            composited.iter().any(|group| group.key == key)
-        });
-        composited.retain(|group| group.slide.is_none() || !inline.contains(&group.key));
-        composited
+            .collect()
     }
 
     fn composited_group(&self, index: usize, group: &PaintGroup) -> Option<CompositedGroup> {
-        let slide = group.slide.filter(|slide| !self.paints_over_slide(slide));
+        let slide = group.slide.filter(|slide| slide.layered);
         if let Some(key) = group.upper_key.or(slide.map(|slide| slide.key)) {
             return Some(CompositedGroup {
                 index,
@@ -1489,28 +1510,6 @@ impl Scene {
             rounded_clips: Vec::new(),
             holes: Vec::new(),
             slide: None,
-        })
-    }
-
-    fn paints_over_slide(&self, slide: &LayerSlide) -> bool {
-        let (mut inside, mut after) = (false, false);
-        self.paint_operations.iter().any(|operation| {
-            let visible = match operation {
-                PaintOperation::StartGroup(style) => {
-                    inside |= style.slide.is_some();
-                    return false;
-                }
-                PaintOperation::Primitive(Primitive::Group(group)) if group.slide.is_some() => {
-                    inside = false;
-                    after |= group.slide.is_some_and(|painted| painted.key == slide.key);
-                    return false;
-                }
-                PaintOperation::Primitive(primitive) => primitive.clipped_bounds(),
-                PaintOperation::LiquidGlass(region) => region.visible_bounds(),
-                PaintOperation::VisualEffect(region) => region.visible_bounds(),
-                _ => return false,
-            };
-            after && !inside && visible.intersects(&slide.clip)
         })
     }
 
@@ -1657,6 +1656,7 @@ mod tests {
             clip,
             page: clip,
             offset: ScaledPixels(5.),
+            layered: false,
         }
     }
 
@@ -1714,19 +1714,106 @@ mod tests {
     }
 
     #[test]
-    fn a_page_slides_in_a_layer_only_within_the_budget_and_over_native_effects() {
-        let megapixels = |count: f32| square(0., count * 1024. * 1024. / 10.);
+    fn a_page_slides_in_a_layer_only_over_native_effects() {
         let mut scene = Scene::default();
         assert!(!scene.try_push_sliding_layer(sliding(1, square(0., 40.))));
         scene.insert_visual_effect(effect(0.));
-        assert!(!scene.try_push_sliding_layer(sliding(1, square(0., 0.))));
-        assert!(!scene.try_push_sliding_layer(sliding(1, megapixels(9.))));
-        assert!(scene.try_push_sliding_layer(sliding(1, megapixels(7.))));
+        assert!(!scene.try_push_sliding_layer(sliding(1, square(0., 0.4))));
+        let mut blank = sliding(1, square(0., 40.));
+        blank.page = square(0., 0.);
+        assert!(!scene.try_push_sliding_layer(blank));
+        assert!(scene.try_push_sliding_layer(sliding(1, square(0., 40.))));
         assert!(!scene.try_push_sliding_layer(sliding(2, square(0., 40.))));
         scene.pop_group();
-        assert!(!scene.try_push_sliding_layer(sliding(2, megapixels(2.))));
-        assert!(scene.try_push_sliding_layer(sliding(2, square(0., 40.))));
+    }
+
+    fn layered_keys(scene: &Scene) -> Vec<u64> {
+        let layers = scene.composited_groups().into_iter();
+        layers.map(|group| group.key).collect()
+    }
+
+    fn wide_slide(scene: &mut Scene, key: u64, left: f32, megapixels: f32) {
+        let mut page = sliding(key, square(left, 40.));
+        page.page = square(left, megapixels * 1024. * 1024. / 10.);
+        assert!(scene.try_push_sliding_layer(page));
         scene.pop_group();
+    }
+
+    #[test]
+    fn cached_and_fresh_pages_share_one_pixel_budget() {
+        let mut cached = Scene::default();
+        cached.insert_visual_effect(effect(0.));
+        wide_slide(&mut cached, 1, 100., 7.);
+        cached.finish();
+        assert_eq!(layered_keys(&cached), [1]);
+        for left in [120., 200.] {
+            let mut scene = Scene::default();
+            scene.insert_visual_effect(effect(0.));
+            wide_slide(&mut scene, 2, left, 2.);
+            scene.replay(0..cached.len(), &cached);
+            scene.finish();
+            assert_eq!(scene.groups.len(), 2);
+            assert_eq!(layered_keys(&scene), [1], "at {left}");
+        }
+        let mut scene = Scene::default();
+        scene.replay(0..cached.len(), &cached);
+        wide_slide(&mut scene, 2, 120., 2.);
+        scene.finish();
+        assert_eq!(layered_keys(&scene), [2], "the page on top keeps its layer");
+    }
+
+    #[test]
+    fn a_page_under_one_that_shares_its_key_with_another_is_drawn_inline() {
+        let mut scene = Scene::default();
+        scene.insert_visual_effect(effect(0.));
+        slide_within(&mut scene, 3, square(30., 40.));
+        slide_within(&mut scene, 1, square(60., 40.));
+        slide_within(&mut scene, 1, square(200., 40.));
+        slide_within(&mut scene, 2, square(90., 40.));
+        scene.finish();
+        assert_eq!(layered_keys(&scene), [2]);
+    }
+
+    #[test]
+    fn a_page_drawn_inline_over_glass_is_lifted_above_it() {
+        for (over, lifted) in [(None, false), (Some(80.), true)] {
+            let mut scene = Scene::default();
+            let surface = NativeGlassSurface {
+                id: 7,
+                bounds: square(0., 100.),
+                content_mask: square(0., 100.),
+                corner_radius: ScaledPixels(4.),
+                style: LiquidGlassStyle::Regular,
+                tint: None,
+            };
+            scene.push_glass_surface(surface, 1.);
+            scene.insert_primitive(opaque(0., 100.));
+            scene.pop_group();
+            slide_within(&mut scene, 1, square(0., 100.));
+            if let Some(x) = over {
+                scene.insert_primitive(opaque(x, 10.));
+            }
+            scene.finish();
+            let layers = scene.composited_groups();
+            assert_eq!(layers.len(), 2);
+            assert_eq!(layers[0].key, 7);
+            assert_eq!(layers[1].slide.is_some(), !lifted);
+            scene.place_slides(&mut |slide| slide.offset = ScaledPixels(9.));
+            let top = &scene.groups[layers[1].index];
+            let slide = match lifted {
+                true => top.content.borrow().groups[0].slide,
+                false => top.slide,
+            };
+            assert_eq!(slide.map(|slide| slide.offset), Some(ScaledPixels(9.)));
+        }
+    }
+
+    #[test]
+    fn a_page_drawn_inline_covers_the_pixels_whose_centers_are_in_its_clip() {
+        let mut scene = Scene::default();
+        scene.insert_visual_effect(effect(0.));
+        slide_within(&mut scene, 1, square(20.75, 99.5));
+        assert_eq!(scene.groups[0].bounds, square(21., 99.));
     }
 
     #[test]

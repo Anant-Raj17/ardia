@@ -5240,6 +5240,7 @@ mod tests {
                 clip: canvas,
                 page: scaled_bounds(8., 16., 8.),
                 offset: ScaledPixels(offset),
+                layered: false,
             });
             let (direct, inline) = (render(&direct)?, render(&inline)?);
             for x in 0..48 {

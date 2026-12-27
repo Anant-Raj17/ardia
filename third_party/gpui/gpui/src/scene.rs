@@ -1600,6 +1600,7 @@ impl Scene {
         sort_small_by_order(&mut self.adopted_native_views, |native_view| {
             native_view.order
         });
+        self.choose_sliding_layers();
         self.lift_paint_over_glass();
         self.order_attached_native_views();
 
