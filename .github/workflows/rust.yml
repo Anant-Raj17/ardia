@@ -434,7 +434,7 @@ jobs:
           fmt_pid=""
           trap 'if [ -n "$fmt_pid" ]; then kill "$fmt_pid" 2>/dev/null || true; wait "$fmt_pid" 2>/dev/null || true; fi' EXIT
           . ../../scripts/lib/rust-format.sh
-          check_format "" '*.rs' >"$fmt_log" 2>&1 &
+          check_format "" '*.rs' ':!target' >"$fmt_log" 2>&1 &
           fmt_pid=$!
           clippy_rc=0
           cargo clippy --locked --all-targets --all-features -- -D warnings || clippy_rc=$?

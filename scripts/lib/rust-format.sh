@@ -49,9 +49,11 @@ check_format() {
   cargo fmt --check -- --verbose >"$scratch/log" 2>&1 || status=1
   grep -Ev '^(Formatting|Spent|Using rustfmt config file) ' "$scratch/log" || true
   sed -n 's/^Formatting //p' "$scratch/log" | without_root "$root" | sed -e :up -e 's|[^/][^/]*/\.\./||' -e 't up' >"$scratch/reached"
-  git ls-files -z --cached --others --exclude-standard -- "$@" | REACHED="$scratch/reached" perl -0ne '
-    BEGIN { local $/ = "\n"; open my $in, "<", $ENV{REACHED} or die "$!\n"; while (<$in>) { chomp; $seen{$_} = 1 } }
-    chomp; print "$_\0" unless $seen{$_}++;
+  git ls-files -z --cached --others --exclude-standard -- "$@" | REACHED="$scratch/reached" perl -0e '
+    { local $/ = "\n"; open my $in, "<", $ENV{REACHED} or die "$!\n"; while (<$in>) { chomp; $seen{$_} = 1 } }
+    chomp(my @files = <STDIN>);
+    /^([^\n]+)\n/ and delete $seen{$1} for @files;
+    $seen{$_}++ or print "$_\0" for @files;
   ' >"$scratch/unreached" || status=1
   while IFS= read -r -d '' file; do
     if [ -f "$file" ]; then

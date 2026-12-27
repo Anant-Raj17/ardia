@@ -52,6 +52,8 @@ test("the Rust workflow checks core-rs files that no crate names, each with the 
   for (const [path, text] of Object.entries(manifests)) write(`${core}/${path}`, text);
   const editions = {
     "crates/shared/src/forgotten.rs": "2021",
+    "crates/shared/src/cut.rs": "2021",
+    "crates/shared/src/cut.rs\nb.rs": "2021",
     "crates/table/src/forgotten.rs": "2021",
     "crates/newer/src/deep/down/forgotten.rs": "2024",
     "crates/indented/src/forgotten.rs": "2018",
@@ -73,7 +75,7 @@ test("the Rust workflow checks core-rs files that no crate names, each with the 
   const files = Object.keys(editions);
   const oneLine = (file) => file.replace("\n", " and ");
   write(`${core}/crates/shared/src/lib.rs`, "drift, which cargo fmt reports itself\n");
-  tool("cargo", 'if [ "$1" = fmt ]; then echo "Formatting $PWD/crates/shared/src/lib.rs"; fi\nexit 0');
+  tool("cargo", 'if [ "$1" = fmt ]; then printf "Formatting %s\\n" "$PWD/crates/shared/src/lib.rs" "$PWD/crates/shared/src/cut.rs" b.rs | sed "s/^Formatting b/b/"; fi\nexit 0');
   tool("rustfmt", [
     'edition=; files=; while [ $# -gt 0 ]; do case "$1" in --edition) edition=$2; shift ;; -*) ;; *) files="$files $1" ;; esac; shift; done',
     'text=$(cat $files)',
@@ -84,7 +86,8 @@ test("the Rust workflow checks core-rs files that no crate names, each with the 
   git("init", "-q");
   const run = (drifted) => {
     for (const file of files) write(`${core}/${file}`, `${oneLine(file)}${file === drifted ? " drift" : ""}\n`);
-    git("add", "-A");
+    git("add", "-A", "--", ":!packages/core-rs/target");
+    write(`${core}/target/debug/build/cbindgen/out/tests.rs`, "drift from a restored build cache\n");
     write("log", "");
     const result = spawnSync("bash", ["-c", step.run], {
       cwd: join(root, core), encoding: "utf8",

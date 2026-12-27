@@ -6703,7 +6703,7 @@ test("rust.yml parallelizes checkouts, overlaps fmt with clippy, and narrows cor
   }
   const fmtClippy = jobs["core-linux"].steps.find((s) => s.name === "Format and Clippy");
   assert.ok(fmtClippy, "core-linux combines Format and Clippy");
-  assert.match(fmtClippy.run, /^check_format "" '\*\.rs' >"\$fmt_log" 2>&1 &$/m, "every Rust file in packages/core-rs is checked, also one cargo fmt never opens");
+  assert.match(fmtClippy.run, /^check_format "" '\*\.rs' ':!target' >"\$fmt_log" 2>&1 &$/m, "every Rust file in packages/core-rs is checked, also one cargo fmt never opens, but never what a restored cache built: this job has no .gitignore");
   assert.match(fmtClippy.run, /cargo clippy --locked --all-targets --all-features -- -D warnings \|\| clippy_rc=\$\?/);
   assert.match(fmtClippy.run, /\[ "\$fmt_rc" -eq 0 \] \|\| exit "\$fmt_rc"/);
   assert.match(fmtClippy.run, /\[ "\$clippy_rc" -eq 0 \] \|\| exit "\$clippy_rc"/);
