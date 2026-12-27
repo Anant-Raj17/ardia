@@ -577,6 +577,18 @@ fn a_helper_that_outlives_its_deadline_is_stopped() {
 }
 
 #[test]
+fn a_program_that_keeps_the_helpers_output_open_holds_no_update_up() {
+    let lib = tempfile::tempdir().unwrap();
+    let helper = helper_script(lib.path(), "sleep 20 &\necho $!\nexit 3");
+    let run = run_helper(&mut Command::new(helper), Duration::from_secs(10));
+    let child = run.last_line.parse().unwrap();
+    let runs = unsafe { libc::kill(child, libc::SIGKILL) } == 0;
+    assert!(runs, "the update waited until the program was gone");
+    assert!(!run.timed_out);
+    assert_eq!(run.exit, Some(3));
+}
+
+#[test]
 fn the_install_is_read_from_the_helper_and_the_marker() {
     let lib = tempfile::tempdir().unwrap();
     let env = helper_env(|_| None);

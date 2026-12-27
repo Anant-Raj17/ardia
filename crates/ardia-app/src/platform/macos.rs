@@ -58,6 +58,8 @@ pub(crate) mod control_signals;
 #[cfg(test)]
 #[path = "../system_contrast/desktop.rs"]
 mod desktop_contrast;
+#[path = "../spawn/answer.rs"]
+pub(crate) mod spawn_answer;
 #[path = "../import_readers/dia_tabs/macos.rs"]
 mod dia_tabs_mac;
 #[path = "../import_readers/dia_tabs.rs"]
