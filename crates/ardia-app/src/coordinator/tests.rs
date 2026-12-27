@@ -1847,7 +1847,7 @@ fn warned_quit_shortcut_app() -> (Arc<AppCoordinator>, WindowId) {
     (app, window)
 }
 
-fn quit_hints(app: &AppCoordinator, window: &WindowId) -> Vec<Option<i64>> {
+fn quit_hints(app: &AppCoordinator, window: &WindowId) -> Vec<u64> {
     let keys = ardia_ui::keybindings::hint(&app.store().snapshot(), "std:quit:").expect("keys");
     let hint = format!("Press {keys} again to quit");
     app.store()
@@ -1858,19 +1858,24 @@ fn quit_hints(app: &AppCoordinator, window: &WindowId) -> Vec<Option<i64>> {
         .toasts
         .iter()
         .filter(|toast| toast.message == hint)
-        .map(|toast| toast.expires_at)
+        .map(|toast| toast.id)
         .collect()
+}
+
+fn press_quit_at(app: &AppCoordinator, start: std::time::Instant, after: std::time::Duration) {
+    app.set_clock(move || start + after);
+    app.quit_shortcut_pressed();
 }
 
 #[test]
 fn the_quit_shortcut_quits_on_a_second_press_instead_of_asking() {
-    use crate::quit_shortcut::HINT_MS;
     use ardia_ui::quit_shortcut::HELD;
 
     let warnings = crate::close_warnings::WarningCaptureGuard::new();
     let (app, window) = warned_quit_shortcut_app();
+    let start = std::time::Instant::now();
 
-    app.quit_shortcut_pressed_at(1_000);
+    press_quit_at(&app, start, std::time::Duration::ZERO);
     assert!(warnings.take_reply().is_none(), "no quit dialog");
     assert!(!quits(&app) && current_attempt(&app) == 0);
     assert_eq!(quit_hints(&app, &window).len(), 1);
@@ -1878,37 +1883,67 @@ fn the_quit_shortcut_quits_on_a_second_press_instead_of_asking() {
     assert!(app.take_quit_shortcut(HELD));
     assert!(!quits(&app), "a held key's repeats aren't a second press");
 
-    app.quit_shortcut_pressed_at(1_000 + HINT_MS);
+    press_quit_at(&app, start, crate::quit_shortcut::SECOND_PRESS);
     assert!(warnings.take_reply().is_none());
     assert!(quits(&app));
 }
 
 #[test]
 fn a_late_second_quit_press_hints_again_and_other_quits_still_ask() {
-    use crate::quit_shortcut::HINT_MS;
-
     let warnings = crate::close_warnings::WarningCaptureGuard::new();
     let (app, window) = warned_quit_shortcut_app();
+    let start = std::time::Instant::now();
+    let late = crate::quit_shortcut::SECOND_PRESS + std::time::Duration::from_millis(1);
 
-    let late = crate::quit_shortcut::SECOND_PRESS_MS + 1;
-    app.quit_shortcut_pressed_at(0);
-    app.quit_shortcut_pressed_at(late);
+    press_quit_at(&app, start, std::time::Duration::ZERO);
+    let first = quit_hints(&app, &window);
+    press_quit_at(&app, start, late);
     assert!(!quits(&app));
-    let late_hint = vec![Some(late + HINT_MS)];
-    assert_eq!(
-        quit_hints(&app, &window),
-        late_hint,
-        "the late press shows the hint anew"
-    );
+    let second = quit_hints(&app, &window);
+    assert_eq!(second.len(), 1);
+    assert_ne!(first, second, "the late press shows the hint anew");
 
     app.request_quit_from_user();
     assert!(warnings.take_reply().is_some(), "a menu quit still asks");
-    app.quit_shortcut_pressed_at(late + 1);
+    assert!(
+        quit_hints(&app, &window).is_empty(),
+        "no hint promises a second press beside the question"
+    );
+    press_quit_at(&app, start, late);
     assert!(
         !quits(&app),
         "a pending quit question isn't answered by the shortcut"
     );
-    assert_eq!(quit_hints(&app, &window), late_hint);
+    assert!(quit_hints(&app, &window).is_empty());
+}
+
+#[test]
+fn a_second_quit_press_counts_only_while_its_own_hint_shows() {
+    let _warnings = crate::close_warnings::WarningCaptureGuard::new();
+    let (app, window) = warned_quit_shortcut_app();
+    app.quit_shortcut_pressed();
+    let id = quit_hints(&app, &window)[0];
+    app.dispatch_action(Action::DismissToast {
+        window: window.clone(),
+        id,
+    })
+    .unwrap();
+    app.quit_shortcut_pressed();
+    assert!(!quits(&app), "the hint had already left");
+    assert_eq!(quit_hints(&app, &window).len(), 1);
+
+    let other = open_window(&app, WindowKind::Main, None, None);
+    app.pump();
+    app.dispatch_quietly(Action::CloseWindow {
+        window: window.clone(),
+    });
+    assert!(app.store().snapshot().window(window.as_str()).is_none());
+    app.take_effects();
+    app.quit_shortcut_pressed();
+    assert!(!quits(&app), "the window with the hint had closed");
+    assert_eq!(quit_hints(&app, &other).len(), 1);
+    app.quit_shortcut_pressed();
+    assert!(quits(&app));
 }
 
 #[test]
@@ -1917,7 +1952,7 @@ fn the_quit_shortcut_quits_at_once_when_it_isnt_warned() {
     open_window(&app, WindowKind::Main, None, None);
     app.pump();
     app.take_effects();
-    app.quit_shortcut_pressed_at(0);
+    app.quit_shortcut_pressed();
     assert!(quits(&app));
 }
 
@@ -1982,9 +2017,9 @@ fn the_quit_shortcut_brings_an_open_quit_question_forward_and_never_answers_it()
     assert!(comes_forward(&app), "the question itself");
     let _unanswered = warnings.take_reply().expect("the menu quit asks");
     let asking = current_attempt(&app);
-    for now in [0, 100, 200] {
-        app.quit_shortcut_pressed_at(now);
-        assert!(comes_forward(&app), "press at {now} ms");
+    for press in 1..=3 {
+        app.quit_shortcut_pressed();
+        assert!(comes_forward(&app), "press {press}");
         assert!(warnings.take_reply().is_none(), "it never asks twice");
         assert_eq!(current_attempt(&app), asking);
     }
@@ -2000,7 +2035,7 @@ fn the_quit_shortcut_keeps_the_download_question_when_downloads_are_running() {
     })
     .unwrap();
     app.take_effects();
-    app.quit_shortcut_pressed_at(0);
+    app.quit_shortcut_pressed();
     assert_eq!(download_questions(&app), [(1, true)]);
 }
 
@@ -2008,9 +2043,9 @@ fn the_quit_shortcut_keeps_the_download_question_when_downloads_are_running() {
 fn a_declined_quit_question_leaves_no_second_press_armed() {
     let warnings = crate::close_warnings::WarningCaptureGuard::new();
     let (app, window) = warned_quit_shortcut_app();
-    app.quit_shortcut_pressed_at(0);
+    app.quit_shortcut_pressed();
     app.follow_key_utility(Some(ardia_ui::UtilityWindowKind::Settings));
-    app.quit_shortcut_pressed_at(100);
+    app.quit_shortcut_pressed();
     let declined = crate::close_warnings::WarningAnswer {
         confirmed: false,
         suppressed: false,
@@ -2023,7 +2058,7 @@ fn a_declined_quit_question_leaves_no_second_press_armed() {
         .unwrap();
     app.poll_parked();
     app.follow_key_utility(None);
-    app.quit_shortcut_pressed_at(200);
+    app.quit_shortcut_pressed();
     assert!(
         !quits(&app),
         "the press before the question no longer counts"
@@ -2035,7 +2070,7 @@ fn a_declined_quit_question_leaves_no_second_press_armed() {
 fn a_menu_quit_question_clears_an_armed_shortcut_press() {
     let warnings = crate::close_warnings::WarningCaptureGuard::new();
     let (app, window) = warned_quit_shortcut_app();
-    app.quit_shortcut_pressed_at(0);
+    app.quit_shortcut_pressed();
     app.request_quit_from_user();
     let declined = crate::close_warnings::WarningAnswer {
         confirmed: false,
@@ -2048,7 +2083,7 @@ fn a_menu_quit_question_clears_an_armed_shortcut_press() {
         .send(declined)
         .unwrap();
     app.poll_parked();
-    app.quit_shortcut_pressed_at(100);
+    app.quit_shortcut_pressed();
     assert!(
         !quits(&app),
         "the cancelled menu quit cleared the earlier press"
@@ -2066,7 +2101,7 @@ fn the_quit_shortcut_in_a_utility_window_asks_in_place_of_hinting_behind_it() {
     ] {
         let (app, window) = warned_quit_shortcut_app();
         app.follow_key_utility(Some(kind));
-        app.quit_shortcut_pressed_at(0);
+        app.quit_shortcut_pressed();
         assert!(
             warnings.take_reply().is_some(),
             "{kind:?} shows no toasts, so it asks"
