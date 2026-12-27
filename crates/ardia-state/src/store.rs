@@ -602,14 +602,15 @@ impl BrowserStore {
         ReplaceLibraryOutcome::Applied
     }
 
-    pub fn recall_history(&self, engine: &str, recalled: crate::history::History) {
+    pub fn commit_histories(&self, change: impl FnOnce(&mut crate::history::HistoryMap)) {
         let stamp = self.stamp_now();
         {
             let _commit = self.shared.committing.lock();
-            let mut next = (*self.snapshot()).clone();
-            if !self.admits() || !Arc::make_mut(&mut next.history).recall(engine, recalled) {
+            if !self.admits() {
                 return;
             }
+            let mut next = (*self.snapshot()).clone();
+            change(Arc::make_mut(&mut next.history));
             self.publish_library(next, Topics::HISTORY, stamp);
         }
         self.deliver();

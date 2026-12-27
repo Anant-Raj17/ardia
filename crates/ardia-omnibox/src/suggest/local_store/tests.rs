@@ -27,6 +27,20 @@ fn a_delete_the_disk_refuses_removes_the_file() {
 }
 
 #[test]
+fn replacing_the_history_keeps_a_changed_icon() {
+    let folder = tempfile::tempdir().unwrap();
+    let store = LocalStore::open(folder.path()).unwrap();
+    let mut page = seen(&(0, 1, 0, 1_000));
+    for icon in ["https://a.example/old.png", "https://a.example/new.png"] {
+        page.favicon_url = Some(icon.to_owned());
+        store
+            .replace_history(&storable([page.clone()].into_iter()))
+            .unwrap();
+        assert_eq!(store.query_instant("", 0, 9), [page.clone()]);
+    }
+}
+
+#[test]
 fn nothing_is_stored_while_a_refused_delete_is_still_on_disk() {
     let folder = tempfile::tempdir().unwrap();
     let pages = storable([seen(&(0, 1, 0, 1_000))].into_iter());

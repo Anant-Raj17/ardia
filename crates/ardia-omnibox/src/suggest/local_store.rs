@@ -95,11 +95,6 @@ fn cleaned(page: &LocalPage) -> Option<LocalPage> {
     })
 }
 
-fn visits_of(page: &LocalPage) -> ([u32; 2], Millis, &str) {
-    let counts = [page.visit_count, page.typed_count];
-    (counts, page.last_visit_ms, page.title.as_str())
-}
-
 fn site_of(url: &str) -> String {
     host_of(url).trim_end_matches('.').to_owned()
 }
@@ -192,7 +187,7 @@ impl LocalStore {
             let mut touched = Vec::new();
             for (url, Indexed { page, .. }) in self.pages.read().iter() {
                 let new = changed.get(url).map(|new| &new.0);
-                if new.is_some_and(|new| visits_of(new) == visits_of(page)) {
+                if new == Some(page) {
                     changed.remove(url);
                 } else if new.is_none() && page.visit_count > 0 {
                     touched.extend(urls(tx, &unvisit, [url])?);

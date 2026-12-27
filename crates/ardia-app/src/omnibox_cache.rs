@@ -56,9 +56,7 @@ impl<R: Fn(String, History)> Caches<R> {
                 let pages = LocalStore::open(&profile_dir)?;
                 let saved = pages.query_instant("", 0, MOST_PAGES).into_iter();
                 let last_launch = History::from_entries(saved.map(entry_of));
-                if !last_launch.is_empty() {
-                    (self.recall)(engine.clone(), last_launch);
-                }
+                (self.recall)(engine.clone(), last_launch);
                 let written = None;
                 place.insert(Cache { pages, written })
             }
@@ -120,7 +118,8 @@ impl AppCoordinator {
                 let recall = move |engine: String, last_launch| {
                     if let Some(app) = app.upgrade() {
                         app.post_effect_under(token.clone(), move |app| {
-                            app.store().recall_history(&engine, last_launch);
+                            app.store()
+                                .commit_histories(|map| map.recall(&engine, last_launch));
                         });
                     }
                 };

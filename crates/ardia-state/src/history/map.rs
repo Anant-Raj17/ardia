@@ -9,6 +9,7 @@ pub struct HistoryMap {
     seen: IndexMap<String, Arc<History>>,
     recalled: IndexMap<String, Arc<History>>,
     settled: HashSet<String>,
+    since_wipe: IndexMap<String, Arc<History>>,
 }
 
 impl Deref for HistoryMap {
@@ -32,7 +33,14 @@ impl HistoryMap {
 
     pub fn settled(&self, engine: &str) -> Option<&Arc<History>> {
         self.settled.get(engine)?;
-        self.suggested(engine)
+        let since_wipe = self.since_wipe.get(engine);
+        since_wipe.or_else(|| self.suggested(engine))
+    }
+
+    pub fn wiped(&mut self, engine: String) {
+        self.recalled.shift_remove(&engine);
+        self.settled.insert(engine.clone());
+        self.since_wipe.insert(engine, Arc::default());
     }
 
     pub fn load(&mut self, engine: String, history: Arc<History>) {
@@ -41,9 +49,9 @@ impl HistoryMap {
         self.seen.insert(engine, history);
     }
 
-    pub fn recall(&mut self, engine: &str, mut recalled: History) -> bool {
+    pub fn recall(&mut self, engine: &str, mut recalled: History) {
         if !self.settled.insert(engine.to_owned()) {
-            return false;
+            return;
         }
         let seen = self.seen.get(engine).cloned().unwrap_or_default();
         for entry in seen.entries() {
@@ -53,12 +61,13 @@ impl HistoryMap {
             }
         }
         self.recalled.insert(engine.to_owned(), Arc::new(recalled));
-        true
     }
 
     pub fn edit<T>(&mut self, engine: String, change: impl Fn(&mut History) -> T) {
-        if let Some(recalled) = self.recalled.get_mut(&engine) {
-            change(Arc::make_mut(recalled));
+        for copies in [&mut self.recalled, &mut self.since_wipe] {
+            if let Some(copy) = copies.get_mut(&engine) {
+                change(Arc::make_mut(copy));
+            }
         }
         change(Arc::make_mut(self.seen.entry(engine).or_default()));
     }
@@ -71,6 +80,7 @@ impl HistoryMap {
     pub fn drop_engine(&mut self, engine: &str) {
         self.seen.shift_remove(engine);
         self.recalled.shift_remove(engine);
+        self.since_wipe.shift_remove(engine);
         self.settled.remove(engine);
     }
 }
@@ -128,7 +138,7 @@ mod tests {
                     settled = true;
                 }
                 Step::Recall => {
-                    assert_eq!(map.recall("", history_of([0, 1])), !settled, "{steps:?}");
+                    map.recall("", history_of([0, 1]));
                     recalled |= !settled;
                     settled = true;
                 }
@@ -160,12 +170,44 @@ mod tests {
     }
 
     #[test]
+    fn after_chromium_wipes_its_history_only_later_visits_are_settled() {
+        for pick in 0..7_usize.pow(4) {
+            let steps = std::array::from_fn::<_, 4, _>(|at| pick / 7_usize.pow(at as u32) % 7);
+            let mut map = HistoryMap::default();
+            map.recall("", history_of([0, 1]));
+            map.wiped(String::new());
+            let mut kept = [false; 2];
+            for step in steps {
+                match step {
+                    0 | 1 => {
+                        map.edit(String::new(), |h| h.record_visit(PAGES[step], "", None, 2));
+                        kept[step] = true;
+                    }
+                    2 | 3 => {
+                        map.forget(String::new(), |h| h.remove(PAGES[step - 2]));
+                        kept[step - 2] = false;
+                    }
+                    4 => map.recall("", history_of([0, 1])),
+                    5 => map.load(String::new(), Arc::new(history_of([0, 1]))),
+                    _ => {
+                        map.wiped(String::new());
+                        kept = [false; 2];
+                    }
+                }
+                let settled = map.settled("").unwrap();
+                let settled = PAGES.map(|url| settled.get(url).is_some());
+                assert_eq!(settled, kept, "{steps:?}");
+            }
+        }
+    }
+
+    #[test]
     fn visits_from_before_the_recall_add_to_the_last_launchs() {
         let mut map = HistoryMap::default();
         let mut last = history_of([0, 0]);
         last.set_title(PAGES[0], "Kept");
         map.edit(String::new(), |h| h.record_visit(PAGES[0], "", None, 9));
-        assert!(map.recall("", last));
+        map.recall("", last);
         let shown = map.suggested("").and_then(|h| h.get(PAGES[0])).unwrap();
         assert_eq!((shown.visits, shown.last_visit), (3, 9));
         assert_eq!(shown.title, "Kept");

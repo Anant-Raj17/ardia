@@ -29,7 +29,7 @@ impl Launch {
         let store = fresh_store();
         let recalls = Arc::clone(&store);
         let recall: Box<dyn Fn(String, History)> = Box::new(move |engine, last_launch| {
-            recalls.recall_history(&engine, last_launch);
+            recalls.commit_histories(|map| map.recall(&engine, last_launch));
         });
         let profile = store.snapshot().profile_order[0].clone();
         let mut launch = Launch {
@@ -161,7 +161,7 @@ fn every_way_to_delete_a_page_reaches_the_disk_and_the_next_launch() {
             urls: vec![NEWS.to_owned()],
         },
         Action::ClearHistory {
-            profile: profile.clone(),
+            profile,
             since: None,
             until: NOW,
         },
@@ -188,6 +188,33 @@ fn every_way_to_delete_a_page_reaches_the_disk_and_the_next_launch() {
             assert_eq!(Launch::new(folder.path()).suggested(), left, "{case}");
         }
     }
+}
+
+#[test]
+fn a_wipe_inside_chromium_empties_the_file_even_if_the_app_still_has_the_pages() {
+    let folder = chromium();
+    let mut first = Launch::new(folder.path());
+    first.engine_answers(&[MAIL, NEWS]);
+    first.store.commit_histories(|map| map.wiped(String::new()));
+    first.follow();
+    assert!(!on_disk(folder.path(), ".example"));
+    first.engine_answers(&[MAIL, NEWS]);
+    first.visit("https://later.example/");
+    assert!(!on_disk(folder.path(), "news.example"));
+    drop(first);
+    assert_eq!(
+        Launch::new(folder.path()).suggested(),
+        ["https://later.example/"]
+    );
+}
+
+#[test]
+fn a_visit_before_the_engine_ever_answered_is_saved() {
+    let folder = chromium();
+    let mut first = Launch::new(folder.path());
+    first.visit(MAIL);
+    drop(first);
+    assert_eq!(Launch::new(folder.path()).suggested(), [MAIL]);
 }
 
 #[test]
@@ -228,13 +255,14 @@ fn the_quit_waits_until_the_last_visit_is_saved() {
     let app = AppCoordinator::new(fresh_store(), engine, crate::CoordinatorConfig::default());
     app.start_omnibox_cache(folder.path().to_owned());
     let profile = app.store().snapshot().profile_order[0].clone();
-    let answer = Action::ReplaceHistory {
-        profile: profile.clone(),
-        entries: Vec::new(),
-    };
-    app.store().dispatch(answer).unwrap();
+    let limit = Instant::now() + Duration::from_secs(60);
+    while app.store().snapshot().history.settled("").is_none() {
+        assert!(Instant::now() < limit, "the saved pages were never read");
+        app.pump();
+        std::thread::yield_now();
+    }
     app.store().dispatch(visit(profile, MAIL)).unwrap();
-    assert!(app.stop_extras_by(Instant::now() + Duration::from_secs(60)));
+    assert!(app.stop_extras_by(limit));
     let saved = LocalStore::open(&folder.path().join("Default")).unwrap();
     assert_eq!(saved.query_instant("", 0, 9).len(), 1);
 }
