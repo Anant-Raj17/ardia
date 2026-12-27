@@ -1,10 +1,10 @@
 use ardia_state::sync_engine::scope::{
-    Listing, ScopeOptions, SyncScopeArgs, Transport, TransportError, note_saved_waits, sync_scope,
+    Listing, ScopeOptions, SyncScopeArgs, Transport, TransportError, restore_saved, sync_scope,
 };
 use ardia_state::sync_engine::{Adapter, Clock};
 
 use super::*;
-use crate::commits::{Live, Step};
+use crate::commits::{Live, note_clock_moves_saved, unsaved_clock_moves};
 
 const NOW: i64 = 1_790_000_000_000;
 const HOUR: i64 = 3_600_000;
@@ -130,16 +130,20 @@ enum Event {
     RoundStarts,
     AppScopeSyncs,
     Saves,
+    SavesASetting,
+    GoesBackToTheSavedState,
     Restarts,
 }
 
-const EVENTS: [Event; 7] = [
+const EVENTS: [Event; 9] = [
     Event::TimePasses,
     Event::ClockJumpsAhead,
     Event::ClockJumpsBack,
     Event::RoundStarts,
     Event::AppScopeSyncs,
     Event::Saves,
+    Event::SavesASetting,
+    Event::GoesBackToTheSavedState,
     Event::Restarts,
 ];
 
@@ -178,6 +182,23 @@ impl Computer {
         self.jump_unsaved = true;
     }
 
+    fn fork(&self) -> Computer {
+        let scopes = self.scopes.iter();
+        Computer {
+            doc: parking_lot::Mutex::new(self.doc.lock().clone()),
+            scopes: scopes
+                .map(|(name, state)| (name.clone(), state.clone_with_clock()))
+                .collect(),
+            saved_doc: self.saved_doc.clone(),
+            saved_scopes: self.saved_scopes.clone(),
+            ..*self
+        }
+    }
+
+    fn follows_the_clock(&mut self) {
+        follow_before_saving(&self.doc, &mut self.scopes, &mut Live::None, self.clocks);
+    }
+
     fn does(&mut self, event: Event) {
         match event {
             Event::TimePasses => {
@@ -196,21 +217,22 @@ impl Computer {
                 app.follow_computer_clock(self.clocks);
             }
             Event::Saves => {
-                let (mut live, mut step) = (Live::None, Step::default());
-                follow_before_saving(
-                    &self.doc,
-                    &mut self.scopes,
-                    &mut live,
-                    &mut step,
-                    self.clocks,
-                );
+                self.follows_the_clock();
                 self.saved_doc = self.doc.lock().clone();
-                for name in &step.deltas {
-                    let state = self.scopes[name].clone();
-                    self.saved_scopes.insert(name.clone(), state);
-                }
-                note_saved_waits(&self.saved_scopes, live.every_state(&mut self.scopes));
+                self.saved_scopes = self.scopes.clone();
+                note_clock_moves_saved(&self.saved_scopes, &mut self.scopes);
                 self.jump_unsaved = false;
+            }
+            Event::SavesASetting => {
+                self.follows_the_clock();
+                self.saved_doc.setup_at = self.doc.lock().setup_at;
+                let moves = unsaved_clock_moves(&self.saved_scopes, &self.scopes, &[]);
+                self.saved_scopes.extend(moves);
+                note_clock_moves_saved(&self.saved_scopes, &mut self.scopes);
+                self.jump_unsaved = false;
+            }
+            Event::GoesBackToTheSavedState => {
+                restore_saved(&mut self.scopes, self.saved_scopes.clone());
             }
             Event::Restarts => {
                 self.doc = parking_lot::Mutex::new(self.saved_doc.clone());
@@ -229,33 +251,39 @@ impl Computer {
     }
 }
 
+fn try_every_order(computer: &Computer, done: &mut Vec<Event>, tried: &mut (usize, usize)) {
+    if done.len() == 6 {
+        return;
+    }
+    for event in EVENTS {
+        let mut computer = computer.fork();
+        computer.does(event);
+        done.push(event);
+        let looks_at_the_clock = matches!(
+            event,
+            Event::RoundStarts | Event::Saves | Event::SavesASetting | Event::Restarts
+        );
+        if looks_at_the_clock && computer.jump_lost {
+            tried.1 += 1;
+            if computer.since_start > DAY {
+                let app = &computer.scopes[APP_SCOPE];
+                let over = pairing_overdue(&computer.doc.lock(), app, computer.clocks);
+                assert!(over, "{done:?}");
+            }
+        } else if looks_at_the_clock {
+            tried.0 += 1;
+            let waited = computer.waited;
+            assert_eq!(computer.waits(), (waited, waited), "{done:?}");
+        }
+        try_every_order(&computer, done, tried);
+        done.pop();
+    }
+}
+
 #[test]
 fn no_order_of_jumps_saves_and_restarts_changes_a_wait_that_was_saved() {
-    let (mut kept, mut lost) = (0, 0);
-    for walk in 0..EVENTS.len().pow(6) {
-        let events: Vec<Event> = (0..6)
-            .map(|at| EVENTS[walk / EVENTS.len().pow(at) % EVENTS.len()])
-            .collect();
-        let mut computer = Computer::joins();
-        for (done, event) in events.iter().enumerate() {
-            computer.does(*event);
-            if !matches!(event, Event::RoundStarts | Event::Saves | Event::Restarts) {
-                continue;
-            }
-            let case = || format!("{:?}", &events[..=done]);
-            if computer.jump_lost {
-                lost += 1;
-                if *event != Event::Restarts && computer.since_start > DAY {
-                    let doc = computer.doc.lock().clone();
-                    let app = &computer.scopes[APP_SCOPE];
-                    assert!(pairing_overdue(&doc, app, computer.clocks), "{}", case());
-                }
-            } else {
-                kept += 1;
-                let waited = computer.waited;
-                assert_eq!(computer.waits(), (waited, waited), "{}", case());
-            }
-        }
-    }
+    let mut tried = (0, 0);
+    try_every_order(&Computer::joins(), &mut Vec::new(), &mut tried);
+    let (kept, lost) = tried;
     assert!(kept > 100_000 && lost > 10_000, "{kept} kept, {lost} lost");
 }

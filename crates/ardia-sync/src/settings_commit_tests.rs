@@ -798,6 +798,79 @@ fn a_clock_jump_right_after_launch_survives_the_next_relaunch() {
 }
 
 #[test]
+fn a_setting_saved_alone_takes_a_clock_jump_along_and_nothing_else() {
+    const DAY: i64 = 86_400_000;
+    let _quiet = ardia_telemetry::test_client::quiet_unless_counting();
+    for jump in [-5 * DAY, 5 * DAY] {
+        for goes_back in [false, true] {
+            let case = format!("{jump}, {goes_back}");
+            let (data, _folder, fs, on) = set_up(SMALL_CAP);
+            let now = ardia_state::store::now_ms() - 10 * DAY;
+            joined_at(&on, now);
+            pend_a_bulk_scope_change(&on);
+            let since = |engine: &SyncEngine, file: &str| {
+                let inner = engine.inner.lock();
+                inner.scopes["waits"].damaged.get(file).copied()
+            };
+            let mut inner = on.inner.lock();
+            inner.scopes["waits"].damaged.insert("new".to_owned(), now);
+            drop(inner);
+            runs_at(&on, now + jump);
+            on.queue_type_synced("history", false);
+            assert!(on.setting_edits_saved());
+            assert!(!history_synced(&on), "{case}");
+            assert_eq!(since(&on, "new"), Some(now + jump), "{case}");
+            if goes_back {
+                on.reload_from_head();
+                assert_eq!(since(&on, "file"), Some(now + jump), "{case}: moved once");
+            }
+            drop(on);
+            let relaunched = engine(data.path(), fs);
+            assert!(!history_synced(&relaunched), "{case}");
+            let setup = relaunched.doc.lock().setup_at;
+            assert_eq!(setup, Some(now + jump), "{case}");
+            assert_eq!(since(&relaunched, "file"), Some(now + jump), "{case}");
+            assert_eq!(since(&relaunched, "new"), None, "{case}: it was pending");
+            assert!(!relaunched.inner.lock().scopes.contains_key("bulk"));
+        }
+    }
+}
+
+#[test]
+fn a_save_of_one_scope_takes_the_clock_jump_of_another_but_not_its_pending_changes() {
+    use super::commits::{Live, Step};
+    use super::{APP_SCOPE, Inner};
+    const DAY: i64 = 86_400_000;
+    let _quiet = ardia_telemetry::test_client::quiet_unless_counting();
+    for jump in [-5 * DAY, 5 * DAY] {
+        let (_data, _folder, _fs, on) = set_up(SMALL_CAP);
+        let now = ardia_state::store::now_ms() - 10 * DAY;
+        joined_at(&on, now);
+        runs_at(&on, now + jump);
+        let mut inner = on.inner.lock();
+        let Inner {
+            doc,
+            scopes,
+            writer,
+            ..
+        } = &mut *inner;
+        let pending = (0..400).map(|n| format!("{n}{}", "x".repeat(512)));
+        scopes["waits"].unapplied = pending.collect();
+        let step = Step {
+            deltas: vec![APP_SCOPE.to_owned()],
+            ..Step::default()
+        };
+        writer.commit(doc, scopes, Live::None, step).unwrap();
+        let head = writer.head().unwrap();
+        assert_eq!(head.scopes["waits"].damaged["file"], now + jump, "{jump}");
+        assert_eq!(head.scopes[APP_SCOPE].await_since, Some(now + jump));
+        assert_eq!(head.doc.setup_at, Some(now + jump), "{jump}");
+        assert!(head.scopes["waits"].unapplied.is_empty(), "still pending");
+        assert_eq!(scopes["waits"].unapplied.len(), 400, "{jump}");
+    }
+}
+
+#[test]
 fn the_setup_time_moves_in_the_same_save_as_the_waits_of_its_scope() {
     use super::commits::{Live, Step};
     use super::{APP_SCOPE, Inner};

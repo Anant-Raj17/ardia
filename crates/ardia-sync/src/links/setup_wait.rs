@@ -1,7 +1,7 @@
 use parking_lot::Mutex;
 
 use super::*;
-use crate::commits::{Live, Step};
+use crate::commits::Live;
 
 pub(super) fn pairing_overdue(doc: &SyncDoc, app: &ScopeState, clocks: Clocks) -> bool {
     let now = app.waits_now(clocks);
@@ -28,7 +28,6 @@ pub fn follow_before_saving(
     doc: &Mutex<SyncDoc>,
     scopes: &mut Scopes,
     live: &mut Live<'_>,
-    step: &mut Step,
     clocks: Clocks,
 ) {
     for (name, state) in live.every_state(scopes) {
@@ -36,9 +35,6 @@ pub fn follow_before_saving(
             follow_clock(&mut doc.lock(), state, clocks);
         } else {
             state.follow_computer_clock(clocks);
-        }
-        if state.has_unsaved_clock_moves() && !step.deltas.iter().any(|delta| delta == name) {
-            step.deltas.push(name.to_owned());
         }
     }
 }

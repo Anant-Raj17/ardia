@@ -18,7 +18,7 @@ mod past_oversized;
 pub const SCOPE_GEN: &str = "scopeGen";
 const DOC_IDLE_MS: i64 = 5 * 60_000;
 mod replay;
-pub use replay::replay_edits;
+pub use replay::{note_clock_moves_saved, replay_edits, unsaved_clock_moves};
 
 pub const STALE_COMMITS: &str = "sync_stale_commits";
 
@@ -400,7 +400,7 @@ impl Writer {
             return self.save_deferred(doc, doc_edit.as_ref());
         }
         let clocks = self.outside.clocks();
-        follow_before_saving(doc, scopes, &mut live, &mut step, clocks);
+        follow_before_saving(doc, scopes, &mut live, clocks);
         let mut store = handle.lock();
         if let Some(live_name) = live.name()
             && let Some((records, base)) = &step.touched
@@ -414,7 +414,10 @@ impl Writer {
         let doc_only = doc_edit.is_some();
         let meta = match &doc_edit {
             Some(edit) => match edit.onto(&store.head().doc) {
-                Some(meta) => meta,
+                Some(meta) => SyncDoc {
+                    setup_at: doc.lock().setup_at,
+                    ..meta
+                },
                 None => {
                     drop(store);
                     return Err(no_longer_applies());
@@ -427,7 +430,7 @@ impl Writer {
         let live_name = live.name().map(str::to_owned);
         let (txn, mark_sent, acked, doc_in) = {
             let head = store.head();
-            let mut entries = Vec::new();
+            let mut entries = replay::clock_entries(head, scopes, &step.deltas);
             let mut reset: BTreeSet<String> = BTreeSet::new();
             live.every_state(scopes).for_each(|(name, state)| {
                 if doc_only {
@@ -585,6 +588,7 @@ impl Writer {
                 if let Some(edit) = &doc_edit {
                     edit.apply_live(&mut working);
                 }
+                note_clock_moves_saved(&head.scopes, scopes);
                 replay::note_saved(head, scopes, &mut live);
                 super::session_marks::rebase_recorded(&mut working, |name| {
                     let in_working =

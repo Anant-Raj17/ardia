@@ -8,7 +8,7 @@ const bodyOf = (path, name) => functionBody(production(read(path)), name) ?? ass
 test("every save of sync's state follows the computer's clock first (#17717)", () => {
   const commit = bodyOf(`${sync}/commits.rs`, "commit");
   assert.match(commit, /follow_before_saving\([\s\S]*let mut store = handle\.lock\(\)/, "a clock that jumped since the last look moves the waits in this very save, or a restart loses it");
-  assert.match(bodyOf(`${sync}/links/setup_wait.rs`, "follow_before_saving"), /has_unsaved_clock_moves\(\)[\s\S]*step\.deltas\.push/, "and a scope whose waits moved is written, also if the step didn't ask for it");
+  assert.match(commit, /setup_at: doc\.lock\(\)\.setup_at,[\s\S]*replay::clock_entries\(head, scopes, &step\.deltas\)[\s\S]*note_clock_moves_saved\(&head\.scopes, scopes\)/, "every save takes the moved waits of the other scopes along, and none of their pending changes");
 });
 
 test("sync reads both clocks from one source that a test can replace (#17717)", () => {
