@@ -1036,11 +1036,19 @@ mod tests {
         let table = fake_table();
         let heard = hear_everything(&table);
         engine_notes(r#"{"page":"9","event":"committed","seq":"1"}"#);
+        run_tasks();
         heard.borrow_mut().clear();
-        engine_notes(r#"{"page":"8","event":"focused"}"#);
-        engine_notes(r#"{"page":"7","event":"focused"}"#);
-        engine_notes(r#"{"page":"8","event":"gone"}"#);
-        engine_notes(r#"{"page":"7","event":"committed","seq":"2"}"#);
+        ENGINE.with_borrow_mut(|engine| {
+            for notice in [
+                r#"{"page":"8","event":"focused"}"#,
+                r#"{"page":"7","event":"focused"}"#,
+                r#"{"page":"8","event":"gone"}"#,
+                r#"{"page":"7","event":"committed","seq":"2"}"#,
+            ] {
+                engine.notices.push_back(notice.to_owned());
+            }
+        });
+        NOTICE_WATCH_DUE.set(true);
         table.settle_native_view_notices();
         assert_eq!(*heard.borrow(), vec![NativeViewNotice::Gone(8)]);
         run_tasks();
