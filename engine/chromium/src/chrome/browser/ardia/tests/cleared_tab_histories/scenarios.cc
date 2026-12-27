@@ -142,16 +142,27 @@ void Toggle(std::set<std::string>& held, const std::string& path) {
   }
 }
 
-void EveryOrderOf(const std::string& possible, int length, bool overlapping) {
+void InheritAnUnfinishedClear(World& world) {
+  world.cleared_at = world.clock = 1;
+  base::g_disk.files = {{kMarker, "previous"}, {kNote, "previous"}, {kFirst, "older|0"}};
+  base::g_disk.stuck = {kFirst};
+}
+
+void EveryOrderOf(const std::string& possible, int length, bool overlapping, bool inherited = false) {
   size_t orders = 1;
   for (int i = 0; i < length; ++i) {
     orders *= possible.size();
   }
   for (size_t order = 0; order < orders; ++order) {
     World world;
-    world.Save();
+    if (inherited) {
+      InheritAnUnfinishedClear(world);
+      world.Restart();
+    } else {
+      world.Save();
+    }
     Finish();
-    std::string steps;
+    std::string steps = inherited ? "inherited " : "";
     size_t rest = order;
     for (int i = 0; i < length && !world.clear_is_lost; ++i, rest /= possible.size()) {
       const char step = possible[rest % possible.size()];
@@ -167,6 +178,7 @@ void EveryOrderOf(const std::string& possible, int length, bool overlapping) {
         case 'n': Toggle(base::g_disk.stuck, kNote); break;
         case 'M': Toggle(base::g_disk.locked, kMarker); break;
         case 'N': Toggle(base::g_disk.locked, kNote); break;
+        case 'f': base::g_disk.writes_left = base::g_disk.writes_left ? std::nullopt : std::optional<int>(0); break;
         case 'w': RunNext(Runner().tasks); break;
         case 'a': RunNext(Runner().replies); break;
       }
@@ -184,6 +196,7 @@ void EveryOrderOf(const std::string& possible, int length, bool overlapping) {
     world.Check(steps + " finished");
     base::g_disk.stuck.clear();
     base::g_disk.locked.clear();
+    base::g_disk.writes_left.reset();
     for (int tries = 0; tries < 3; ++tries) {
       world.Retry();
       Finish();
@@ -413,6 +426,25 @@ void ANoteThatCanNotBeShortenedCostsNoLists() {
   }
 }
 
+void AClearFromTheEngineBeforeIsStillFinishedAfterAFullDisk() {
+  for (bool disk_full : {true, false}) {
+    World world;
+    InheritAnUnfinishedClear(world);
+    if (disk_full) {
+      base::g_disk.writes_left = 0;
+    }
+    world.Restart();
+    Finish();
+    assert(world.Generation() == "previous" && world.OldFileLeft() && !world.OnDisk(kNote).empty());
+    world.StopArdia();
+    base::g_disk.writes_left.reset();
+    base::g_disk.stuck.clear();
+    world.Restart();
+    Finish();
+    world.CheckAllGone("a clear from the engine before, disk freed");
+  }
+}
+
 void AProfileThatCanNotBeLookedAtIsNotTakenForDeleted() {
   World world;
   world.Save();
@@ -477,8 +509,9 @@ void ADeletedProfileIsNotBroughtBack() {
 }
 
 int main() {
-  EveryOrderOf("scrtdlmnMN", 5, false);
-  EveryOrderOf("scrwadmn", 5, true);
+  EveryOrderOf("scrtdlmnMNf", 5, false);
+  EveryOrderOf("scrwadmnf", 5, true);
+  EveryOrderOf("scrtdlmnMNf", 4, false, true);
   AnUnfinishedClearNeverMakesAnOldMarkerCountAgain();
   AnEarlyQuestionOnlyGetsAFinishedClear();
   NothingIsSavedUntilTheClearIsOnDisk();
@@ -488,6 +521,7 @@ int main() {
   AnOlderEnginesClearIsNotClearedAgain();
   TheEngineBeforeThisNoteKeepsNewLists();
   ANoteThatCanNotBeShortenedCostsNoLists();
+  AClearFromTheEngineBeforeIsStillFinishedAfterAFullDisk();
   AProfileThatCanNotBeLookedAtIsNotTakenForDeleted();
   ItWaitsLongerEachTimeAndANewerClearTakesOver();
   ADeletedProfileIsNotBroughtBack();

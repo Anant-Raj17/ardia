@@ -146,7 +146,11 @@ ClearProgress ClearTabHistoryFiles(TabHistoryPaths paths,
   }
   if (marked &&
       !ReplaceTabHistoryFile(paths.note, clear.generation + "\n")) {
-    base::DeleteFile(paths.note);
+    const std::optional<std::string> marker =
+        ReadTabHistoryFile(paths.marker, kMarkerBytes);
+    if (marker && Trimmed(*marker) != *marker) {
+      base::DeleteFile(paths.note);
+    }
   }
   bool deleted = true;
   base::FileEnumerator files(paths.files, false, base::FileEnumerator::FILES,
