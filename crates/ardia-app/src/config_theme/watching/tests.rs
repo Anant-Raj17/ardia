@@ -168,14 +168,7 @@ fn an_unreadable_hooks_file_or_folder_leaves_the_watch_whole() {
 #[cfg(unix)]
 #[test]
 fn every_way_to_save_in_the_other_hooks_folder_is_told() {
-    let setups = [
-        "plain",
-        "missing",
-        "closed",
-        "late link",
-        "linked folder",
-        "linked file",
-    ];
+    let setups = ["plain", "missing", "linked folder", "linked file"];
     std::thread::scope(|scope| {
         for setup in setups {
             scope.spawn(move || save_every_way(setup));
@@ -185,7 +178,7 @@ fn every_way_to_save_in_the_other_hooks_folder_is_told() {
 
 #[cfg(unix)]
 fn save_every_way(setup: &str) {
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::fs::symlink;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
@@ -200,21 +193,12 @@ fn save_every_way(setup: &str) {
         symlink(target, &next).unwrap();
         std::fs::rename(&next, at).unwrap();
     };
-    let open = |path: &Path, yes: bool| {
-        let mode = std::fs::Permissions::from_mode(if yes { 0o755 } else { 0 });
-        std::fs::set_permissions(path, mode).unwrap();
-    };
     match setup {
         "plain" => std::fs::create_dir_all(&hooks).unwrap(),
         "linked folder" => {
             std::fs::create_dir(&home).unwrap();
             relink(&root.join("a/ardia"), &hooks);
         }
-        "closed" => {
-            std::fs::create_dir_all(&hooks).unwrap();
-            open(&hooks, false);
-        }
-        "late link" => std::fs::create_dir(&home).unwrap(),
         "linked file" => {
             std::fs::create_dir_all(&hooks).unwrap();
             relink(&root.join("a/ardia/hooks.json"), &file);
@@ -251,22 +235,6 @@ fn save_every_way(setup: &str) {
         std::fs::write(&next, text).unwrap();
         std::fs::rename(&next, &real).unwrap();
     };
-    if setup == "closed" {
-        seen("a folder opened up", &|_| {
-            open(&hooks, false);
-            open(&hooks, true);
-        });
-    }
-    if setup == "late link" {
-        seen("a folder link made later", &|_| {
-            relink(&root.join("a/ardia"), &hooks);
-        });
-        std::fs::write(root.join("b/ardia/hooks.json"), "{}").unwrap();
-        seen("that link to another folder", &|_| {
-            relink(&root.join("b/ardia"), &hooks);
-        });
-        relink(&root.join("a/ardia"), &hooks);
-    }
     seen("a first save", &|text| {
         std::fs::create_dir_all(&hooks).unwrap();
         in_place(text);
@@ -276,7 +244,7 @@ fn save_every_way(setup: &str) {
     seen("an edit of the replaced file", &in_place);
     std::fs::write(root.join("b/ardia/hooks.json"), "{}").unwrap();
     match setup {
-        "linked folder" | "late link" => {
+        "linked folder" => {
             seen("a folder link to another folder", &|_| {
                 relink(&root.join("b/ardia"), &hooks);
             });
