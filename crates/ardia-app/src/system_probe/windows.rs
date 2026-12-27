@@ -20,10 +20,11 @@ const WINDOWS_STARTUP_APPROVED_KEY: &str =
 const WINDOWS_RUN_VALUE: &str = "Ardia";
 
 pub fn settings_can_change_system() -> bool {
-    !is_login_item_isolated()
-        && (cfg!(test)
-            || current_exe_string()
-                .is_some_and(|exe| windows_browser_registered(&exe, query_string)))
+    !is_login_item_isolated() && (cfg!(test) || this_browser_registered(query_string))
+}
+
+fn this_browser_registered(read: impl Fn(&str, &str) -> Option<String>) -> bool {
+    current_exe_string().is_some_and(|exe| windows_browser_registered(&exe, read))
 }
 
 pub fn login_item_supported() -> bool {
@@ -231,4 +232,40 @@ pub fn set_open_at_login(on: bool) -> bool {
         return false;
     }
     true
+}
+
+#[test]
+fn settings_reads_the_installed_browser_and_its_unnamed_open_command() {
+    use crate::system_probe::windows_login::installed_browser_values;
+    use windows_registry::CURRENT_USER;
+
+    struct Scratch(String);
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = CURRENT_USER.remove_tree(&self.0);
+        }
+    }
+
+    let root = Scratch(format!(r"Software\ArdiaTest-{}", uuid::Uuid::new_v4()));
+    let read = |key: &str, name: &str| query_string(&format!(r"{}\{key}", root.0), name);
+    assert!(!this_browser_registered(read));
+    let exe = current_exe_string().unwrap();
+    let mut command = None;
+    for (key, name, value) in installed_browser_values(&exe) {
+        let entry = CURRENT_USER
+            .options()
+            .create()
+            .write()
+            .volatile()
+            .open(format!(r"{}\{key}", root.0))
+            .unwrap();
+        entry.set_string(&name, value).unwrap();
+        if name.is_empty() {
+            command = Some(entry);
+        }
+    }
+    assert!(this_browser_registered(read));
+    command.unwrap().set_u32("", 1).unwrap();
+    assert!(!this_browser_registered(read));
 }

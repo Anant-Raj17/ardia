@@ -184,7 +184,7 @@ pub(crate) fn check_browser_settings(case: &str, environment: Option<(&str, &str
 }
 
 #[test]
-fn a_scratch_instance_neither_offers_nor_counts_the_default_browser() {
+fn a_scratch_instance_neither_offers_nor_changes_the_default_browser() {
     check_browser_settings("scratch", None);
     check_browser_settings(
         "custom",

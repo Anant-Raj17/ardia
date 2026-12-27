@@ -1127,6 +1127,7 @@ class DiscoveryTest(unittest.TestCase):
             "platform::folder_watch::test_backend::a_change_handler_can_rewatch_and_flush_without_waiting_on_itself",
             "platform::coordinator_platform::tests::booting_applies_the_app_icon_only_when_a_saved_pick_changes_it",
             "platform::backend::system_state::this_windows_pc_reports_its_memory",
+            "platform::backend::system_probe::settings_reads_the_installed_browser_and_its_unnamed_open_command",
             "platform::doorbell_prompt::tests::the_desktop_prompt_offers_the_mac_choices_with_the_last_one_as_cancel",
             "platform::native_shell::tests::windows::a_failed_com_start_never_leaves_an_apartment_it_never_entered",
             "platform::native_shell::helpers::tests::a_helper_no_thread_could_watch_is_reaped_where_it_was_started",

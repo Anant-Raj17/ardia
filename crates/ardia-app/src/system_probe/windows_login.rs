@@ -117,28 +117,26 @@ pub(crate) fn windows_browser_registered(
     })
 }
 
+#[cfg(test)]
+pub(crate) fn installed_browser_values(exe: &str) -> [(String, String, String); 4] {
+    let values: [(String, String, String); 4] =
+        serde_json::from_str(include_str!("windows_browser_registration.json")).unwrap();
+    values.map(|(key, name, value)| (key, name, value.replace(r"{app}\Ardia.exe", exe)))
+}
+
 #[test]
 fn only_the_registered_copy_can_be_chosen_for_both_schemes() {
     let exe = r"C:\Program Files\Ardia\Ardia.exe";
-    let capabilities = r"Software\Clients\StartMenuInternet\Ardia\Capabilities";
-    let associations = format!(r"{capabilities}\URLAssociations");
-    let values = [
-        (
-            (r"Software\RegisteredApplications", "Ardia"),
-            capabilities.to_owned(),
-        ),
-        ((associations.as_str(), "http"), "ArdiaHTM".to_owned()),
-        ((associations.as_str(), "https"), "ArdiaHTM".to_owned()),
-        (
-            (r"Software\Classes\ArdiaHTM\shell\open\command", ""),
-            format!(r#""{exe}" --single-argument %1"#),
-        ),
-    ];
+    let values = installed_browser_values(exe);
     for mask in 0..16 {
         let read = |key: &str, name: &str| {
-            values.iter().enumerate().find_map(|(bit, (pair, value))| {
-                (*pair == (key, name) && mask & (1 << bit) != 0).then(|| value.clone())
-            })
+            values
+                .iter()
+                .enumerate()
+                .find_map(|(bit, (subkey, value_name, value))| {
+                    (subkey == key && value_name == name && mask & (1 << bit) != 0)
+                        .then(|| value.clone())
+                })
         };
         assert_eq!(windows_browser_registered(exe, read), mask == 15);
         assert!(!windows_browser_registered(r"C:\Temp\Ardia.exe", read));
