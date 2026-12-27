@@ -83,6 +83,11 @@ impl Tx<'_> {
         self.keep_keys_apart(prev);
     }
 
+    pub(in crate::actions) fn settle_pins_at_load(&mut self, empty: &BrowserState) {
+        self.settle_pins(empty, &HashSet::new());
+        self.keep_keys_apart(empty);
+    }
+
     fn keep_keys_apart(&mut self, prev: &BrowserState) {
         let same_groups = Arc::ptr_eq(&self.s.groups, &prev.groups);
         if same_groups && Arc::ptr_eq(&self.s.tabs, &prev.tabs) {

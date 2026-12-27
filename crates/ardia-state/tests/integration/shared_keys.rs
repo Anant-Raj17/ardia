@@ -1,8 +1,9 @@
-use crate::common::{World, check_invariants};
+use crate::common::{World, check_invariants, reloaded};
 use ardia_state::actions::{Action, GroupPatch, ProfilePatch};
 use ardia_state::ids::{GroupId, ProfileId, TabId, WindowId};
 use ardia_state::model::{Orientation, TabPin};
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 const MAIL: &str = "https://mail.example/";
 
@@ -186,6 +187,31 @@ fn a_shared_top_app_keeps_its_key_when_it_moves_next_to_a_page_with_it() {
     let keys: BTreeSet<&str> = tiles.map(|t| t.pin_key()).collect();
     assert_eq!(keys, BTreeSet::from([key.as_str()]));
     assert!(!t.w.state.tabs[&stays].is_pinned());
+}
+
+#[test]
+fn pages_saved_with_one_key_are_told_apart_when_the_session_loads() {
+    for in_folder in [false, true] {
+        let mut t = in_two_windows(in_folder);
+        let key = t.keys()[0].to_owned();
+        let page = t.pages[1].clone();
+        match t.folders.clone() {
+            Some([_, group]) => drop(t.w.act(Action::Ungroup { group })),
+            None => drop(t.w.set_pin(&page, None)),
+        }
+        let tabs = Arc::make_mut(&mut t.w.state.tabs);
+        for page in &t.pages {
+            let tab = Arc::make_mut(tabs.get_mut(page).expect("both pages are open"));
+            tab.pin_key = (page.as_str() != key).then(|| key.clone());
+        }
+        assert_eq!(t.keys(), [key.as_str(), key.as_str()]);
+        t.w.state = reloaded(&t.w.state, t.w.now + 1);
+        t.are_apart(&format!("in a folder {in_folder}"));
+        assert!(t.keys().contains(&key.as_str()), "one of them keeps it");
+        let again = reloaded(&t.w.state, t.w.now + 2);
+        let keys = t.pages.each_ref().map(|page| again.tabs[page].pin_key());
+        assert_eq!(keys, t.keys(), "the next load changes nothing");
+    }
 }
 
 #[test]

@@ -42,6 +42,7 @@ mod last_profile_tab;
 mod launch_unloaded;
 mod layout_restore;
 mod left_pin_histories;
+mod leftover_top_app_tab;
 mod lifecycle;
 mod load_keeps_tabs;
 mod lost_page_check;
