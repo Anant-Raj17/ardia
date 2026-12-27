@@ -218,6 +218,7 @@ void AddDiskCacheSizeSwitch(base::CommandLine* command_line) {
 
 constexpr const char* kSwitchesThatOpenTheProfile[] = {
     "allow-insecure-localhost",
+    "ardia-out-of-process-engine",
     "auto-open-devtools-for-tabs",
     "custom-devtools-frontend",
     "devtools-flags",

@@ -114,6 +114,11 @@ Chrome's tab helpers yet, so extensions, passwords and permission prompts don't 
 is logged and not reported. `Shutdown`, a closed channel, a broken frame or a missing epoch quits the engine.
 `engine/ardiacore-linux/tests/out_of_process_engine.py` drives a built engine through all of this in Engine CI.
 
+Whoever starts this engine can navigate its profile and read every committed address, which can hold a sign-in code. So
+macOS and Windows strip the switch on a real profile, as they do `--remote-debugging-pipe`, and the process starts as the
+ordinary app; only a scratch or mock-keychain profile serves a shell. Before the shell uses this on real profiles, the
+engine must check that the process that started it is Ardia. Linux has no such gate for any switch.
+
 The command set grows by appending kinds. An unknown kind is refused and logged, never guessed at, so an older shell
 and a newer engine (or the reverse) fail loudly at the frame, not deep in a handler.
 
