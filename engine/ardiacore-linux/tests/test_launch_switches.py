@@ -276,9 +276,10 @@ int main(int argc, char** argv) {
   }
   assert(ardiacore::hand_off_launches == (ardiacore::LinuxAppLibraryMode() ? 1 : 0));
   const bool own_no_startup_window = std::getenv("FIXTURE_OWN_NO_STARTUP_WINDOW") != nullptr;
-  assert(std::ranges::none_of(ardiacore::hand_off_argv, [own_no_startup_window](const std::string& arg) {
+  const bool own_profile = scenario == "out-of-process-profile";
+  assert(std::ranges::none_of(ardiacore::hand_off_argv, [own_no_startup_window, own_profile](const std::string& arg) {
     return (arg == "--no-startup-window" && !own_no_startup_window) || arg == "--background" ||
-           arg.starts_with("--user-data-dir");
+           (arg.starts_with("--user-data-dir") && !own_profile);
   }));
   ardiacore::DecideTestGateAtStartup();
   assert(ardiacore::SignedForDistribution());
@@ -942,8 +943,10 @@ fn main() {
                                    'FIXTURE_EXPECTED_DATA_DIR': '/tmp/ardia-oop'})
 
     def test_an_out_of_process_engine_keeps_its_locks_in_the_profile_it_was_given(self):
+        bundle = self.root / 'engine-profile-bundle'
+        bundle.mkdir()
         self.run_case('out-of-process-profile', '--ardia-out-of-process-engine', '--user-data-dir=/tmp/engine-profile',
-                      environment={'ARDIA_DATA_DIR': '/tmp/the-app', 'HOME': '/home/someone'})
+                      environment={'FIXTURE_EXE_DIR': str(bundle), 'ARDIA_DATA_DIR': '/tmp/the-app', 'HOME': '/home/someone'})
 
     def test_app_library_mode_supports_equals_and_space_separated_data_dir(self):
         bundle = self.root / 'app-library-bundle'

@@ -180,6 +180,8 @@ inline bool StringToUint64(const std::string& text, uint64_t* value) {
 
 }
 
+using base::scoped_refptr;
+
 class GURL {
  public:
   explicit GURL(std::string spec) : spec_(std::move(spec)) {}

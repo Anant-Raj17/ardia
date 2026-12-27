@@ -11,13 +11,11 @@
 
 #include "ardia/core/ac_hooks.h"
 #include "ardia/core/ac_launch_switches.h"
-#include "base/callback_list.h"
 #include "base/containers/span.h"
 #include "base/environment.h"
 #include "base/files/file.h"
 #include "base/functional/bind.h"
 #include "base/logging.h"
-#include "base/memory/scoped_refptr.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/thread_pool.h"
