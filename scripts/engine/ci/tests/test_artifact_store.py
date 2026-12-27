@@ -1,3 +1,4 @@
+import ast
 import email.message
 import errno
 import http.client
@@ -99,12 +100,38 @@ def reader():
         store.RangeReader("url", 8, pool).readinto(bytearray(8))
 
 
+def unpacker_running(work):
+    class Unpacker(store.StreamUnpacker):
+        _run_base_and_overlay = work
+
+    store.unpack_tools = lambda: ("zstd", "tar")
+    root = parts / "root"
+    root.mkdir()
+    return Unpacker({"base": {"keys": []}}, parts, root)
+
+
 def unpacking():
-    unpacker = store.StreamUnpacker.__new__(store.StreamUnpacker)
-    unpacker.lock = threading.Lock()
-    unpacker.threads = [threading.Thread(target=slow, daemon=True)]
-    unpacker.threads[0].start()
-    unpacker.finish()
+    unpacker_running(slow).finish()
+
+
+def clearing():
+    aborting = threading.Event()
+
+    def write_late(unpacker):
+        busy.set()
+        aborting.wait(30)
+        time.sleep(1)
+        (unpacker.root / "late").write_text("late")
+        print("worker ended", flush=True)
+
+    unpacker = unpacker_running(write_late)
+    try:
+        unpacker.finish()
+    except KeyboardInterrupt:
+        aborting.set()
+        unpacker.abort()
+        print("cleared", os.listdir(unpacker.root), flush=True)
+        raise
 
 
 signal.signal(signal.SIGINT, signal.default_int_handler)
@@ -112,7 +139,7 @@ threading.Thread(target=interrupt, daemon=True).start()
 with tempfile.TemporaryDirectory() as scratch:
     parts = pathlib.Path(scratch)
     try:
-        {"snapshot": snapshot, "handing over": handing_over, "queued": queued, "legacy": legacy, "ranges": ranges, "reader": reader, "unpacking": unpacking}[sys.argv[2]]()
+        {"snapshot": snapshot, "handing over": handing_over, "queued": queued, "legacy": legacy, "ranges": ranges, "reader": reader, "unpacking": unpacking, "clearing": clearing}[sys.argv[2]]()
     except KeyboardInterrupt:
         print("interrupted", flush=True)
 if sys.argv[2] != "queued":
@@ -1659,6 +1686,39 @@ class FetchTreeFallbackTest(ArtifactStoreTestBase):
             for process in running.values():
                 process.kill()
                 process.communicate()
+
+    def test_an_interrupted_unpack_clears_its_folder_only_after_every_worker_has_ended(self):
+        process = subprocess.run([sys.executable, "-c", MISSED_INTERRUPT, str(CI), "clearing"],
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60)
+        self.assertEqual(process.stdout, "worker ended\ncleared []\ninterrupted\n")
+
+    def test_a_worker_that_had_not_started_when_the_unpack_stopped_never_runs(self):
+        root = self.tmp / "root"
+        root.mkdir()
+        waiting = []
+        ran = []
+
+        def interrupted_start(thread):
+            waiting.append(thread)
+            raise KeyboardInterrupt
+
+        with mock.patch.object(artifact_store, "unpack_tools", return_value=("zstd", "tar")):
+            unpacker = artifact_store.StreamUnpacker({"base": {"keys": ["b"]}}, self.tmp, root)
+        with mock.patch.object(threading.Thread, "start", interrupted_start), self.assertRaises(KeyboardInterrupt):
+            unpacker._start_thread(ran.append, "ran")
+        unpacker.abort()
+        waiting[0].run()
+        self.assertEqual(ran, [])
+
+    def test_no_engine_ci_script_waits_for_a_thread_with_join(self):
+        joins = [
+            f"{path.name}:{node.lineno}"
+            for path in sorted(CI.glob("*.py"))
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "join"
+            and (not node.args or isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, (int, float)))
+        ]
+        self.assertEqual(joins, [], "wait for a future instead: a Ctrl-C in Thread.join marks a running thread as ended (#17954)")
 
     @unittest.skipIf(os.name == "nt", "needs POSIX signals")
     def test_ctrl_c_ends_the_command_while_its_downloads_hang(self):
