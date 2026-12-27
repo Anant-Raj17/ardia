@@ -130,7 +130,7 @@ or calls a script other than its reviewed entry point.
 `engine-tables/<run>` branch of this repository and adds `land` once all of this holds:
 
 - the diff changes only the four `packages/ardiacore/prebuilt-engines*.tsv` tables and
-  `scripts/windows/engine/prebuilt.json`;
+  `scripts/windows/engine/prebuilt.json`, and GitHub listed as many files as the PR says it changes;
 - a table only gains rows, each for a key it doesn't have yet. The Windows pin moves to a new key whose source commit
   comes after the old one, with the Chromium version that commit builds;
 - each row's release is a prerelease that Engine CI published from a commit on `main`, and its archive has the name and

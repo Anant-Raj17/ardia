@@ -81,7 +81,7 @@ function world() {
   return state;
 }
 
-const check = (state) => tables.verify(state.read, { base: "main", head: HEAD, repoUrl: REPO_URL });
+const check = (state, changed = state.files.length) => tables.verify(state.read, { base: "main", head: HEAD, changed, repoUrl: REPO_URL });
 
 test("a tables PR for all six platforms whose rows match their releases passes", async () => {
   const { rows, problems } = await check(world());
@@ -141,11 +141,12 @@ for (const [name, [change, reason]] of Object.entries(REFUSALS)) {
   });
 }
 
-function pullRun(state, { ref = "engine-tables/52063828802-1", repo = "ardia-browser/ardia", live = {} } = {}) {
+function pullRun(state, { ref = "engine-tables/52063828802-1", repo = "ardia-browser/ardia", changed = state.files.length, first = {}, live = {} } = {}) {
   const added = [];
   const failed = [];
-  const now = { state: "open", draft: false, head: { sha: HEAD }, base: { ref: "main" }, labels: [], ...live };
-  const github = { rest: { pulls: { get: async () => ({ data: now }) }, issues: { addLabels: async (call) => added.push(call) } } };
+  const now = { state: "open", draft: false, head: { sha: HEAD }, base: { ref: "main" }, labels: [], changed_files: changed };
+  const answers = [{ ...now, ...first }, { ...now, ...live }];
+  const github = { rest: { pulls: { get: async () => ({ data: answers.shift() }) }, issues: { addLabels: async (call) => added.push(call) } } };
   const context = { repo: { owner: "ardia-browser", repo: "ardia" }, payload: { repository: { full_name: "ardia-browser/ardia", default_branch: "main" }, pull_request: { number: 7, head: { ref, sha: HEAD, repo: repo && { full_name: repo } } } } };
   const result = tables.run({ github, context, core: { info() {}, setFailed: (text) => failed.push(text) }, read: state.read });
   return result.then(({ action }) => ({ action, labels: added.flatMap(({ issue_number: number, labels }) => labels.map((label) => `${number}:${label}`)), failed }));
@@ -159,6 +160,32 @@ test("a verified PR gets `land`, and nothing else does", async () => {
   assert.deepEqual([refused.action, refused.labels, refused.failed.length], ["refused", [], 1]);
   for (const options of [{ repo: "someone/ardia" }, { repo: null }, { ref: "engine-tables/evil" }, { ref: "fix/engine-tables/1" }]) assert.deepEqual(await pullRun(world(), options), { action: "ignored", labels: [], failed: [] });
   for (const live of [{ head: { sha: hex("pushed") } }, { draft: true }, { state: "closed" }, { base: { ref: "release" } }, { labels: [{ name: "land" }] }]) assert.deepEqual(await pullRun(world(), { live }), { action: "verified", labels: [], failed: [] }, JSON.stringify(live));
+});
+
+test("a file list GitHub cut short never passes, whichever files it hides", async () => {
+  const whole = world().files;
+  for (const hidden of [[{ filename: EXTRA, status: "modified", sha: EXTRA }], []]) {
+    const all = [...whole, ...hidden];
+    for (let mask = 0; mask < 2 ** all.length - 1; mask += 1) {
+      const state = world();
+      state.files = all.filter((_, index) => mask & (1 << index));
+      const { action, labels, failed } = await pullRun(state, { changed: all.length });
+      assert.deepEqual([action, labels, failed.length], ["refused", [], 1], state.files.map(({ filename }) => filename).join(", "));
+    }
+  }
+  for (const changed of [undefined, null, "5", 4, 6]) assert.match((await tables.verify(world().read, { base: "main", head: HEAD, changed, repoUrl: REPO_URL })).problems.join(), /GitHub listed 5 changed files/);
+  assert.deepEqual(await pullRun(world(), { first: { head: { sha: hex("pushed") } } }).then(({ action, labels, failed }) => [action, labels, failed.length]), ["moved", [], 1]);
+});
+
+test("the comparison asks for full pages, so a page size that also cut files would still show every table", async () => {
+  const files = [...world().files, { filename: EXTRA, status: "modified", sha: EXTRA }];
+  const compareCommitsWithBasehead = async ({ basehead, per_page: size }) => {
+    assert.equal(basehead, `main...${HEAD}`);
+    return { data: { files: files.slice(0, size), merge_base_commit: { sha: MERGE_BASE } } };
+  };
+  const read = { ...world().read, compare: tables.reader({ rest: { repos: { compareCommitsWithBasehead } } }, { owner: "o", repo: "r" }).compare };
+  const { problems } = await tables.verify(read, { base: "main", head: HEAD, changed: files.length, repoUrl: REPO_URL });
+  assert.match(problems.join(), /"scripts\/release\.sh", which isn't an engine table/);
 });
 
 test("an unreadable GitHub answer fails the run instead of passing or labelling", async () => {

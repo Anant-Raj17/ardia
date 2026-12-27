@@ -38,7 +38,7 @@ function reader(github, { owner, repo }) {
     throw error;
   };
   return {
-    compare: async (base, head) => (await github.rest.repos.compareCommitsWithBasehead({ ...at, basehead: `${base}...${head}`, per_page: 1 })).data,
+    compare: async (base, head) => (await github.rest.repos.compareCommitsWithBasehead({ ...at, basehead: `${base}...${head}`, per_page: 100 })).data,
     blob: async (sha) => Buffer.from((await github.rest.git.getBlob({ ...at, file_sha: sha })).data.content, "base64"),
     file: async (path, ref) => {
       const { data } = await github.rest.repos.getContent({ ...at, path, ref });
@@ -136,7 +136,7 @@ async function checkRow(read, row, { release, commit }, repoUrl) {
   if (archive.digest !== `sha256:${row.sha}`) refuse(`${where}: GitHub's digest of ${row.asset} is ${quoted(archive.digest)}, not ${row.sha}`);
 }
 
-async function verify(read, { base, head, repoUrl }) {
+async function verify(read, { base, head, changed, repoUrl }) {
   const problems = [];
   const attempt = async (work) => {
     try {
@@ -150,6 +150,7 @@ async function verify(read, { base, head, repoUrl }) {
   const diff = await read.compare(base, head);
   const files = diff.files || [];
   const mergeBase = diff.merge_base_commit.sha;
+  if (!Number.isInteger(changed) || files.length !== changed) return { rows: [], problems: [`GitHub listed ${files.length} changed files, but the PR has ${changed ?? "an unknown number"}: re-run this job once they agree`] };
   if (!files.length) return { rows: [], problems: ["it changes no engine table"] };
   for (const { filename, status } of files) {
     if (!ALLOWED.has(filename)) problems.push(`it changes ${quoted(filename)}, which isn't an engine table`);
@@ -177,14 +178,20 @@ async function run({ github, context, core, read = reader(github, context.repo) 
     return { action: "ignored" };
   }
   const head = pull.head.sha;
-  const { rows, problems } = await verify(read, { base: repository.default_branch, head, repoUrl: `https://github.com/${repository.full_name}` });
+  const at = { ...context.repo };
+  const live = async () => (await github.rest.pulls.get({ ...at, pull_number: pull.number })).data;
+  const listed = await live();
+  if (listed.head.sha !== head) {
+    core.setFailed(`#${pull.number} is no longer at ${head.slice(0, 12)}: the run for its newest head decides, or re-run this job if that is the newest head.`);
+    return { action: "moved" };
+  }
+  const { rows, problems } = await verify(read, { base: repository.default_branch, head, changed: listed.changed_files, repoUrl: `https://github.com/${repository.full_name}` });
   if (problems.length) {
     core.setFailed(`#${pull.number} can't land on its own:\n${problems.map((problem) => `- ${problem}`).join("\n")}`);
     return { action: "refused", problems };
   }
   for (const row of rows) core.info(`${row.platform} ${row.key} ${row.sha} matches ${row.tag}'s ${row.asset}.published.json`);
-  const at = { ...context.repo };
-  const { data: now } = await github.rest.pulls.get({ ...at, pull_number: pull.number });
+  const now = await live();
   if (now.state !== "open" || now.draft || now.head.sha !== head || now.base.ref !== repository.default_branch) {
     core.info(`#${pull.number} is verified at ${head.slice(0, 12)}, but it's closed, a draft, moved or not into ${repository.default_branch}: no label.`);
     return { action: "verified", rows };
