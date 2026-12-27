@@ -842,8 +842,8 @@ impl SettingsWindowView {
 
     pub fn reveal(&mut self, id: &str, cx: &mut Context<Self>) {
         let id = reveal_targets::stand_in(id, &self.state);
-        let Some(row) = reveal_targets::target(id, &self.state.settings, &self.rows_system())
-        else {
+        let system = self.rows_system();
+        let Some(row) = reveal_targets::target(id, &self.state.settings, &system) else {
             return;
         };
         let destination = subpages::Preferences::for_row(row).map(subpages::Detail::Preferences);
@@ -1146,11 +1146,7 @@ impl SettingsWindowView {
                 } else if let Some(row) =
                     panes::result_rows(self).get(self.selected_result.saturating_sub(keys.len()))
                 {
-                    note_search_reveal(
-                        true,
-                        self.selected_result,
-                        !row.shown_in(&self.state.settings, &self.rows_system()),
-                    );
+                    note_search_reveal(true, self.selected_result, !self.shows_row(row));
                     self.preview_task = None;
                     self.reveal(row.id, cx);
                 }
@@ -2073,8 +2069,7 @@ impl SettingsWindowView {
                 if !self.query.trim().is_empty()
                     && let Some(rank) = panes::result_rows(self).iter().position(|row| row.id == id)
                 {
-                    let shown = panes::result_rows(self)[rank]
-                        .shown_in(&self.state.settings, &self.rows_system());
+                    let shown = self.shows_row(panes::result_rows(self)[rank]);
                     note_search_reveal(false, rank + panes::key_hits(self).len(), !shown);
                 }
                 self.preview_task = None;

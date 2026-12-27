@@ -3,7 +3,7 @@ use ardia_state::omnibox::engines::{ExtensionSearchEngine, SearchEngine};
 
 use crate::settings::SettingsWindowView;
 use crate::settings::panes::selected_profile;
-use crate::settings::rows::System;
+use crate::settings::rows::{Row, System};
 
 pub fn search_profile(view: &SettingsWindowView) -> ProfileId {
     selected_profile(view).unwrap_or_else(|| view.state.last_active_profile())
@@ -32,5 +32,9 @@ impl SettingsWindowView {
             search_controlled: Some(choice_locked(self)),
             ..self.system
         }
+    }
+
+    pub(crate) fn shows_row(&self, row: &Row) -> bool {
+        row.shown_in(&self.state.settings, &self.rows_system())
     }
 }
