@@ -7,10 +7,12 @@ const FIXTURE: &str = include_str!("fixtures/wire-v1.tsv");
 const EPOCH: EngineEpoch = EngineEpoch(0x0102_0304_0506_0708);
 
 fn bytes(hex: &str) -> Vec<u8> {
-    (0..hex.len())
+    let parsed: Vec<u8> = (0..hex.len())
         .step_by(2)
         .filter_map(|at| u8::from_str_radix(hex.get(at..at + 2)?, 16).ok())
-        .collect()
+        .collect();
+    assert_eq!(parsed.len() * 2, hex.len(), "malformed hex: {hex}");
+    parsed
 }
 
 fn rows(side: &str) -> Vec<(&'static str, Vec<u8>)> {

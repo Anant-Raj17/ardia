@@ -110,6 +110,7 @@ void EngineMessagesEncodeToTheRustBytes(const std::map<std::string, std::string>
   EXPECT(encoder.Surface(3, 9, LinuxDmaBuf{0x34325241, (1ull << 56) + 1, 2, 3, 8, 16, 4}) ==
          engine.at("surface-linux"));
   EXPECT(FrameEncoder(1).Ready() != FrameEncoder(2).Ready());
+  EXPECT(!encoder.NavigationCommitted(3, "\xff\xfe"));
 }
 
 void RefusedBytesStayRefused(const Rows& rows) {

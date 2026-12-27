@@ -165,7 +165,8 @@ std::optional<std::string> FrameEncoder::NavigationCommitted(
     uint64_t tab,
     std::string_view url) const {
   constexpr size_t kFixedLen = 8 + 8 + 4;
-  if (url.size() > kMaxPayloadLen - kFixedLen) {
+  if (url.size() > kMaxPayloadLen - kFixedLen ||
+      !base::IsStringUTF8AllowingNoncharacters(url)) {
     return std::nullopt;
   }
   return Payload(epoch_).Number(tab).Text(url).Framed(kNavigationCommitted);
