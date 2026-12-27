@@ -136,7 +136,7 @@ chromium chromium-background-instance-no-default-handlers.patch mac
 chromium chromium-apple-passwords-host-skipped.patch mac
 chromium chromium-extension-renderer-relaunch.patch mac
 chromium chromium-extension-tab-move-closing-window.patch
-chromium chromium-extension-app-windows.patch linux
+chromium chromium-extension-app-windows.patch linux,win
 chromium chromium-webstore-icon-optional.patch
 chromium chromium-enterprise-context-info.patch
 chromium chromium-password-store-conditional-writes.patch
@@ -208,6 +208,7 @@ chromium chromium-isolated-world-trusted-events.patch linux,win
 chromium chromium-lazy-subframe-input-hook.patch linux,win
 chromium chromium-link-to-copy.patch linux,win
 chromium chromium-swipe-back-asks-app.patch linux,win
+chromium chromium-new-tab-user-gesture.patch linux,win
 chromium chromium-hosted-omnibox-keyword-provider-only.patch linux,win
 chromium chromium-blink-memory-monitor-off.patch
 chromium chromium-selector-token-collector-fast-path.patch
