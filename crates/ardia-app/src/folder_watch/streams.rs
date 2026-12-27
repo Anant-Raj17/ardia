@@ -59,9 +59,11 @@ pub(super) fn watches(roots: &[Root]) -> Vec<StreamWatch> {
     streams
         .into_iter()
         .map(|(path, mode)| StreamWatch {
+            is_root: roots
+                .iter()
+                .any(|root| !root.name_only && root.stream == path),
             path,
             mode,
-            is_root: true,
         })
         .chain(ancestors)
         .collect()
