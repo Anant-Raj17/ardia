@@ -222,6 +222,10 @@ fn in_every_order_a_lost_step_is_repeated_once_and_only_while_it_is_stuck() {
         for moment in MOMENTS {
             let (mut step, mut facts) = (step.clone(), facts.clone());
             repeats += u32::from(happens(&mut step, &mut facts, moment));
+            let unstarted = facts
+                .watched
+                .is_some_and(|watched| watched.reached == Reached::Permission);
+            assert_eq!(step.waits_for_start(), unstarted, "{facts:?}");
             open.push_back((step, facts, length + 1));
         }
     }
