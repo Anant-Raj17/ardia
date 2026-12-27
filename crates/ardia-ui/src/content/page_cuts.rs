@@ -1,9 +1,11 @@
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use ardia_engine::{PageHole, Rect};
 use ardia_state::{TabId, WindowId};
-use gpui::Window;
+use gpui::{EntityId, Window};
 
 use crate::UiHost;
 
@@ -90,6 +92,14 @@ crate::window::forget::window_state! {
     static CUTS: HashMap<WindowId, Cuts>;
 }
 
+crate::window::forget::window_state! {
+    static HOLED: HashMap<WindowId, Rc<RefCell<HoledViews>>>;
+}
+
+thread_local! {
+    static COLLECTING: RefCell<HashMap<gpui::WindowId, Rc<RefCell<HoledViews>>>> = RefCell::default();
+}
+
 pub(super) fn send(
     host: &Arc<dyn UiHost>,
     id: WindowId,
@@ -97,6 +107,10 @@ pub(super) fn send(
     holes: Vec<(TabId, PageHole)>,
     window: &Window,
 ) {
+    let collected = window.window_handle().window_id();
+    if let Some(views) = COLLECTING.with_borrow_mut(|open| open.remove(&collected)) {
+        views.borrow_mut().collecting = false;
+    }
     if window.frame_on_screen().is_none() {
         host.page_slots(id, frames, holes);
         return;
@@ -141,6 +155,56 @@ pub(super) fn hold_while_closing(
                 .is_some_and(|cuts| cuts.holds(drawn, || host.page_holes_closed(&id)))
         })
     });
+}
+
+#[derive(Default)]
+struct HoledViews {
+    collector: Option<EntityId>,
+    collecting: bool,
+    before: HashSet<EntityId>,
+    now: HashSet<EntityId>,
+}
+
+pub(super) fn begin(id: &WindowId, window: &Window) {
+    let holed = HOLED.with_borrow_mut(|holed| Rc::clone(holed.entry(id.clone()).or_default()));
+    {
+        let mut views = holed.borrow_mut();
+        views.collector = Some(window.current_view());
+        views.collecting = true;
+        views.before = std::mem::take(&mut views.now);
+    }
+    let window = window.window_handle().window_id();
+    COLLECTING.with_borrow_mut(|open| open.insert(window, holed));
+}
+
+pub(super) fn draw_with_the_window(
+    window: &mut Window,
+    pane: Option<EntityId>,
+    parts: &[EntityId],
+) {
+    if pane.is_some() || !parts.is_empty() {
+        return;
+    }
+    let (id, view) = (window.window_handle().window_id(), window.current_view());
+    let Some(holed) = COLLECTING.with_borrow(|open| open.get(&id).cloned()) else {
+        return;
+    };
+    let mut views = holed.borrow_mut();
+    if views.collector == Some(view) || !views.now.insert(view) || views.before.contains(&view) {
+        return;
+    }
+    drop(views);
+    window.splice_unless(view, move || {
+        let views = holed.borrow();
+        views.collecting && views.before.contains(&view)
+    });
+}
+
+pub(super) fn shade_id(tab: &TabId) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    tab.hash(&mut hasher);
+    hasher.finish()
 }
 
 pub(super) fn holes_by_tab(
