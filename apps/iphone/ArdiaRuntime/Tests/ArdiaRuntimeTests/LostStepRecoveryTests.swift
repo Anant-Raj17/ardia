@@ -73,6 +73,7 @@ struct LostStepRecoveryTests {
       let back = { view.evaluateJavaScript("history.back(); 1") { _, _ in } }
       if isTwice {
         tab.lostStep.patienceToShow = .milliseconds(20)
+        tab.lostStep.allowed(try #require(view.backForwardList.backItem))
         back()
         try await waitForPage("the step to be lost") { !losesNext && view.estimatedProgress > progressBeforeLoadStarts }
         try await Task.sleep(for: .seconds(1))
@@ -106,6 +107,28 @@ struct LostStepRecoveryTests {
     }
   }
 
+  @Test("Back within a page counts as done, so where the page goes next stays", arguments: ["/titled", "/unfinished"])
+  func backWithinThePage(path: String) async throws {
+    let server = try await SiteServer()
+    defer { server.stop() }
+    try await PageTitleCommitTests.browse(title: "") { _, tab, view, _ in
+      let page = try server.address(path), next = try server.address("/next")
+      tab.load(page)
+      try await waitForPage("the page") { tab.lastCommittedURL == page && view.title?.isEmpty == false }
+      _ = try await view.evaluateJavaScript("history.pushState({}, '', '/moved'); 1")
+      try await waitForPage("the moved address") { tab.lastCommittedURL?.path() == "/moved" }
+      tab.lostStep.patienceToStart = .milliseconds(400)
+      tab.goBack()
+      try await waitForPage("Back within the page") { tab.lastCommittedURL == page }
+      _ = try await view.evaluateJavaScript("history.pushState({}, '', '/next'); 1")
+      try await waitForPage("the next address") { tab.lastCommittedURL == next }
+      try await Task.sleep(for: .seconds(1))
+      #expect(tab.lostStep.secondTries == 0)
+      #expect(view.url == next)
+      #expect(view.isLoading == (path == "/unfinished"))
+    }
+  }
+
   enum Interruption: CaseIterable, Sendable { case nothing, dialog, crash }
 
   @Test("A dialog that opens, even one answered at once, and a crash end the watch", arguments: Interruption.allCases)
@@ -116,6 +139,9 @@ struct LostStepRecoveryTests {
       let first = try server.address("/untitled"), second = try server.address("/titled")
       try await Self.visit(first, in: tab, view) { tab.load(first) }
       try await Self.visit(second, in: tab, view) { tab.load(second) }
+      server.silentPath = "/unanswered"
+      tab.load(try server.address("/unanswered"))
+      try await waitForPage("the server to be asked") { server.isAsked }
       tab.lostStep.patienceToStart = .milliseconds(100)
       tab.lostStep.allowed(try #require(view.backForwardList.backItem))
       switch interruption {

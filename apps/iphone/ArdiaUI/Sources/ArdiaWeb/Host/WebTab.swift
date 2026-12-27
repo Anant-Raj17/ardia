@@ -87,7 +87,7 @@ public final class WebTab: NSObject {
     loginProxy.receive = { [weak self] message in self?.receiveLogin(message) }
     zapProxy.receive = { [weak self] message in self?.receiveZap(message) }
     lostStep.goAgain = { [weak self] item in
-      guard let self, self.historyRepair == nil, self.state.requests.isEmpty else { return }
+      guard let self, self.webView?.isLoading == true, self.historyRepair == nil, self.state.requests.isEmpty else { return }
       self.afterHistoryRepair { [weak self] in
         self?.lostStep.triesAgain()
         self?.requested($0.go(to: item), to: item)
@@ -887,7 +887,7 @@ public final class WebTab: NSObject {
   }
 
   private func saveMoveInPlace(to url: URL) {
-    lostStep.expects(nil)
+    lostStep.replaced()
     navigationCounter &+= 1
     lastCommittedURL = url
     session?.commitNavigation(self, navigationId: navigationCounter, transition: .link)

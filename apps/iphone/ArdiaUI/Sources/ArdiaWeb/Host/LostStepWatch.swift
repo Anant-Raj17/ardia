@@ -13,6 +13,7 @@ final class LostStepWatch {
   func expects(_ item: WKBackForwardListItem?) { expected = item }
 
   func target(at url: URL?, in list: WKBackForwardList) -> WKBackForwardListItem? {
+    ended()
     defer { expected = nil }
     if let expected, expected.url == url { return expected }
     let visits = (list.backList + [list.currentItem].compactMap(\.self) + list.forwardList).filter { $0.url == url }
