@@ -207,7 +207,7 @@ impl NotificationCenter {
 
         let content = UNMutableNotificationContent::new();
         content.setTitle(&NSString::from_str(&notification.title));
-        content.setBody(&NSString::from_str(&escape_body(&notification.body)));
+        content.setBody(&NSString::from_str(&notification.body));
         if !notification.actions.is_empty() {
             let category_identifier = self.register_category(&notification.actions);
             content.setCategoryIdentifier(&NSString::from_str(&category_identifier));
@@ -283,10 +283,6 @@ impl NotificationCenter {
     }
 }
 
-fn escape_body(body: &str) -> String {
-    body.replace('%', "%%")
-}
-
 struct DelegateIvars {
     sender: mpsc::UnboundedSender<SystemNotificationResponse>,
 }
@@ -360,14 +356,6 @@ impl NotificationResponseDelegate {
 mod tests {
     use super::*;
     use futures::FutureExt as _;
-
-    #[test]
-    fn body_percent_signs_are_escaped() {
-        assert_eq!(
-            escape_body("50% done, %d and %% <b>"),
-            "50%% done, %%d and %%%% <b>"
-        );
-    }
 
     #[gpui::test]
     async fn test_notification_commands_do_not_wait_for_the_service(cx: &mut gpui::TestAppContext) {
