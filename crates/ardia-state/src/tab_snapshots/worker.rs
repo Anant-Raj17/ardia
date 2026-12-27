@@ -16,7 +16,7 @@ pub(super) struct Worker<D> {
     pub(super) disk: D,
     pub(super) index: Arc<Mutex<Index>>,
     pub(super) jobs: Receiver<Job>,
-    pub(super) stuck: Vec<String>,
+    pub(super) stuck: Vec<Job>,
 }
 
 impl<D: SnapshotDisk> Worker<D> {
@@ -27,8 +27,13 @@ impl<D: SnapshotDisk> Worker<D> {
     }
 
     pub(super) fn perform(&mut self, job: Job) {
-        let stuck = std::mem::take(&mut self.stuck);
-        self.remove(stuck);
+        for refused in std::mem::take(&mut self.stuck) {
+            self.work(refused);
+        }
+        self.work(job);
+    }
+
+    fn work(&mut self, job: Job) {
         match job {
             Job::Load(name, ticket) => {
                 let most = self.index.lock().limits.each;
@@ -44,15 +49,17 @@ impl<D: SnapshotDisk> Worker<D> {
                 self.remove(gone);
             }
             Job::Remove(name) => self.remove(vec![name]),
-            Job::Sweep(keep) => self.disk.sweep(&keep),
-            Job::Settle(done) => {
-                let _ = done.send(());
+            Job::Sweep(keep) => {
+                if !self.disk.sweep(&keep) {
+                    self.stuck.push(Job::Sweep(keep));
+                }
             }
+            Job::Settle(done) => done.send(()).unwrap_or_default(),
         }
     }
 
-    fn remove(&mut self, mut names: Vec<String>) {
-        names.retain(|name| !self.disk.remove(name));
-        self.stuck.append(&mut names);
+    fn remove(&mut self, names: Vec<String>) {
+        let refused = names.into_iter().filter(|name| !self.disk.remove(name));
+        self.stuck.extend(refused.map(Job::Remove));
     }
 }

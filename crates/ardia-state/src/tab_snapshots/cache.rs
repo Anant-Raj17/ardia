@@ -163,13 +163,8 @@ impl TabSnapshots {
             jobs,
             stuck: Vec::new(),
         };
-        (
-            TabSnapshots {
-                index,
-                jobs: sender,
-            },
-            worker,
-        )
+        let jobs = sender;
+        (TabSnapshots { index, jobs }, worker)
     }
 
     pub fn cached(&self, tab: &Tab) -> Option<Arc<[u8]>> {

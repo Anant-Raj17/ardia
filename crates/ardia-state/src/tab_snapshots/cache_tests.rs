@@ -46,9 +46,11 @@ impl SnapshotDisk for FakeDisk {
         allowed
     }
 
-    fn sweep(&mut self, keep: &[String]) {
+    fn sweep(&mut self, keep: &[String]) -> bool {
         let mut files = self.files.borrow_mut();
-        files.retain(|name, _| keep.contains(name));
+        let refused = self.refuse_removals.get();
+        files.retain(|name, _| refused || keep.contains(name));
+        files.keys().all(|name| keep.contains(name))
     }
 }
 
@@ -390,6 +392,27 @@ fn nothing_new_is_written_until_a_refused_removal_goes_through() {
     rig.drain();
     let kept = BTreeSet::from([b"1".to_vec()]);
     assert_eq!(rig.worker.disk.pictures(), kept, "the refused one is gone");
+}
+
+#[test]
+fn nothing_is_written_until_the_launch_sweep_clears_what_it_left() {
+    let one = SnapshotLimits { count: 1, ..ROOMY };
+    let mut rig = Rig::new(open_tabs(2), FakeDisk::default(), &[], one);
+    assert!(rig.store(&id(0), PageTrust::Ordinary, b"left over"));
+    rig.drain();
+    rig.worker.disk.refuse_removals.set(true);
+    let mut rig = rig.relaunch(&[], one);
+    assert!(rig.store(&id(1), PageTrust::Ordinary, b"early"));
+    rig.drain();
+    let kept = BTreeSet::from([b"left over".to_vec()]);
+    assert_eq!(rig.worker.disk.pictures(), kept, "never over one file");
+    rig.worker.disk.refuse_removals.set(false);
+    for picture in [b"first", b"again"] {
+        assert!(rig.store(&id(1), PageTrust::Ordinary, picture));
+        rig.drain();
+        let kept = BTreeSet::from([picture.to_vec()]);
+        assert_eq!(rig.worker.disk.pictures(), kept, "the sweep is done");
+    }
 }
 
 #[test]
