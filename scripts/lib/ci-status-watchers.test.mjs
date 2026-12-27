@@ -136,9 +136,9 @@ test("a watcher that dies between the look and the signal is ended, not reported
   const reported = t.mock.method(process, "kill", (target, signal) => {
     signalled.push(target);
     kill(target, signal);
-    const left = () => execFileSync("ps", ["-A", "-o", "pgid=,stat="], { encoding: "utf8" }).split("\n").map((line) => line.trim().split(/\s+/)).filter(([pgid]) => Number(pgid) === -target);
-    for (const deadline = Date.now() + 20_000; left().some(([, stat]) => !stat.startsWith("Z")); ) assert.ok(Date.now() < deadline, "the group still runs");
-    assert.equal(left().length, 1, "the dead watcher waits for this process to collect it");
+    const left = () => execFileSync("ps", ["-A", "-o", "pid=,pgid=,stat="], { encoding: "utf8" }).split("\n").map((line) => line.trim().split(/\s+/)).filter(([, pgid]) => Number(pgid) === -target);
+    for (const deadline = Date.now() + 20_000; left().some(([, , stat]) => !stat.startsWith("Z")); ) assert.ok(Date.now() < deadline, "the group still runs");
+    assert.ok(left().some(([pid]) => Number(pid) === -target), "the dead watcher waits for this process to collect it");
     if (process.platform === "darwin") assert.throws(() => kill(target, signal), { code: "EPERM" });
     throw Object.assign(new Error("kill EPERM"), { code: "EPERM" });
   });
