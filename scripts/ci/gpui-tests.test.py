@@ -2713,6 +2713,15 @@ class RunnerTest(unittest.TestCase):
                 self.assertTrue(failed.wait(20))
         self.assertIn("OSError: the output pipe closed", err.getvalue())
 
+    def test_an_interrupt_while_the_heartbeat_starts_still_stops_it(self):
+        stop = threading.Event()
+        with patch.object(gpui.threading, "Event", return_value=stop), \
+                patch.object(gpui.ThreadPoolExecutor, "submit", side_effect=KeyboardInterrupt), \
+                self.assertRaises(KeyboardInterrupt):
+            with gpui.heartbeat():
+                self.fail("the run started after the interrupt")
+        self.assertTrue(stop.is_set())
+
     def test_nextest_names_slow_tests_and_terminates_hung_ones(self):
         config = gpui.nextest_config(Path("/tmp/junit.xml"))
         self.assertTrue(config.startswith(

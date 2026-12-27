@@ -1760,12 +1760,14 @@ def heartbeat(interval=HEARTBEAT_SECONDS, clock=time.monotonic):
             sys.excepthook(*sys.exc_info())
 
     with ThreadPoolExecutor(max_workers=1, thread_name_prefix="gpui-tests-heartbeat") as pool:
-        beating = pool.submit(beat)
+        beating = None
         try:
+            beating = pool.submit(beat)
             yield
         finally:
             stop.set()
-            wait_until_done(beating)
+            if beating is not None:
+                wait_until_done(beating)
 
 
 def stop_active_processes():
