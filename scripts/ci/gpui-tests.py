@@ -3953,7 +3953,7 @@ class StreamedTests:
 
     def note(self, error):
         self.failures.append(str(error))
-        print(f"FAILED, the other tests go on: {str(error).splitlines()[0]}", flush=True)
+        print(f"FAILED, the other tests go on: {error}", flush=True)
         return ""
 
     def run(self, task, *args):

@@ -4694,6 +4694,30 @@ class RunnerTest(unittest.TestCase):
             self.assertIn(f"harness {pair[1]} failed (exit {code}):\n{said}", error)
         self.assertNotIn("exit -9", error)
 
+    def test_an_interrupt_after_a_failed_macos_test_keeps_its_whole_output(self):
+        pair = ("ardia-ui", "shots")
+        noted = threading.Event()
+        note = gpui.MacosTests.note
+
+        def noting(tests, error):
+            result = note(tests, error)
+            noted.set()
+            return result
+
+        def build(*args, on_executable, **kwargs):
+            on_executable(pair, (Path(pair[1]), self.scratch))
+            self.assertTrue(noted.wait(20))
+            raise KeyboardInterrupt
+
+        with contextlib.ExitStack() as stack, contextlib.redirect_stdout(io.StringIO()) as said:
+            stack.enter_context(patch.object(gpui, "expected_macos_harnesses", return_value=[pair]))
+            stack.enter_context(patch.object(gpui, "build_all_tests", side_effect=build))
+            stack.enter_context(patch.object(gpui, "run_harness_binary", side_effect=gpui.TestFailed("shots failed\nthe assertion")))
+            stack.enter_context(patch.object(gpui.MacosTests, "note", noting))
+            with self.assertRaises(KeyboardInterrupt):
+                gpui.run_macos(["ardia-ui"], self.scratch / "macos.json", all_tests=True, run_visual=True)
+        self.assertIn("shots failed\nthe assertion", said.getvalue())
+
     @unittest.skipIf(os.name == "nt", "runs a shell script")
     def test_a_harness_killed_by_a_stop_is_not_listed_as_a_failure(self):
         gate, _ = self.pipe("gate")
