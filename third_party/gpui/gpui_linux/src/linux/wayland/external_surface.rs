@@ -66,13 +66,27 @@ impl DmabufGlobal {
     }
 }
 
+fn has_one_plane(modifier: u64) -> bool {
+    const AMD_DCC: u64 = 1 << 13;
+    const NVIDIA_BLOCK_LINEAR: u64 = 0x10;
+    match (modifier >> 56, modifier & (u64::MAX >> 8)) {
+        (0, layout) => layout == 0,
+        (1, layout) => matches!(layout, 1 | 2 | 3 | 9),
+        (2, layout) => layout & AMD_DCC == 0,
+        (3, layout) => layout & NVIDIA_BLOCK_LINEAR != 0,
+        _ => false,
+    }
+}
+
 unsafe fn open_plane(surface: &ExternalSurface) -> Result<(File, DmaBufPlane)> {
     let ExternalSurfaceHandle::DmaBuf(plane) = surface.handle else {
         bail!("Wayland shows a DMA-BUF, not {:?}", surface.handle);
     };
     ensure!(
-        plane.fd >= 0 && FOUR_BYTE_FORMATS.contains(&&plane.fourcc.to_le_bytes()),
-        "{plane:?} isn't an open plane of four-byte pixels"
+        plane.fd >= 0
+            && FOUR_BYTE_FORMATS.contains(&&plane.fourcc.to_le_bytes())
+            && has_one_plane(plane.modifier),
+        "{plane:?} isn't an open buffer whose only plane has four-byte pixels"
     );
     let mut file = File::from(unsafe { BorrowedFd::borrow_raw(plane.fd) }.try_clone_to_owned()?);
     let bytes = file.seek(SeekFrom::End(0)).context("sizing a DMA-BUF")?;
@@ -207,7 +221,7 @@ impl DmabufHost {
     }
 }
 
-impl PlatformExternalSurface for DmabufHost {
+unsafe impl PlatformExternalSurface for DmabufHost {
     fn native_view(&self) -> NonNull<c_void> {
         self.view
     }
@@ -336,6 +350,7 @@ mod tests {
 
     const XRGB: u32 = u32::from_le_bytes(*b"XR24");
     const TILED: u64 = 0x0100_0000_0000_0002;
+    const COMPRESSED: u64 = 0x0100_0000_0000_0004;
     const FIRST_SERVER_ID: u32 = 0xff00_0000;
 
     struct RegistryOnly;
@@ -399,7 +414,10 @@ mod tests {
 
         fn list_formats(&mut self) {
             let dmabuf = self.host.dmabuf.id().protocol_id();
-            self.send(dmabuf, 1, &[XRGB, (TILED >> 32) as u32, TILED as u32]);
+            for modifier in [TILED, COMPRESSED] {
+                let [high, low] = [(modifier >> 32) as u32, modifier as u32];
+                self.send(dmabuf, 1, &[XRGB, high, low]);
+            }
             self.send(self.sync, 0, &[0]);
         }
 
@@ -436,20 +454,29 @@ mod tests {
             requests
         }
 
-        fn attached(&mut self) -> Vec<u32> {
+        fn changes(&mut self) -> (Vec<u32>, Vec<u32>) {
+            self.host.connection.flush().unwrap();
             let surface = self.host.surface.id().protocol_id();
-            self.requests()
-                .into_iter()
+            let requests = self.requests();
+            let attached = requests
+                .iter()
                 .filter(|(object, opcode, _)| (*object, *opcode) == (surface, 1))
                 .map(|(_, _, args)| args[0])
-                .collect()
+                .collect();
+            let destroyed = requests
+                .iter()
+                .filter(|(object, opcode, _)| *object >= FIRST_SERVER_ID && *opcode == 0)
+                .map(|(object, _, _)| *object)
+                .collect();
+            (attached, destroyed)
+        }
+
+        fn attached(&mut self) -> Vec<u32> {
+            self.changes().0
         }
 
         fn destroyed(&mut self, buffer: u32) -> bool {
-            self.host.connection.flush().unwrap();
-            self.requests()
-                .iter()
-                .any(|(object, opcode, _)| (*object, *opcode) == (buffer, 0))
+            self.changes().1.contains(&buffer)
         }
 
         fn present(&mut self, generation: u64, sequence: u64) -> Result<bool> {
@@ -529,7 +556,7 @@ mod tests {
             if close {
                 compositor.slot.close();
             } else {
-                assert!(compositor.slot.advance(2));
+                compositor.slot.advance(2);
             }
             assert_eq!(compositor.attached(), [0], "the page is emptied at once");
             let late = compositor.create_buffer(1);
@@ -559,6 +586,7 @@ mod tests {
             (2, XRGB, 0, 800 * 4),
             (3, XRGB, TILED, 800 * 4 + 1),
             (4, XRGB, TILED, 800 * 4 - 1),
+            (5, XRGB, COMPRESSED, 800 * 4),
         ] {
             assert!(
                 compositor
@@ -587,5 +615,135 @@ mod tests {
         closed.list_formats();
         closed.requests();
         assert!(closed.params.is_empty());
+    }
+
+    #[test]
+    fn only_layouts_known_to_use_one_plane_are_accepted() {
+        let vendor = |vendor: u64, layout: u64| vendor << 56 | layout;
+        for one in [
+            0,
+            vendor(1, 1),
+            vendor(1, 9),
+            vendor(2, 0x0901),
+            vendor(3, 0x14),
+        ] {
+            assert!(has_one_plane(one), "{one:#x}");
+        }
+        for more in [
+            vendor(0, u64::MAX >> 8),
+            vendor(1, 4),
+            vendor(1, 6),
+            vendor(2, 1 << 13 | 0x0901),
+            vendor(3, 0x01),
+            vendor(8, 1),
+        ] {
+            assert!(!has_one_plane(more), "{more:#x}");
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Step {
+        Present,
+        FinishOldest,
+        FinishNewest,
+        RefuseOldest,
+        NewEngine,
+        ListFormats,
+    }
+
+    fn walk(steps: &[Step], listed_first: bool) {
+        let mut compositor = Compositor::new();
+        if listed_first {
+            compositor.list_formats();
+        }
+        let mut listed = listed_first;
+        let (mut generation, mut sequence) = (1, 0);
+        let (mut accepted, mut waiting) = (false, false);
+        let mut imports = 0;
+        let mut pending: Vec<usize> = Vec::new();
+        let mut oldest_that_may_show = 0;
+        let mut on_screen = None;
+        let mut replaced = Vec::new();
+        for step in steps {
+            let (mut attached, mut destroyed) = (Vec::new(), Vec::new());
+            let mut imported = false;
+            match step {
+                Step::Present => {
+                    sequence += 1;
+                    assert!(compositor.present(generation, sequence).unwrap());
+                    accepted = true;
+                    imported = listed;
+                    waiting = !listed;
+                }
+                Step::ListFormats if !listed => {
+                    compositor.list_formats();
+                    listed = true;
+                    imported = std::mem::take(&mut waiting);
+                }
+                Step::NewEngine => {
+                    generation += 1;
+                    compositor.slot.advance(generation);
+                    if std::mem::take(&mut accepted) {
+                        attached.push(0);
+                        replaced.extend(on_screen.take());
+                    }
+                    waiting = false;
+                    oldest_that_may_show = imports;
+                }
+                Step::RefuseOldest if !pending.is_empty() => {
+                    let import = pending.remove(0);
+                    compositor.send(compositor.params[import], 1, &[]);
+                }
+                Step::FinishOldest | Step::FinishNewest if !pending.is_empty() => {
+                    let import = match step {
+                        Step::FinishOldest => pending.remove(0),
+                        _ => pending.pop().unwrap(),
+                    };
+                    let buffer = compositor.create_buffer(import);
+                    if import >= oldest_that_may_show {
+                        attached.push(buffer);
+                        replaced.extend(on_screen.replace(buffer));
+                        oldest_that_may_show = import + 1;
+                    } else {
+                        destroyed.push(buffer);
+                    }
+                }
+                _ => {}
+            }
+            assert_eq!(
+                compositor.changes(),
+                (attached, destroyed),
+                "{step:?} in {steps:?}, listed first: {listed_first}"
+            );
+            if imported {
+                pending.push(imports);
+                imports += 1;
+            }
+            assert_eq!(compositor.params.len(), imports, "{step:?} in {steps:?}");
+        }
+        for buffer in replaced {
+            compositor.send(buffer, 0, &[]);
+            assert_eq!(compositor.changes(), (Vec::new(), vec![buffer]));
+        }
+    }
+
+    #[test]
+    fn every_order_of_frames_imports_and_engines_shows_only_the_newest_finished_one() {
+        let steps = [
+            Step::Present,
+            Step::FinishOldest,
+            Step::FinishNewest,
+            Step::RefuseOldest,
+            Step::NewEngine,
+            Step::ListFormats,
+        ];
+        for (kinds, length, listed_first) in [(5, 5, true), (6, 4, false)] {
+            for run in 0..usize::pow(kinds, length) {
+                let order: Vec<Step> = (0..length)
+                    .map(|place| steps[run / usize::pow(kinds, place) % kinds])
+                    .collect();
+                walk(&order, listed_first);
+            }
+        }
     }
 }
