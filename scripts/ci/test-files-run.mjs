@@ -387,7 +387,7 @@ function platformsTestingCrate(crate, commands, read) {
       return passed.filter((subcommand) => ["macos", "linux", "windows"].includes(subcommand));
     }
     const args = words(command);
-    const runs = CARGO_TEST.test(command) && !/--(?:(?:no-run|doc)\b|test[\s=])/.test(command);
+    const runs = CARGO_TEST.test(command) && !/\s--(?:no-run|doc|test)(?=[\s=]|$)/.test(command.split(/\s--(?=\s|$)/)[0]);
     return runs && args.some((word, at) => word === name && args[at - 1] === "-p") ? ["any"] : [];
   }));
 }
