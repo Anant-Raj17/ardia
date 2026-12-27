@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use ardia_engine::Services;
 use ardia_state::downloads::engine_profile_of_folder;
-use ardia_state::omnibox::engines::ExtensionSearchEngine;
+use ardia_state::omnibox::engines::{ExtensionSearchEngine, valid_search_template};
 use ardia_state::settings::SettingsPatch;
 use ardia_state::{Action, ProfileId};
 use serde_json::{Value, json};
@@ -72,8 +72,11 @@ impl AppCoordinator {
         {
             return;
         }
-        let (Some(engine), Some(dir)) = (self.engine(), self.service_profile_dir(profile)) else {
+        let Some(engine) = self.engine() else {
             return;
+        };
+        let Some(dir) = self.service_profile_dir(profile) else {
+            return self.read_again(profile, read);
         };
         let expected_folder = canonical_profile_folder(&self.store().snapshot(), profile);
         let expected_generation = self.bridge.lock().profile_generation(profile);
@@ -103,14 +106,19 @@ impl AppCoordinator {
                     log::warn!("the search engines of {profile} didn't load: {problem}");
                 }
             }
-            let mut bridge = me.bridge.lock();
-            let reads = bridge.search_engine_reads.get_mut(&profile);
-            let wait = reads.and_then(|reads| reads.failed(read));
-            drop(bridge);
-            if let Some(wait) = wait {
-                me.read_later(&profile, read, wait);
-            }
+            me.read_again(&profile, read);
         });
+    }
+
+    fn read_again(&self, profile: &ProfileId, read: Read) {
+        let wait = {
+            let mut bridge = self.bridge.lock();
+            let reads = bridge.search_engine_reads.get_mut(profile);
+            reads.and_then(|reads| reads.failed(read))
+        };
+        if let Some(wait) = wait {
+            self.read_later(profile, read, wait);
+        }
     }
 
     fn save_search_engines(&self, profile: &ProfileId, engines: Vec<ExtensionSearchEngine>) {
@@ -164,7 +172,7 @@ fn extension_engine(profile: &ProfileId, listed: &Value) -> Option<ExtensionSear
 
     if extension_id.is_empty()
         || listed["isOmniboxExtension"].as_bool() == Some(true)
-        || !url.contains("%s")
+        || !valid_search_template(&url)
     {
         return None;
     }
@@ -181,7 +189,7 @@ fn extension_engine(profile: &ProfileId, listed: &Value) -> Option<ExtensionSear
         keyword: text(listed, "keyword"),
         url,
         suggest_url: Some(without_placeholders(&text(listed, "suggestionsUrl")))
-            .filter(|url| url.contains("%s")),
+            .filter(|url| valid_search_template(url)),
         is_default: listed["default"].as_bool() == Some(true),
     })
 }
@@ -241,6 +249,72 @@ mod tests {
             }])
         );
         assert_eq!(extension_engines(&profile, &json!({})), None);
+    }
+
+    #[test]
+    fn an_extension_can_only_add_a_web_address_that_the_typed_words_cant_change() {
+        let profile = ProfileId::new("work");
+        let kept = |url: &str, suggest: &str| {
+            let listed = json!({ "engines": [{
+                "name": "Finder", "keyword": "find", "url": url, "suggestionsUrl": suggest,
+                "extension": { "id": "aaa", "name": "Finder" },
+            }] });
+            let mut engines = extension_engines(&profile, &listed).unwrap();
+            engines.pop().map(|engine| engine.suggest_url.is_some())
+        };
+        let good = "https://find.example/?q=%s";
+        assert_eq!(kept(good, good), Some(true));
+        assert_eq!(kept("http://find.example/%s", ""), Some(false));
+        for bad in [
+            "javascript:find('%s')",
+            "data:text/html,%s",
+            "file:///tmp/%s",
+            "chrome-extension://aaa/?q=%s",
+            "https://%s/",
+            "https://%s.find.example/",
+            "https://find.example%s",
+            "https://find.example/",
+            "%s",
+            "",
+        ] {
+            assert_eq!(kept(bad, good), None, "{bad} as a search address");
+            assert_eq!(kept(good, bad), Some(false), "{bad} for suggestions");
+        }
+    }
+
+    #[test]
+    fn a_profile_that_cant_be_looked_up_for_a_moment_is_read_again() {
+        let world = crate::tab_lifecycle::tests::World::new(1);
+        let (app, engine) = (&world.app, &world.engine);
+        let profile = ProfileId::default_profile();
+        engine.set_service_handler("ac_search_engines_list", |_, _| {
+            Ok(json!({ "engines": [{
+                "name": "Finder", "keyword": "find", "url": "https://find.example/?q=%s",
+                "extension": { "id": "aaa", "name": "Finder" },
+            }] }))
+        });
+        let id = app.engine_profile(&profile).expect("the profile is loaded");
+        let read = {
+            let mut bridge = app.bridge.lock();
+            let reads = bridge.search_engine_reads.entry(profile.clone());
+            reads.or_default().ask()
+        };
+        engine.fail_profile_info(id, Some(ardia_engine::EngineError::failed("not now")));
+        app.read_search_engines(&profile, read);
+        engine.fail_profile_info(id, None);
+        let until = std::time::Instant::now() + Duration::from_secs(60);
+        while app
+            .store()
+            .snapshot()
+            .search_engines(&profile)
+            .iter()
+            .all(|e| e.extension.is_none())
+        {
+            assert!(std::time::Instant::now() < until, "it was never read again");
+            app.poll_parked();
+            world.pump();
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     #[test]

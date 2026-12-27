@@ -9,7 +9,9 @@ test("a profile's extension search engines are read again after every extension 
   assert.match(bodyOf(`${app}/reconcile.rs`, "sync_profile_scripts"), /self\.read_search_engines_at_launch\(profile\)/, "a list saved by an older version is refreshed after launch");
   const reads = `${app}/extensions/changes/search_engines.rs`;
   assert.match(bodyOf(reads, "read_search_engines_after"), /\.ask\(\)[\s\S]*self\.read_later\(/, "a change makes older reads worthless at once, not only when its own read starts");
-  assert.match(bodyOf(reads, "read_search_engines"), /is_latest_read\([\s\S]*\.failed\(read\)[\s\S]*read_later\(/, "a read that failed is tried again");
+  assert.equal(bodyOf(reads, "read_search_engines").match(/\.read_again\(/g)?.length, 2, "a read is tried again when the profile can't be looked up, and when the engine's answer is no use");
+  assert.match(bodyOf(reads, "read_again"), /\.failed\(read\)[\s\S]*self\.read_later\(/, "but only as often as Reads allows");
+  assert.match(bodyOf(reads, "extension_engine"), /!valid_search_template\(&url\)[\s\S]*\.filter\(\|url\| valid_search_template\(url\)\)/, "both addresses pass the check that an engine added by hand passes");
 });
 
 test("the saved records of extension search engines are only read through a profile (#13179)", () => {

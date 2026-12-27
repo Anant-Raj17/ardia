@@ -833,6 +833,21 @@
       "detected": false
     },
     {
+      "id": "search-engine:extensionEngines",
+      "source": "extension",
+      "guard": "The search engines an extension adds, as Chromium lists them for one profile (ac_search_engines_list). An engine is kept only with its extension's id and a search address that passes the same check as one the person adds: http(s), holding %s, with a host the typed words can't change. A suggestion address that fails the check is dropped, and a suggestion request is only built with a fixed host. One engine per extension; omnibox keywords are ignored. Each record belongs to the profile that was read and is only used through that profile. Only the newest read of a profile can save, so an answer from before an extension was removed is dropped, as is one for another data folder or a reloaded profile. Names and keywords are only shown and matched as text",
+      "checks": [
+        "crates/ardia-app/src/extensions/changes/search_engines.rs#fn extension_engine(",
+        "crates/ardia-app/src/extensions/changes/search_engines.rs#fn an_extension_can_only_add_a_web_address_that_the_typed_words_cant_change",
+        "crates/ardia-app/src/extensions/changes/search_engines/reads.rs#fn every_order_of_changes_timers_and_replies_ends_with_the_newest_list",
+        "crates/ardia-app/tests/integration/host_data.rs#fn a_reply_from_before_an_extension_was_removed_is_never_saved_after_it",
+        "crates/ardia-state/tests/integration/extension_search_engines.rs#fn an_extension_controls_search_only_in_the_profile_that_has_it",
+        "crates/ardia-omnibox/src/engines.rs#pub fn search_template_error",
+        "crates/ardia-omnibox/src/suggest_request.rs#fn host_is_fixed"
+      ],
+      "detected": false
+    },
+    {
       "id": "content-blocker-write:hideElements",
       "source": "page",
       "guard": "hidingFilter (one line, picker grammar, 1,024 characters) in the app; savedHidingRule and querySelector in the Mac extension page; HidingRule in the Linux layer and the Mac's savedHidingRule and querySelector in the Linux bridge",
