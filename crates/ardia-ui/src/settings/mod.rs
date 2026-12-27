@@ -1898,9 +1898,7 @@ impl SettingsWindowView {
                     cx.notify();
                 }
             }
-            other if other.starts_with(secure_dns::PREFIX) => {
-                self.dns_action(&other[secure_dns::PREFIX.len()..], cx)
-            }
+            other if other.starts_with(secure_dns::PREFIX) => self.dns_command(other, window, cx),
             other if other.starts_with(containers::COMMAND_PREFIX) => {
                 self.run_container_command(other, window, cx)
             }

@@ -8,7 +8,8 @@ use crate::primitives::text_input::{InputEvent, TextInput};
 use crate::primitives::tokens::space;
 use crate::scale::px;
 use gpui::{
-    AnyElement, Context, Entity, IntoElement, ParentElement, Styled, Window, div, prelude::*,
+    AnyElement, Context, Entity, Focusable, IntoElement, ParentElement, Styled, Window, div,
+    prelude::*,
 };
 use serde::Deserialize;
 
@@ -111,17 +112,51 @@ impl Editor {
 }
 
 impl SettingsWindowView {
+    fn show_dns_editor(&self) {
+        if self.pane == rows::Pane::General
+            && self.sub.detail.is_none()
+            && let Some(index) = panes::block_index(
+                &self.state.settings,
+                &self.rows_system(),
+                self.pane,
+                "general.secureDns",
+            )
+        {
+            self.scroll.scroll_to_item_with_insets(
+                index,
+                px(super::TITLEBAR),
+                px(panes::PANE_BOTTOM),
+            );
+        }
+    }
+
+    pub(super) fn dns_command(
+        &mut self,
+        command: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let action = &command[PREFIX.len()..];
+        if action != "custom" {
+            return self.dns_action(action, cx);
+        }
+        if self.dns.editable()
+            && self
+                .dns
+                .config
+                .as_ref()
+                .is_some_and(|c| c.mode != Mode::Off)
+        {
+            self.dns.draft.get_or_insert_default();
+            self.show_dns_editor();
+            window.focus(&self.dns.input.read(cx).focus_handle(cx), cx);
+            cx.notify();
+        }
+    }
+
     pub(super) fn dns_action(&mut self, action: &str, cx: &mut Context<Self>) {
         let dns = &mut self.dns;
         if dns.busy {
-            return;
-        }
-        if action == "custom"
-            && dns.editable()
-            && dns.config.as_ref().is_some_and(|c| c.mode != Mode::Off)
-        {
-            dns.draft.get_or_insert_default();
-            cx.notify();
             return;
         }
         let request = if action == "read" {
@@ -135,6 +170,7 @@ impl SettingsWindowView {
         let before = dns.draft.clone();
         let read = action == "read";
         let action_save = action == "save";
+        let enabling = action == "on";
         let reply = self.host.settings_call(SettingsCall::SecureDns(request));
         cx.spawn(async move |this, cx| {
             let response = reply
@@ -166,6 +202,9 @@ impl SettingsWindowView {
                         dns.error = (config.invalid && before == dns.draft).then_some(INVALID);
                     }
                     dns.config = Some(config);
+                    if enabling {
+                        view.show_dns_editor();
+                    }
                 } else {
                     dns.error = Some(FAILED);
                     dns.config = None;
@@ -398,7 +437,17 @@ mod tests {
             send_settings_command(cx, handle, &format!("{PREFIX}{action}"))
         };
         let before = host.settings_calls();
+        handle.with_view(cx, |view, _, cx| view.reveal("general.secureDns", cx));
+        cx.run_until_parked();
         send(cx, "custom");
+        handle.with_view(cx, |view, window, cx| {
+            assert!(view.dns.input.read(cx).focus_handle(cx).is_focused(window));
+        });
+        let mut visual = gpui::VisualTestContext::from_window(handle.into(), cx);
+        visual.run_until_parked();
+        let viewport = visual.debug_bounds("settings-content").unwrap();
+        let block = visual.debug_bounds("setting:general.secureDns").unwrap();
+        assert!(block.bottom() <= viewport.bottom());
         assert_eq!(host.settings_calls(), before);
         handle.with_view(cx, |v, _, _| {
             assert_eq!(v.dns.draft.as_deref(), Some(""));
