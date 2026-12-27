@@ -3796,8 +3796,8 @@ def run_gpui_windows_checks(standard):
         passed = summaries[0][0]
         if not passed:
             raise ValueError(
-                f"gpui_windows {name}: no test matches {selector}. If its tests moved or were renamed, "
-                f"correct the selector in GPUI_WINDOWS_CHECKS in scripts/ci/gpui-tests.py"
+                f"gpui_windows {name}: no test ran for {selector}. Check its selector and ignore options in GPUI_WINDOWS_CHECKS "
+                f"in scripts/ci/gpui-tests.py: a test may have moved, been renamed, or gained or lost #[ignore]"
             )
         if passed != count:
             raise ValueError(
