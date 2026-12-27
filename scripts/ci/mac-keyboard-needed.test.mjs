@@ -17,8 +17,8 @@ test("only a change to keyboard or activation code takes one of GitHub's five Ma
   for (const line of ["+    let shadow = 4.;", "@@ -12,0 +13 @@ fn set_title(&self) {", " window.makeKeyAndOrderFront(None);"])
     assert.equal(needsMac(diff(WINDOW, line)), false, line);
   assert.equal(needsMac(diff("third_party/gpui/gpui_macos/src/window/keyboard_holder.rs", "+use objc2::rc::Retained;")), true, "the holder itself always counts");
-  assert.equal(needsMac(diff("crates/ardia-ui/src/look.rs", "+// keyboard")), false, "other files never do");
-  assert.equal(needsMac([diff(WINDOW, "+    let a = 1;"), diff("README.md", "+makeKeyWindow")].join("\n")), false, "a line belongs to its own file");
+  assert.equal(needsMac(diff("some/other/file.rs", "+keyboard")), false, "other files never do");
+  assert.equal(needsMac([diff(WINDOW, "+    let a = 1;"), diff("some/other/file.md", "+makeKeyWindow")].join("\n")), false, "a line belongs to its own file");
 });
 
 test("the workflow starts for exactly the files it looks at", () => {
