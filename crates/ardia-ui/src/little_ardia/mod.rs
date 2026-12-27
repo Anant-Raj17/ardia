@@ -1156,6 +1156,9 @@ impl LittleArdiaWindowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if crate::quit_shortcut::run(&action.id, &self.host, &self.window_id) {
+            return;
+        }
         self.run_command(&action.id, window, cx);
     }
 

@@ -126,6 +126,9 @@ impl AppCoordinator {
         command: &str,
         arg: Option<&str>,
     ) -> Result<CommandOutcome, String> {
+        if self.take_quit_shortcut(&joined(command, arg)) {
+            return Ok(CommandOutcome::Ran);
+        }
         if is_settings_menu_command(command, arg) && self.settings_is_key() {
             if command == Command::FindInPage.id() {
                 ardia_telemetry::counts::count("menu_find_in_settings");

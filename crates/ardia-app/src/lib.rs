@@ -199,6 +199,7 @@ pub mod profiling;
 pub mod program_control;
 mod program_control_caller;
 pub mod prompts;
+mod quit_shortcut;
 mod quote_link;
 #[cfg(test)]
 mod race_lab;
