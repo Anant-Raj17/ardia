@@ -1056,6 +1056,14 @@ fn the_app_hears_which_pages_are_on_screen_only_once_the_window_shows_them(
         Vec::<Vec<ardia_engine::ViewToken>>::new(),
         "nothing changed"
     );
+    cx.set_native_view_placements_shown(window, false);
+    show(cx);
+    let demand = browser.update(cx, |_, window, _| window.pending_frame_demand());
+    assert_eq!(
+        demand.next_frame_callbacks, 0,
+        "the same pages again leave nothing to wait for, so an idle window asks for no frame"
+    );
+    cx.set_native_view_placements_shown(window, true);
 
     browser.close_tabs(cx, vec![first]);
     assert_eq!(browser.active(), second);
