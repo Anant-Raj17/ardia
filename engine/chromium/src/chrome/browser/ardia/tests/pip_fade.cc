@@ -103,8 +103,22 @@ struct Widget {
   bool IsVisible() const { return visible; }
   bool close_requested = false;
   bool IsClosed() const { return close_requested; }
-  void ShowInactive() { visible = true; }
-  void Hide() { visible = false; }
+  std::function<void()> on_show;
+  bool destroyed = false;
+  bool destroy_on_hide = false;
+  struct WeakWidget {
+    Widget* widget;
+    explicit operator bool() const { return !widget->destroyed; }
+  };
+  WeakWidget GetWeakPtr() { return {this}; }
+  void ShowInactive() {
+    visible = true;
+    if (on_show) std::exchange(on_show, {})();
+  }
+  void Hide() {
+    visible = false;
+    if (destroy_on_hide) destroyed = true;
+  }
   void OnMouseCaptureLost() {
     if (pressed && control == "seek") progress.OnMouseCaptureLost();
     pressed = false;
@@ -187,7 +201,19 @@ int main(int argc, char** argv) {
   ArdiaVideoOverlayWindow window;
   window.control = argv[1];
   const std::string_view scenario = argv[2];
+  if (scenario == "close-during-show") {
+    window.on_show = [&window] { window.Close(); };
+    window.ShowInactive();
+    Require(window.IsClosed() && !window.visible && !window.enabled);
+    return 0;
+  }
   window.ShowInactive();
+  if (scenario == "destroy-during-hide") {
+    window.destroy_on_hide = true;
+    window.Close();
+    Require(window.destroyed && !window.close_requested);
+    return 0;
+  }
   if (scenario != "during" && scenario != "before-reset") {
     window.Send(ui::Press);
     window.Send(ui::Drag);

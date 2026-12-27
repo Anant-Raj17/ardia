@@ -442,8 +442,15 @@ void ArdiaVideoOverlayWindow::ShowInactive() {
   ResetArdiaPictureInPictureFade(GetNativeWindow());
   SetVisibilityChangedAnimationsEnabled(false);
   SetOpacity(1.0f);
+  auto weak_this = views::Widget::GetWeakPtr();
   views::Widget::ShowInactive();
+  if (!weak_this || IsClosed()) {
+    return;
+  }
   VideoOverlayWindowViews::ShowInactive();
+  if (!weak_this || IsClosed()) {
+    return;
+  }
   if (fade_animator_) {
     fade_animator_->CancelAndReset();
   }
@@ -461,8 +468,11 @@ void ArdiaVideoOverlayWindow::StopInputAndSaveBounds() {
 void ArdiaVideoOverlayWindow::Close() {
   ac_hide_timer_.Stop();
   StopInputAndSaveBounds();
+  auto weak_this = views::Widget::GetWeakPtr();
   views::Widget::Hide();
-  VideoOverlayWindowViews::Close();
+  if (weak_this && !IsClosed()) {
+    VideoOverlayWindowViews::Close();
+  }
 }
 
 void ArdiaVideoOverlayWindow::Hide() {
