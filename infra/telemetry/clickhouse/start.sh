@@ -1,6 +1,17 @@
 #!/bin/bash
 set -u
 
+server=
+stop() {
+  trap '' TERM INT
+  server=${server:-${!:-}}
+  [ -n "$server" ] || exit 143
+  kill -TERM $(jobs -p) 2>/dev/null
+  wait "$server"
+  exit $?
+}
+trap stop TERM INT
+
 rm -rf /data/clickhouse
 mkdir -p /data/ch
 
@@ -49,22 +60,10 @@ setup() {
 
 /entrypoint.sh &
 server=$!
-setup=
-
-stop() {
-  trap '' TERM INT
-  kill -TERM $setup "$server" 2>/dev/null
-  wait "$server"
-  exit $?
-}
-trap stop TERM INT
-
 setup &
-setup=$!
-if ! wait "$setup"; then
+if ! wait "$!"; then
   kill -TERM "$server"
   wait "$server"
   exit 1
 fi
-setup=
 wait "$server"
