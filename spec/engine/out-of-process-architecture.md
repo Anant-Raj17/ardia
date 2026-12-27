@@ -293,8 +293,8 @@ any live ─Shutdown─▶ Stopping ─Exited or Tick(grace)─▶ Kill ─▶ S
   `Overflowed { dropped }` on the lifecycle channel. The intake then puts one `Resynced { acked, pages }` in the event
   stream before anything else it delivers: the newest acknowledged command and every tab's last committed page. It
   retries on each engine frame, so a heartbeat is enough. An event after a gap never reaches the UI ahead of it. Killing the
-  engine's process group ends its intake with EOF, and teardown sets a cancel flag that ends its delivery even when
-  the UI never polls again.
+  engine's process group ends its intake with EOF. Teardown sets a cancel flag and then wakes the delivery, so delivery
+  ends even when the UI never polls again, or when a silent engine survives the kill and keeps its channel open.
 - Backoff doubles from `backoff_base_ms` up to `backoff_max_ms` (shift capped at 16, saturating multiply). After
   `stable_after_ms` of uninterrupted life the consecutive count resets; after `max_consecutive_restarts` crashes in a
   row the supervisor stops in `Failed` and the UI shows the engine error page instead of a restart storm.

@@ -23,7 +23,7 @@ use crate::teardown::{KillTree, Teardown, TeardownError};
 mod intake;
 mod ledger;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use intake::{Intake, deliver_loop};
 use ledger::{Ledger, locked};
@@ -182,6 +182,7 @@ struct Generation {
     seen_frame_ms: u64,
     dropped: Arc<AtomicU64>,
     cancelled: Arc<AtomicBool>,
+    delivery: SyncSender<Stamped<EngineEvent>>,
     reader: Option<JoinHandle<()>>,
 }
 
@@ -448,6 +449,7 @@ impl Driver {
         let cancelled = Arc::new(AtomicBool::new(false));
         let (backlog, pending) =
             sync_channel::<Stamped<EngineEvent>>(self.config.backlog_capacity.max(1));
+        let delivery = backlog.clone();
         let intake = Intake {
             epoch,
             backlog,
@@ -495,12 +497,17 @@ impl Driver {
             seen_frame_ms: 0,
             dropped,
             cancelled,
+            delivery,
             reader: reader.ok(),
         }
     }
 
     fn teardown(&mut self, generation: Generation, lost: bool) {
         generation.cancelled.store(true, Ordering::Release);
+        let _woken_already_when_full = generation.delivery.try_send(Stamped {
+            epoch: generation.epoch,
+            value: EngineEvent::Ready,
+        });
         self.old_tree = Teardown::of(generation.process, &mut self.kill_tree);
         if let Err(error) = self.old_tree.outcome() {
             note_engine_process(EngineProcessEvent::TeardownFailed);

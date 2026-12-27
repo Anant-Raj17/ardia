@@ -1,3 +1,4 @@
+use std::io;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -50,6 +51,11 @@ fn failures_counted() -> Option<u64> {
         .into_iter()
         .find(|(field, _)| field == "engine_process_teardown_failures")
         .and_then(|(_, count)| count.as_u64())
+}
+
+pub(crate) fn silent_engine_that_outlives_its_host() -> io::Result<(EngineHost, EngineClient)> {
+    let (driver, client, _killed) = driver(0, usize::MAX);
+    EngineHost::supervise(driver).map(|host| (host, client))
 }
 
 fn shut_down_at_once(refusals: usize) -> Teardown {

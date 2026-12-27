@@ -5,7 +5,7 @@ use std::thread;
 
 use super::plan::EngineLease;
 use crate::teardown::{KillTree, Teardown, TeardownError};
-use crate::{EngineClient, EngineHost, EngineLaunch, EngineProcess, HostConfig};
+use crate::{EngineClient, EngineHost, EngineProcess};
 
 pub(super) type Report = (EngineLease, Result<(), TeardownError>);
 
@@ -19,15 +19,14 @@ pub(super) struct LiveEngine {
 
 pub(super) fn start(
     lease: EngineLease,
-    launch: EngineLaunch,
-    config: HostConfig,
     pool: PoolLink,
+    start_host: impl FnOnce() -> io::Result<(EngineHost, EngineClient)>,
 ) -> io::Result<LiveEngine> {
     let (keeper, hosts) = sync_channel(1);
     thread::Builder::new()
         .name(format!("ardia-engine-keeper-{}", lease.serial))
         .spawn(move || keep(lease, hosts, pool))?;
-    let (host, client) = EngineHost::start(launch, config)?;
+    let (host, client) = start_host()?;
     let handed_over = keeper.try_send(host);
     handed_over.map_err(|_| io::Error::other("the engine keeper stopped too early"))?;
     Ok(LiveEngine {

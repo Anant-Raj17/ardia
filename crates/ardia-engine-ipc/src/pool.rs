@@ -1,7 +1,9 @@
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
-use crate::{EngineClient, EngineEvent, EngineLaunch, HostConfig, Stamped, TeardownError};
+use crate::{
+    EngineClient, EngineEvent, EngineHost, EngineLaunch, HostConfig, Stamped, TeardownError,
+};
 
 #[cfg(any(test, kani))]
 mod invariants;
@@ -157,7 +159,8 @@ impl EnginePool {
 
     fn start(&mut self, now_ms: u64, lease: EngineLease) -> PoolEvent {
         let launch = (self.launch)(lease.key);
-        match keeper::start(lease, launch, self.host, self.link()) {
+        let host = || EngineHost::start(launch, self.host);
+        match keeper::start(lease, self.link(), host) {
             Ok(engine) => {
                 self.engines.push(engine);
                 PoolEvent::Started

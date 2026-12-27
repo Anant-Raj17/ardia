@@ -1,14 +1,15 @@
 use std::collections::HashSet;
 use std::sync::mpsc::channel;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::invariants::{FIRST, KEYS, PRIVATE, SECOND, SLOTS, Slots, checked_step};
-use super::keeper::report;
+use super::keeper::{self, report};
 use super::plan::{
     EngineLease, Phase, Plan, PlanInput, PoolConfig, ProfileId, ProfileKey, Slot, Step,
 };
 use super::{EnginePool, PoolEvent};
+use crate::host::tests::silent_engine_that_outlives_its_host;
 use crate::teardown::tests::{REFUSED, really_kill, refused_teardown};
 use crate::{EngineLaunch, HostConfig};
 
@@ -319,4 +320,32 @@ fn a_keeper_whose_engine_never_ends_stops_retrying_once_its_pool_is_dropped() {
         ended.recv_timeout(DEADLINE).is_ok(),
         "the keeper still retries for a pool that is gone"
     );
+}
+
+#[test]
+fn a_silent_engine_that_outlives_its_host_is_still_reported_and_ended() {
+    let lease = EngineLease {
+        key: FIRST,
+        serial: 1,
+    };
+    let mut pool = pool_with_nothing_to_run();
+    let engine = keeper::start(lease, pool.link(), silent_engine_that_outlives_its_host);
+    assert!(engine.is_ok(), "{:?}", engine.as_ref().err());
+    pool.engines.extend(engine);
+    pool.slots.push(Slot {
+        phase: Phase::Live(lease),
+        ..Slot::open(FIRST)
+    });
+    let begin = Instant::now();
+    let mut events = Vec::new();
+    while !pool.is_drained() && begin.elapsed() < DEADLINE {
+        events.extend(pumped(&mut pool));
+        thread::sleep(Duration::from_millis(1));
+    }
+    let failed = [
+        (lease, PoolEvent::Failed),
+        (lease, PoolEvent::TeardownFailed(REFUSED)),
+    ];
+    assert_eq!(events, failed);
+    assert!(pool.is_drained());
 }
