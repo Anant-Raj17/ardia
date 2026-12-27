@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <cstdint>
 #include <functional>
 #include <iostream>
@@ -26,7 +27,11 @@ struct SizeF {
   float width() const { return w; }
   float height() const { return h; }
   bool IsEmpty() const { return w <= 0 || h <= 0; }
+  bool operator==(const SizeF&) const = default;
 };
+Size ScaleToRoundedSize(const Size& size, float x, float y) {
+  return {static_cast<int>(std::lround(size.w * x)), static_cast<int>(std::lround(size.h * y))};
+}
 struct Rect {
   int l = 0, t = 0, w = 0, h = 0;
   Rect() = default;
@@ -58,6 +63,7 @@ struct RectF {
   float width() const { return w; }
   float height() const { return h; }
   bool IsEmpty() const { return w <= 0 || h <= 0; }
+  SizeF size() const { return {w, h}; }
 };
 }
 
@@ -188,6 +194,7 @@ class WaylandHostedWindow {
 
 WaylandHostedWindow* g_window = nullptr;
 std::vector<std::pair<uint64_t, gfx::Size>> committed;
+void CheckCut(const gfx::RectF& cut, const gfx::SizeF& buffer);
 
 void NotePageCommitted(int, uint64_t seq) {
   committed.emplace_back(seq, g_window->surface.shown.page);
@@ -196,6 +203,15 @@ void (*g_ardia_wayland_hosted_page_committed)(int, uint64_t) =
     &NotePageCommitted;
 
 PATCHED_FUNCTIONS
+
+void CheckCut(const gfx::RectF& cut, const gfx::SizeF& buffer) {
+  const auto whole = [](float value) { return value == std::floor(value); };
+  assert(whole(cut.width()) && whole(cut.height()) && cut.width() >= 1 && cut.height() >= 1 &&
+         "an unscaled cut with a fractional size ends the connection");
+  assert(whole(cut.x()) && whole(cut.y()) && "whole units stay sharp");
+  assert(cut.x() >= 0 && cut.y() >= 0 && cut.x() + cut.width() <= buffer.width() &&
+         cut.y() + cut.height() <= buffer.height() && "a cut past the buffer ends the connection");
+}
 
 std::optional<bool> WaylandSurface::ApplyPendingState() {
   gfx::RectF crop;
@@ -216,9 +232,16 @@ std::optional<bool> WaylandSurface::ApplyPendingState() {
   assert(near(source.width() * state_.size_px.w, size.w) &&
          near(source.height() * state_.size_px.h, size.h) &&
          "a page is cut, never stretched");
-  pending = {{static_cast<int>(size.w / window_->scale + 0.5f),
-              static_cast<int>(size.h / window_->scale + 0.5f)},
-             source};
+  gfx::SizeF seen(size.w / window_->scale, size.h / window_->scale);
+  if (!crop.IsEmpty()) {
+    gfx::RectF sent(source.x() * state_.size_px.w, source.y() * state_.size_px.h,
+                    source.width() * state_.size_px.w, source.height() * state_.size_px.h);
+    if (CutToWholeUnits(size, sent)) {
+      seen = {sent.width() / window_->scale, sent.height() / window_->scale};
+      CheckCut(sent, {static_cast<float>(state_.size_px.w), static_cast<float>(state_.size_px.h)});
+    }
+  }
+  pending = {{static_cast<int>(seen.w + 0.5f), static_cast<int>(seen.h + 0.5f)}, source};
   return !(pending.page == before.page);
 }
 
@@ -359,6 +382,60 @@ void WithoutAViewportNothingIsCut() {
   Expect(window, 1000, 800);
 }
 
+void APageThatStillShowsItsOldBufferAfterItsSizeChanged() {
+  for (int before = 690; before <= 710; ++before) {
+    for (int after : {346, 347, 350, 351, 500}) {
+      WaylandHostedWindow window;
+      g_window = &window;
+      window.Place(before, 861, 1, true);
+      window.Draw(before, 861);
+      window.latched = window.At(after, 859);
+      window.Place(after, 859, 2, true);
+      window.surface.ApplyPendingState();
+      window.surface.Commit(false);
+      Expect(window, after, 859);
+      window.Place(after - 45, 700, 3, true);
+      Expect(window, after - 45, 700);
+      window.Draw(after - 45, 700);
+      Expect(window, after - 45, 700);
+    }
+  }
+}
+
+void APaneThatOpensOverAPageDrawnForItsOldSize() {
+  WaylandHostedWindow window;
+  g_window = &window;
+  window.Place(701, 841, 1, true);
+  window.Draw(701, 841);
+  window.Place(3, 841, 2, true);
+  Expect(window, 3, 841);
+  window.latched = window.At(346, 841);
+  window.surface.pending_state_ = {++window.last_buffer_id, true, {701, 841}};
+  window.surface.ApplyPendingState();
+  window.surface.Commit(true);
+  Expect(window, 3, 841);
+}
+
+void AnUnscaledCutIsAlwaysWholeAndInsideTheBuffer() {
+  for (int step = 100; step <= 300; step += 5) {
+    const float scale = step / 100.f;
+    for (int dip = 1; dip <= 900; dip += 7) {
+      const float bounds = std::ceil(900 * scale);
+      const float at = (900 - dip) * scale, size = dip * scale;
+      gfx::RectF cut(at, at / 2, size, size);
+      assert(CutToWholeUnits({size, size}, cut));
+      CheckCut(cut, {bounds, bounds});
+      assert(cut.width() <= size + 0.02f && cut.width() > size - 1.f && "at most one unit is lost");
+      gfx::RectF scaled(at, at / 2, size, size);
+      assert(!CutToWholeUnits({size + 1, size}, scaled) && scaled.width() == size &&
+             "a page that is scaled keeps its exact cut");
+    }
+  }
+  gfx::RectF inexact(0, 0, 345.99997f, 346.00003f);
+  assert(CutToWholeUnits({345.99997f, 346.00003f}, inexact));
+  assert(inexact.width() == 346 && inexact.height() == 346);
+}
+
 int main() {
   AWindowThatShrinksAndGrows(1);
   AWindowThatShrinksAndGrows(2);
@@ -370,5 +447,8 @@ int main() {
   APageIsCutAfterChromiumFreedItsBuffer();
   APageWhoseNewBufferWasRefusedIsLeftAlone();
   WithoutAViewportNothingIsCut();
+  APageThatStillShowsItsOldBufferAfterItsSizeChanged();
+  APaneThatOpensOverAPageDrawnForItsOldSize();
+  AnUnscaledCutIsAlwaysWholeAndInsideTheBuffer();
   std::cout << "ok\n";
 }
