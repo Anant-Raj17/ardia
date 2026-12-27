@@ -78,11 +78,11 @@ pub mod desktop {
         )
         .inspect_err(|problem| log::warn!("[system] {program} didn't start: {problem}"))
         .ok()?;
-        let Some(status) = answer.status else {
+        let Some(answer) = answer else {
             log::warn!("[system] {program} didn't answer in time");
             return None;
         };
-        status.success().then_some(answer.stdout)
+        answer.status.success().then_some(answer.stdout)
     }
 
     fn own_id() -> String {

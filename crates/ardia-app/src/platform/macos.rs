@@ -58,8 +58,6 @@ pub(crate) mod control_signals;
 #[cfg(test)]
 #[path = "../system_contrast/desktop.rs"]
 mod desktop_contrast;
-#[path = "../spawn/answer.rs"]
-pub(crate) mod spawn_answer;
 #[path = "../import_readers/dia_tabs/macos.rs"]
 mod dia_tabs_mac;
 #[path = "../import_readers/dia_tabs.rs"]
@@ -260,6 +258,8 @@ pub(crate) mod scroll_zoom_device_kinds;
 pub(crate) mod sidebar_edge;
 #[path = "../ipc/unix/macos.rs"]
 pub(crate) mod socket_access;
+#[path = "../spawn/answer.rs"]
+pub(crate) mod spawn_answer;
 #[path = "../updater/staged_copies/macos.rs"]
 pub(crate) mod staged_copies;
 #[path = "../symbols/macos.rs"]

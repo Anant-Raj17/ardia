@@ -50,7 +50,7 @@ fn ask(command: &mut std::process::Command, timeout: Duration) -> Result<String,
     };
     let answer = answer(command, keeps, || Instant::now() >= deadline)
         .map_err(|e| DiaError::Unreadable(format!("Dia couldn't list its tabs ({e})")))?;
-    let Some(status) = answer.status else {
+    let Some(answer) = answer else {
         return Err(DiaError::Unreadable(format!(
             "Dia didn't answer within {} seconds",
             timeout.as_secs()
@@ -61,7 +61,7 @@ fn ask(command: &mut std::process::Command, timeout: Duration) -> Result<String,
             "Dia listed more tabs than Ardia can read".into(),
         ));
     }
-    if status.success() {
+    if answer.status.success() {
         return Ok(String::from_utf8_lossy(&answer.stdout).into_owned());
     }
     Err(script_error(&String::from_utf8_lossy(&answer.stderr)))

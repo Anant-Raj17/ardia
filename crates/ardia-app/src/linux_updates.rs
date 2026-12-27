@@ -381,11 +381,11 @@ pub fn run_helper(command: &mut Command, deadline: Duration) -> HelperRun {
     };
     HelperRun {
         launched: true,
-        timed_out: answer.status.is_none(),
-        exit: answer.status.and_then(|status| status.code()),
+        timed_out: answer.is_none(),
+        exit: answer.as_ref().and_then(|answer| answer.status.code()),
         last_line: answer
-            .status
-            .and_then(|_| std::str::from_utf8(&answer.stdout).ok())
+            .as_ref()
+            .and_then(|answer| std::str::from_utf8(&answer.stdout).ok())
             .and_then(|output| output.lines().rev().find(|line| !line.is_empty()))
             .unwrap_or_default()
             .to_owned(),

@@ -17,7 +17,7 @@ test("the app never waits for the end of a program's output, which a child it st
   });
   assert.deepEqual(found.sort(), Object.keys(harmless).sort(), "take what has arrived when the program exits, as spawn/answer.rs does");
   const shared = production(read(`${app}/spawn/answer.rs`));
-  const run = functionBody(shared, "answer") ?? "";
+  const run = functionBody(shared, "follow") ?? "";
   assert.match(shared, /pipe\.filter\(never_waits\)/, "reading its output never blocks");
-  assert.match(run, /let ended = child\.try_wait\(\);[\s\S]*stdout\.take_ready\([\s\S]*stderr\.take_ready\([\s\S]*match ended/, "the last read comes after the exit, so the answer is whole");
+  assert.match(run, /let ended = helper\.ended\(\);\s*helper\.take_ready\(\);\s*match ended/, "the last read comes after the exit, so the answer is whole");
 });
