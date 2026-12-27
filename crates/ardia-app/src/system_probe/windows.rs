@@ -1,5 +1,6 @@
 use crate::system_probe::windows_login::{
-    windows_run_command, windows_run_value_matches, windows_startup_approved_disabled,
+    windows_browser_registered, windows_run_command, windows_run_value_matches,
+    windows_startup_approved_disabled,
 };
 use crate::system_probe::{LoginItem, is_login_item_isolated};
 use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
@@ -20,6 +21,9 @@ const WINDOWS_RUN_VALUE: &str = "Ardia";
 
 pub fn settings_can_change_system() -> bool {
     !is_login_item_isolated()
+        && (cfg!(test)
+            || current_exe_string()
+                .is_some_and(|exe| windows_browser_registered(&exe, query_string)))
 }
 
 pub fn login_item_supported() -> bool {
@@ -77,9 +81,9 @@ fn create_key(subkey: &str, access: u32) -> Result<RegKey, u32> {
     }
 }
 
-fn query_run_value() -> Option<String> {
-    let key = open_key(WINDOWS_RUN_KEY, KEY_QUERY_VALUE).ok()?;
-    let name = wide(WINDOWS_RUN_VALUE);
+fn query_string(subkey: &str, value: &str) -> Option<String> {
+    let key = open_key(subkey, KEY_QUERY_VALUE).ok()?;
+    let name = wide(value);
     let mut kind: REG_VALUE_TYPE = 0;
     let mut byte_len: u32 = 0;
     let probe = unsafe {
@@ -158,7 +162,7 @@ pub fn login_item() -> LoginItem {
     if windows_run_command(&exe).is_none() {
         return LoginItem::NotFound;
     }
-    let Some(stored) = query_run_value() else {
+    let Some(stored) = query_string(WINDOWS_RUN_KEY, WINDOWS_RUN_VALUE) else {
         return LoginItem::NotRegistered;
     };
     if !windows_run_value_matches(&stored, &exe) {

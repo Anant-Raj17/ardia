@@ -227,3 +227,50 @@ fn repeated_requests_share_one_worker_and_only_reopen_while_waiting() {
         }
     }
 }
+
+#[test]
+fn a_retry_wakes_the_chooser_and_checks_for_acceptance_before_reopening() {
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+
+    for accepted in [false, true] {
+        let state = Arc::new(Mutex::new(State::Idle));
+        let prompt = Prompt::request(&state).unwrap();
+        let (ready, waiting) = channel();
+        let (done, result) = channel();
+        crate::counted::thread_under("test-chooser", crate::counted::token(), move || {
+            let mut opens = 0;
+            let confirm = |active: &dyn Fn() -> bool| {
+                let woke = std::cell::Cell::new(false);
+                crate::system_setup::confirm_default_while(
+                    || woke.get() && accepted,
+                    active,
+                    |_| {
+                        ready.send(()).unwrap();
+                        loop {
+                            std::thread::park();
+                            if !active() {
+                                break;
+                            }
+                        }
+                        woke.set(true);
+                    },
+                )
+            };
+            prompt.choose(|| {
+                opens += 1;
+                (opens == 1).then_some(confirm)
+            });
+            drop(prompt);
+            done.send(opens).unwrap();
+        })
+        .unwrap();
+        waiting.recv().unwrap();
+        assert!(Prompt::request(&state).is_none());
+        assert_eq!(
+            result.recv_timeout(Duration::from_secs(5)).unwrap(),
+            if accepted { 1 } else { 2 }
+        );
+        assert!(Prompt::request(&state).is_some());
+    }
+}

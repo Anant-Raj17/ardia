@@ -1,37 +1,23 @@
 pub use desktop::DesktopSystem as PlatformSystem;
 
-const CONFIRM_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
-const CONFIRM_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+use crate::system_setup::{SystemCalls, confirm_default_while};
 
 pub(crate) fn confirmed_default(calls: &PlatformSystem) -> bool {
-    confirm_while(calls, &|| true, std::thread::sleep)
+    confirm_default_while(|| calls.is_default_browser(), &|| true, std::thread::sleep)
 }
 
 pub(crate) fn set_default_from_settings() -> Option<crate::system_setup::ConfirmDefault> {
     if desktop::open_default_apps() {
-        Some(|waiting| confirm_while(&PlatformSystem, waiting, std::thread::park_timeout))
+        Some(|waiting| {
+            confirm_default_while(
+                || PlatformSystem.is_default_browser(),
+                waiting,
+                std::thread::park_timeout,
+            )
+        })
     } else {
         None
     }
-}
-
-fn confirm_while(
-    calls: &PlatformSystem,
-    waiting: &dyn Fn() -> bool,
-    wait: fn(std::time::Duration),
-) -> bool {
-    use crate::system_setup::SystemCalls;
-    let started = std::time::Instant::now();
-    while started.elapsed() < CONFIRM_WAIT {
-        if calls.is_default_browser() {
-            return true;
-        }
-        if !waiting() {
-            return false;
-        }
-        wait(CONFIRM_EVERY);
-    }
-    false
 }
 
 pub mod desktop {
