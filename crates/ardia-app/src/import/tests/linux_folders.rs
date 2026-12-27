@@ -215,7 +215,15 @@ const OPERA_FOLDERS: [&str; 3] = [
 ];
 
 fn opera_used(root: &Path, profile: &str, at: u64) {
-    copy_tree(&mac_support("Google/Chrome/Default"), &root.join(profile));
+    let into = root.join(profile);
+    copy_tree(&mac_support("Google/Chrome/Default"), &into);
+    std::fs::remove_dir_all(into.join("Sessions")).unwrap();
+    std::fs::create_dir(into.join("Sessions")).unwrap();
+    std::fs::copy(
+        crate::import_readers::fixture("misc/opera-142-session"),
+        into.join("Sessions/Session_13442820273645382"),
+    )
+    .unwrap();
     let state = r#"{"profile":{"info_cache":{"Default":{"name":""}},"last_used":"Default"}}"#;
     let file = root.join("Local State");
     std::fs::write(&file, state).unwrap();
@@ -260,7 +268,7 @@ fn opera_is_found_and_read_where_each_of_its_packages_keeps_it() {
                 source_id: opera.id.clone(),
                 source_name: opera.name.clone(),
                 profiles: opera.profiles.clone(),
-                kinds: ["bookmarks", "history"].map(str::to_owned).to_vec(),
+                kinds: ["bookmarks", "history", "tabs"].map(str::to_owned).to_vec(),
                 ..Default::default()
             };
             let read = crate::import_run::read_plan(&plan, None, &AtomicBool::new(false)).unwrap();
@@ -270,6 +278,8 @@ fn opera_is_found_and_read_where_each_of_its_packages_keeps_it() {
                 bookmarks.link_count() > 0 && !history.is_empty(),
                 "{folder}, {id}"
             );
+            assert!(!profile.tabs_need_key, "{folder}, {id}");
+            assert_eq!(read[0].tabs.as_ref().unwrap().as_ref().unwrap().len(), 2);
         }
     }
 }
