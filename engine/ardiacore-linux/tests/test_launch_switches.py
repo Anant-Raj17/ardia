@@ -929,6 +929,13 @@ fn main() {
         self.run_case('app-library-data-dir', '--no-startup-window',
                       environment={**env, 'FIXTURE_OWN_NO_STARTUP_WINDOW': '1'})
 
+    def test_an_out_of_process_engine_starts_like_the_app_without_its_library(self):
+        bundle = self.root / 'no-library-bundle'
+        bundle.mkdir()
+        self.run_case('app-library-data-dir', '--ardia-out-of-process-engine',
+                      environment={'FIXTURE_EXE_DIR': str(bundle), 'ARDIA_DATA_DIR': '/tmp/ardia-oop',
+                                   'FIXTURE_EXPECTED_DATA_DIR': '/tmp/ardia-oop'})
+
     def test_app_library_mode_supports_equals_and_space_separated_data_dir(self):
         bundle = self.root / 'app-library-bundle'
         bundle.mkdir(exist_ok=True)

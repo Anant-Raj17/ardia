@@ -1,6 +1,7 @@
 # Out-of-process engine: `ardia-shell` and `ardia-engine` as two processes
 
-Status: RFC, phase 1 landed (`crates/ardia-engine-ipc`). Issue: #12430. Ardia 2.0 points #1, #2, #30, #31.
+Status: RFC, phase 1 landed (`crates/ardia-engine-ipc`), phase 2 in progress (the engine serves a shell with
+`--ardia-out-of-process-engine`; the shell side is not wired yet). Issue: #12430. Ardia 2.0 points #1, #2, #30, #31.
 
 ## Why
 
@@ -103,6 +104,15 @@ codec against it. A new message adds its row there first.
 nothing the engine sends after a `Close` is acknowledged comes from the closed tab. A command it can read but not carry
 out (an address Chromium won't load, a size over 16384 pixels, a scale outside 0.25 to 16) is still acknowledged,
 and the router tells its host it was refused. `Resize` is in pixels, and the page is laid out at that size divided by the scale.
+
+`ac_ipc_host.{h,cc}` is that host, started with `--ardia-out-of-process-engine` from each platform's own entry point after
+Chromium's browser has started and instead of loading the app. The shell also passes `--user-data-dir`. One frame is read
+at a time and handled on Chromium's UI thread, heartbeats included, so a hung UI thread stops answering and the
+supervisor sees it, and unread commands wait in the socket. A tab exists from its first `Navigate` or `Resize` until its
+`Close`. It is a bare hidden `WebContents`: it refuses downloads, new windows and links to other apps, and has none of
+Chrome's tab helpers yet, so extensions, passwords and permission prompts don't work in it. An address over the frame cap
+is logged and not reported. `Shutdown`, a closed channel, a broken frame or a missing epoch quits the engine.
+`engine/ardiacore-linux/tests/out_of_process_engine.py` drives a built engine through all of this in Engine CI.
 
 The command set grows by appending kinds. An unknown kind is refused and logged, never guessed at, so an older shell
 and a newer engine (or the reverse) fail loudly at the frame, not deep in a handler.

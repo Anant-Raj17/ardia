@@ -508,8 +508,9 @@ void InitializeLinuxLaunchConfig() {
         command->GetSwitchValueASCII(std::string(linux_app::kShellSwitch));
     struct stat library_stat = {};
     launch_env.library_exists =
-        ::stat(library_path.value().c_str(), &library_stat) == 0 &&
-        S_ISREG(library_stat.st_mode);
+        OutOfProcessEngine() ||
+        (::stat(library_path.value().c_str(), &library_stat) == 0 &&
+         S_ISREG(library_stat.st_mode));
     if (linux_app::ShouldLoadAppLibrary(launch_env)) {
       AppLibraryStorage().active = true;
       AppLibraryStorage().path = library_path;
@@ -596,6 +597,10 @@ void InitializeLinuxLaunchConfig() {
 
 bool BackgroundInstance() {
   return CommandLine().HasSwitch(kBackgroundSwitch);
+}
+
+bool OutOfProcessEngine() {
+  return CommandLine().HasSwitch(kOutOfProcessEngineSwitch);
 }
 
 bool LinuxPrivateClipboard() {

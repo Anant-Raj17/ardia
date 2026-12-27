@@ -261,6 +261,11 @@ void StartVideoUpscaling() {}
 namespace ardia {
 void StartTabHistoryCleaner() {}
 void InstallCliTabInterceptors() {}
+bool serves_shell = false;
+bool StartIpcHost(int) { return serves_shell; }
+}
+namespace chrome {
+void CloseAllBrowsersAndQuit() {}
 }
 
 struct BrowserActiveStateManager {
@@ -508,6 +513,11 @@ int main() {
   assert(engine_starts == 0 && app_starts == 0);
   assert(quit_first.window_keep_alives == 0 && !SessionRestore::running);
   process.shutting_down = false;
+  ardia::serves_shell = true;
+  OnEngineStarted();
+  assert(engine_starts == 0 && app_starts == 0);
+  assert(quit_first.window_keep_alives == 0 && !SessionRestore::running);
+  ardia::serves_shell = false;
   OnEngineStarted();
   assert(engine_starts == 1 && app_starts == 1);
   assert(quit_first.window_keep_alives == 2 && SessionRestore::running);

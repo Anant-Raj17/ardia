@@ -1,0 +1,280 @@
+// Copyright 2026 Ardia. Apache-2.0.
+
+#include "chrome/browser/ardia/ac_ipc_host.h"
+
+#include <map>
+#include <memory>
+#include <optional>
+#include <string>
+#include <utility>
+#include <variant>
+
+#include "ardia/core/ac_hooks.h"
+#include "ardia/core/ac_launch_switches.h"
+#include "base/callback_list.h"
+#include "base/containers/span.h"
+#include "base/environment.h"
+#include "base/files/file.h"
+#include "base/functional/bind.h"
+#include "base/logging.h"
+#include "base/memory/scoped_refptr.h"
+#include "base/strings/string_number_conversions.h"
+#include "base/task/sequenced_task_runner.h"
+#include "base/task/thread_pool.h"
+#include "build/build_config.h"
+#include "chrome/browser/ardia/ac_ipc_router.h"
+#include "chrome/browser/lifetime/termination_notification.h"
+#include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/profiles/profile_manager.h"
+#include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/navigation_handle.h"
+#include "content/public/browser/weak_document_ptr.h"
+#include "content/public/browser/web_contents.h"
+#include "content/public/browser/web_contents_delegate.h"
+#include "content/public/browser/web_contents_observer.h"
+#include "third_party/blink/public/common/chrome_debug_urls.h"
+#include "ui/base/page_transition_types.h"
+#include "ui/gfx/geometry/rect.h"
+#include "url/gurl.h"
+#include "url/origin.h"
+
+#if BUILDFLAG(IS_WIN)
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
+
+#include "base/posix/eintr_wrapper.h"
+#endif
+
+namespace ardia {
+
+namespace {
+
+constexpr char kEpochVariable[] = "ARDIA_ENGINE_EPOCH";
+
+constexpr base::TaskTraits kChannelTraits = {
+    base::MayBlock(), base::TaskPriority::USER_BLOCKING,
+    base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN};
+
+#if BUILDFLAG(IS_WIN)
+base::File TakeStandardHandle(DWORD id) {
+  const HANDLE handle = ::GetStdHandle(id);
+  ::SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
+  ::SetStdHandle(id, nullptr);
+  return base::File(handle);
+}
+
+base::File ShellInput() {
+  return TakeStandardHandle(STD_INPUT_HANDLE);
+}
+
+base::File ShellOutput() {
+  return TakeStandardHandle(STD_OUTPUT_HANDLE);
+}
+#else
+base::File ShellInput() {
+  return base::File(HANDLE_EINTR(fcntl(STDIN_FILENO, F_DUPFD_CLOEXEC, 3)));
+}
+
+base::File ShellOutput() {
+  return ShellInput();
+}
+#endif
+
+bool RefuseExternalApp(const GURL&,
+                       content::WebContents*,
+                       bool,
+                       const std::optional<url::Origin>&,
+                       content::WeakDocumentPtr,
+                       const std::u16string&) {
+  return true;
+}
+
+using FrameOrEnd = std::variant<ipc::Frame, ipc::ReadEnd>;
+
+FrameOrEnd ReadShellFrame(base::File* input) {
+  return ipc::ReadFrame([input](base::span<uint8_t> into) {
+    return input->ReadAtCurrentPosNoBestEffort(into);
+  });
+}
+
+void WriteEngineFrame(base::File* output, const std::string& frame) {
+  if (!output->WriteAtCurrentPosAndCheck(base::as_byte_span(frame))) {
+    PLOG(WARNING) << "engine ipc: writing to the shell failed";
+  }
+}
+
+class Tab : public content::WebContentsDelegate,
+            public content::WebContentsObserver {
+ public:
+  using Committed = base::RepeatingCallback<void(const GURL&)>;
+
+  explicit Tab(Committed committed) : committed_(std::move(committed)) {
+    content::WebContents::CreateParams params(
+        ProfileManager::GetLastUsedProfile());
+    params.initially_hidden = true;
+    contents_ = content::WebContents::Create(params);
+    contents_->SetDelegate(this);
+    Observe(contents_.get());
+  }
+
+  ~Tab() override {
+    Observe(nullptr);
+    contents_->SetDelegate(nullptr);
+  }
+
+  content::WebContents& contents() { return *contents_; }
+
+ private:
+  void DidFinishNavigation(content::NavigationHandle* navigation) override {
+    if (navigation->IsInPrimaryMainFrame() && navigation->HasCommitted()) {
+      committed_.Run(navigation->GetURL());
+    }
+  }
+
+  void CanDownload(const GURL&,
+                   const std::string&,
+                   base::OnceCallback<void(bool)> callback) override {
+    std::move(callback).Run(false);
+  }
+
+  const Committed committed_;
+  std::unique_ptr<content::WebContents> contents_;
+};
+
+class IpcHost : public ipc::Router {
+ public:
+  IpcHost(uint64_t epoch,
+          base::File input,
+          base::File output,
+          base::OnceClosure quit)
+      : Router(epoch),
+        input_(std::move(input)),
+        output_(std::move(output)),
+        quit_(std::move(quit)) {}
+
+  void Start() {
+    terminating_ = browser_shutdown::AddAppTerminatingCallback(
+        base::BindOnce(&IpcHost::Stop, base::Unretained(this)));
+    Send(encoder().Ready());
+    ReadNext();
+  }
+
+ private:
+  void ReadNext() {
+    reader_->PostTaskAndReplyWithResult(
+        FROM_HERE, base::BindOnce(&ReadShellFrame, base::Unretained(&input_)),
+        base::BindOnce(&IpcHost::OnRead, base::Unretained(this)));
+  }
+
+  void OnRead(FrameOrEnd read) {
+    if (stopped_) {
+      return;
+    }
+    const auto* frame = std::get_if<ipc::Frame>(&read);
+    const ipc::Routed routed = frame ? Route(*frame) : ipc::Routed::kShutdown;
+    if (routed == ipc::Routed::kShutdown) {
+      if (!frame && std::get<ipc::ReadEnd>(read) != ipc::ReadEnd::kClosed) {
+        LOG(ERROR) << "engine ipc: the shell's stream broke inside a frame";
+      }
+      Stop();
+      std::move(quit_).Run();
+      return;
+    }
+    if (routed == ipc::Routed::kRefused) {
+      LOG(WARNING) << "engine ipc: refused a shell frame of kind "
+                   << static_cast<int>(frame->kind);
+    }
+    ReadNext();
+  }
+
+  void Stop() {
+    stopped_ = true;
+    tabs_.clear();
+  }
+
+  Tab& TabFor(uint64_t id) {
+    std::unique_ptr<Tab>& tab = tabs_[id];
+    if (!tab) {
+      tab = std::make_unique<Tab>(base::BindRepeating(
+          &IpcHost::Committed, base::Unretained(this), id));
+    }
+    return *tab;
+  }
+
+  void Committed(uint64_t tab, const GURL& url) {
+    std::optional<std::string> frame =
+        encoder().NavigationCommitted(tab, url.spec());
+    if (!frame) {
+      LOG(WARNING) << "engine ipc: a committed address is over the frame cap";
+      return;
+    }
+    Send(*std::move(frame));
+  }
+
+  void Send(std::string frame) override {
+    writer_->PostTask(FROM_HERE,
+                      base::BindOnce(&WriteEngineFrame,
+                                     base::Unretained(&output_),
+                                     std::move(frame)));
+  }
+
+  bool NavigateTab(uint64_t tab, const std::string& address) override {
+    const GURL url(address);
+    if (!url.is_valid() || blink::IsRendererDebugURL(url)) {
+      return false;
+    }
+    content::NavigationController::LoadURLParams load(url);
+    load.transition_type = ui::PAGE_TRANSITION_TYPED;
+    TabFor(tab).contents().GetController().LoadURLWithParams(load);
+    return true;
+  }
+
+  void ResizeTab(uint64_t tab, int width, int height) override {
+    TabFor(tab).contents().Resize(gfx::Rect(width, height));
+  }
+
+  void CloseTab(uint64_t tab) override { tabs_.erase(tab); }
+
+  base::File input_;
+  base::File output_;
+  base::OnceClosure quit_;
+  const scoped_refptr<base::SequencedTaskRunner> reader_ =
+      base::ThreadPool::CreateSequencedTaskRunner(kChannelTraits);
+  const scoped_refptr<base::SequencedTaskRunner> writer_ =
+      base::ThreadPool::CreateSequencedTaskRunner(kChannelTraits);
+  base::CallbackListSubscription terminating_;
+  std::map<uint64_t, std::unique_ptr<Tab>> tabs_;
+  bool stopped_ = false;
+};
+
+}
+
+bool StartIpcHost(base::OnceClosure quit) {
+  if (!ardiacore::OutOfProcessEngine()) {
+    return false;
+  }
+  uint64_t epoch = 0;
+  const bool assigned =
+      base::StringToUint64(
+          base::Environment::Create()->GetVar(kEpochVariable).value_or(""),
+          &epoch) &&
+      epoch > 0;
+  base::File input = ShellInput();
+  base::File output = ShellOutput();
+  if (!assigned || !input.IsValid() || !output.IsValid()) {
+    LOG(ERROR) << "engine ipc: the shell gave no " << kEpochVariable
+               << " or no channel; quitting";
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(FROM_HERE,
+                                                             std::move(quit));
+    return true;
+  }
+  g_ardia_external_protocol_dialog = &RefuseExternalApp;
+  static IpcHost* host = new IpcHost(epoch, std::move(input), std::move(output),
+                                     std::move(quit));
+  host->Start();
+  return true;
+}
+
+}

@@ -19,10 +19,12 @@
 #include "chrome/browser/apps/platform_apps/shortcut_manager.h"
 #include "chrome/browser/ardia/ac_cli_tab_interceptors.h"
 #include "chrome/browser/ardia/ac_engine.h"
+#include "chrome/browser/ardia/ac_ipc_host.h"
 #include "chrome/browser/ardia/ac_profile_deletion.h"
 #include "chrome/browser/ardia/ac_tab_restore.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
+#include "chrome/browser/lifetime/application_lifetime_desktop.h"
 #include "chrome/browser/lifetime/browser_shutdown.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_destroyer.h"
@@ -209,6 +211,9 @@ void OnEngineStarted() {
   if (g_browser_process->IsShuttingDown()) {
     return;
   }
+  if (ardia::StartIpcHost(base::BindOnce(&chrome::CloseAllBrowsersAndQuit))) {
+    return;
+  }
   StartApplyingProfilePrefs();
   for (Profile* profile :
        g_browser_process->profile_manager()->GetLoadedProfiles()) {
@@ -272,7 +277,11 @@ extern "C" __attribute__((visibility("default"))) int ArdiaCoreMain(
               argv:(const char**)argv
           delegate:(id<ArdiaCoreEngineDelegate>)delegate {
   bool is_browser = true;
+  bool hosts_app = true;
   for (int i = 1; i < argc; ++i) {
+    if (strcmp(argv[i], "--ardia-out-of-process-engine") == 0) {
+      hosts_app = false;
+    }
     if (strncmp(argv[i], "--type=", 7) == 0) {
       is_browser = false;
     }
@@ -281,7 +290,7 @@ extern "C" __attribute__((visibility("default"))) int ArdiaCoreMain(
     return ChromeMain(argc, argv);
   }
 
-  g_delegate = delegate;
+  g_delegate = hosts_app ? delegate : nil;
   g_engine = [[ArdiaCoreEngine alloc] init];
   AppShortcutManager::SuppressShortcutsForTesting();
 
