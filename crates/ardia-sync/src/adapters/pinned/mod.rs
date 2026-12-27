@@ -4,10 +4,10 @@ pub mod claims;
 pub mod extract;
 mod homes;
 pub mod open_tabs;
-pub mod small;
-mod told_pages;
 #[cfg(test)]
 mod shared_key_tests;
+pub mod small;
+mod told_pages;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
