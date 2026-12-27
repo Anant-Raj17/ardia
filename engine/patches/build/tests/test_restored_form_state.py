@@ -21,7 +21,7 @@ class RestoredFormStateTests(unittest.TestCase):
             root = Path(directory)
             shutil.copytree(FIXTURE, root, dirs_exist_ok=True)
             if patched:
-                applied = subprocess.run(['git', 'apply', '--whitespace=nowarn', str(PATCH)], cwd=root,
+                applied = subprocess.run(['git', 'apply', '-C2', '--whitespace=nowarn', str(PATCH)], cwd=root,
                                          capture_output=True, text=True, timeout=30)
                 self.assertEqual(applied.returncode, 0, applied.stderr)
             for source in ('form_controller.cc', 'form_controller.h'):
