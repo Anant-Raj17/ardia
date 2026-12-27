@@ -38,17 +38,21 @@ pub fn text_to_suggest_for(typed: &str) -> Option<&str> {
         .or_else(|| (!has_known_scheme(typed)).then_some(typed))
 }
 
-fn sends_query_to_a_fixed_host(template: &str, query_slot: &str) -> bool {
+fn host_is_fixed(template: &str, query_slot: &str) -> bool {
     let before_query = template.split(query_slot).next().unwrap_or(template);
     web_tail(before_query).is_some_and(|tail| {
         let (authority, rest) = split_authority(tail);
         let reread_by_url_parsers =
             |c: char| matches!(c, '@' | '\\') || c.is_whitespace() || c.is_control();
-        !authority.is_empty()
-            && !authority.contains(reread_by_url_parsers)
-            && !rest.is_empty()
-            && !rest.contains('#')
+        !authority.is_empty() && !authority.contains(reread_by_url_parsers) && !rest.is_empty()
     })
+}
+
+fn query_is_sent(template: &str, query_slot: &str) -> bool {
+    template
+        .split(query_slot)
+        .next()
+        .is_some_and(|before_query| !before_query.contains('#'))
 }
 
 impl SearchEngine {
@@ -58,7 +62,8 @@ impl SearchEngine {
             !self.custom
                 && !trimmed.is_empty()
                 && trimmed.chars().count() <= MAX_SUGGEST_QUERY
-                && sends_query_to_a_fixed_host(template, "%s")
+                && host_is_fixed(template, "%s")
+                && query_is_sent(template, "%s")
         })?;
         SuggestRequest::new(search_url_for(template, trimmed), self.extension.is_none())
     }
@@ -66,10 +71,9 @@ impl SearchEngine {
 
 impl ProviderConfig {
     pub fn suggest_request(&self, query: &str) -> Option<SuggestRequest> {
-        let template = self
-            .suggest
-            .as_deref()
-            .filter(|template| sends_query_to_a_fixed_host(template, QUERY_SLOT))?;
+        let template = self.suggest.as_deref().filter(|template| {
+            host_is_fixed(template, QUERY_SLOT) && query_is_sent(template, QUERY_SLOT)
+        })?;
         let url = fill_provider_template(template, query)?;
         remote_request_allowed(&url)
             .then(|| SuggestRequest::new(url, false))
