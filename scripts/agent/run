@@ -52,7 +52,9 @@
 #   --warm           with --host: keep one checkout (~/.cache/ardia-warm-check) and one build folder
 #                    (~/ardia/target/agent-run-warm-check) on that Mac between runs, and write only the files that differ
 #                    from the last run there, so cargo rebuilds only what changed. Runs with --warm take turns on that Mac, a
-#                    run is stopped at --timeout, and its SSH calls share one connection that stays open for 10 minutes.
+#                    run stops itself at --timeout even when the connection dropped, and its SSH calls share one
+#                    connection that stays open for 10 minutes. Every --host run there deletes the build folder when it
+#                    is too large, unused for a day or the disk is short (scripts/agent/build-folders --warm-check).
 #                    It can't take --artifact or --fail-on-revert. scripts/agent/remote-check uses it.
 #   --artifact PATH  a repository-relative file or folder the command makes; a CI run sends it back to the same path
 #                    when it passes, a --host run (rsync) whatever its status if the command made or changed it;
@@ -571,7 +573,7 @@ remote_start() {
     echo checkout >"$run/status"
     exit 0
   fi
-  export run repo commit nonce artifact wait as who check command_line warm_seed warm
+  export run repo commit nonce artifact wait as who check command_line warm_seed warm timeout
   : >"$run/out"
   : >"$run/err"
   cat >"$run/job" <<'JOB'
@@ -592,9 +594,29 @@ else
   fi
   AC_LOCKED_STARTED="$run/started" ${hold[@]+"${hold[@]}"} scripts/agent/locked cargo ${lane[@]+"${lane[@]}"} --wait "$wait" ${as:+--as "$as"} -- \
     bash "$run/in-slot" "$@" &
-  echo $! >"$run/pid"
-  wait $!
+  job=$!
+  echo "$job" >"$run/pid"
+  watch=""
+  if [ "$warm" = 1 ]; then
+    {
+      while [ "$SECONDS" -lt "$timeout" ]; do sleep 1; done
+      : >"$run/expired"
+      kill -TERM -- "-$job"
+      sleep 10
+      kill -KILL -- "-$job"
+    } 2>/dev/null &
+    watch=$!
+  fi
+  wait "$job"
   status=$?
+  if [ "$warm" = 1 ] && { [ -e "$run/expired" ] || [ -e "$run/stop" ]; }; then
+    for _ in {1..120}; do
+      kill -0 -- "-$job" 2>/dev/null || break
+      sleep 0.1
+    done
+  fi
+  if [ -e "$run/expired" ]; then status=expired; fi
+  [ -z "$watch" ] || kill -TERM -- "-$watch" 2>/dev/null
 fi
 if [ -n "$artifact" ] && { [ -e "$run/tree/$artifact" ] || [ -L "$run/tree/$artifact" ]; } &&
   [ -n "$(git -C "$run/tree" status --porcelain --ignored --untracked-files=all -- "$artifact" 2>/dev/null)" ]; then
@@ -624,7 +646,11 @@ elif ! (set -o pipefail && git ls-files -z | xargs -0 touch -h); then
   exit 70
 fi
 [ "$warm_seed" != 0 ] && [ -f scripts/lib/warm-seed.sh ] && . scripts/lib/warm-seed.sh && ARDIA_WARM_SEED=1 ardia_warm_prepare "$CARGO_TARGET_DIR"
-[ "$warm" = 0 ] && [ -x scripts/agent/build-folders ] && scripts/agent/build-folders --prune "$CARGO_TARGET_DIR"
+cap_warm_check() { [ ! -d "$repo/target/agent-run-warm-check" ] || scripts/agent/build-folders --warm-check >&2; }
+if [ "$warm" = 0 ] && [ -x scripts/agent/build-folders ]; then
+  scripts/agent/build-folders --prune "$CARGO_TARGET_DIR"
+  cap_warm_check
+fi
 [ -f scripts/lib/warm-seed.sh ] && . scripts/lib/warm-seed.sh && ardia_mark_disposable "$CARGO_TARGET_DIR"
 : >"$run/began"
 case $artifact in
@@ -639,6 +665,7 @@ esac
 "$@"
 status=$?
 declare -F ardia_mark_disposable >/dev/null && ardia_mark_disposable "$CARGO_TARGET_DIR"
+[ "$warm" = 0 ] || cap_warm_check
 case $artifact in
   target/?*)
     built="$CARGO_TARGET_DIR/${artifact#target/}"
@@ -671,7 +698,7 @@ SLOT
     fi
     rm -f "$run/chunk"
   }
-  end=$((SECONDS + timeout))
+  end=$((SECONDS + timeout + warm * 20))
   ticks=0
   while [ ! -e "$run/status" ] && [ "$SECONDS" -lt "$end" ]; do
     pump
@@ -761,7 +788,9 @@ run_on_host() {
     ssh_options=("${shared_ssh[@]}" "${ssh_options[@]}")
   fi
   host_refuses "$target" && return 1
-  if ! push_error=$(GIT_SSH_COMMAND="ssh ${ssh_options[*]}" git push -q --no-verify ${receiver[@]+"${receiver[@]}"} "$target:$remote_repo" "$commit:refs/agent-check/$nonce" 2>&1); then
+  local quoted_options
+  printf -v quoted_options ' %q' "${ssh_options[@]}"
+  if ! push_error=$(GIT_SSH_COMMAND="ssh$quoted_options" git push -q --no-verify ${receiver[@]+"${receiver[@]}"} "$target:$remote_repo" "$commit:refs/agent-check/$nonce" 2>&1); then
     host_why="couldn't push the snapshot to $target:$remote_repo (${push_error%%$'\n'*})"
     return 1
   fi
@@ -786,14 +815,14 @@ run_on_host() {
         host_why="couldn't check the snapshot out in $target:$remote_repo"
         return 1
       fi
+      if [[ "$code" == expired ]]; then
+        say "it didn't end within ${timeout}s, so it was stopped on $target"
+        exit 75
+      fi
       [[ "$code" =~ ^[0-9]+$ ]] || code=1
       ;;
     running)
-      if ((warm == 1 && streamed == 124)); then
-        say "it didn't end within ${timeout}s"
-        stream=""
-        stop_on_host "$target" 75
-      elif ((streamed == 255 || SECONDS - began < timeout)); then
+      if ((streamed == 255 || SECONDS - began < timeout)); then
         say "the connection to $target dropped; the command keeps going there, with its output in $target:$remote_run"
       else
         say "it is still running on $target after ${timeout}s; its output keeps going to $target:$remote_run"

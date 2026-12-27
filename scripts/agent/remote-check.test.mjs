@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import "../lib/scratch-git.mjs";
+import { withKernelLock } from "../lib/worktree-deps.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const canLock = process.platform !== "win32" && spawnSync("bash", ["-c", "command -v lockf || command -v flock"]).status === 0;
@@ -13,7 +14,7 @@ const options = { skip: !canLock && "needs lockf or flock" };
 
 function fixture(t) {
   const scratch = mkdtempSync(join(tmpdir(), "remote-check-"));
-  t.after(() => rmSync(scratch, { recursive: true, force: true, maxRetries: 5 }));
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
   const [repo, origin, bin, remotes, sshLog, cargoLog] = ["repo", "origin.git", "bin", "remotes", "ssh.log", "cargo.log"].map((name) => join(scratch, name));
   const git = (...args) => execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
   const program = (path, text) => {
@@ -21,7 +22,7 @@ function fixture(t) {
     writeFileSync(path, text);
     chmodSync(path, 0o755);
   };
-  for (const name of ["remote-check", "run", "locked", "build-folders", "build-folders-lib.mjs", "reclaim-lib.mjs", "warm-main", "warm-main-lib.mjs", "disk-guard.mjs", "free-space.mjs"]) {
+  for (const name of ["remote-check", "run", "locked", "build-folders", "build-folders-lib.mjs", "reclaim-lib.mjs", "warm-main", "warm-main-lib.mjs", "old-versions.mjs", "disk-guard.mjs", "free-space.mjs"]) {
     mkdirSync(join(repo, "scripts", "agent"), { recursive: true });
     copyFileSync(join(here, name), join(repo, "scripts", "agent", name));
   }
@@ -40,6 +41,7 @@ function fixture(t) {
   git("push", "-q", "-u", "origin", "main");
   git("switch", "-q", "-c", "topic");
   const cargo = `#!/bin/bash
+mkdir -p "$CARGO_TARGET_DIR/debug" && : > "$CARGO_TARGET_DIR/CACHEDIR.TAG"
 echo "$AC_LOCKED_CARGO_SLOT|$CARGO_TARGET_DIR|$*" >> "${cargoLog}"
 cat crates/ardia-ui/lib.rs
 [ -z "$FAKE_CARGO_SLEEP" ] || { sleep "$FAKE_CARGO_SLEEP"; cat crates/ardia-ui/lib.rs; }
@@ -54,11 +56,20 @@ target=$1
 shift
 case " $FAKE_DOWN " in *" $target "*) echo "ssh: connect to host $target port 22: Connection refused" >&2; exit 255 ;; esac
 [ $# -gt 0 ] || exit 1
+if [ -n "$FAKE_CUT" ] && [ "$*" = "bash -s" ]; then
+  script=$(cat)
+  case $script in *"nohup bash"*) ;; *) exit 255 ;; esac
+  cd "${remotes}/$target" || exit 255
+  HOME=$PWD AC_LOCK_ROOT=$PWD/locks bash -c "$script" >/dev/null 2>&1 &
+  until [ -s "${cargoLog}" ]; do sleep 0.05; done
+  exit 255
+fi
 export HOME="${remotes}/$target" PATH="$(git --exec-path):$PATH" AC_LOCK_ROOT="${remotes}/$target/locks"
 cd "$HOME" || exit 255
 exec bash -c "$*"
 `);
-  program(join(bin, "df"), `#!/bin/bash\nfree=100\n[ "\${HOME##*/}" != "$FAKE_FULL" ] || free=24\nprintf 'Filesystem 1024-blocks Used Available\\ndisk 1 1 %s\\n' $((free * 1048576))\n`);
+  program(join(bin, "df"), `#!/bin/bash\nfree=\${FAKE_FREE:-100}\n[ "\${HOME##*/}" != "$FAKE_FULL" ] || free=24
+[ -z "$FAKE_FULL_WHILE_KEPT" ] || [ ! -d "$HOME/ardia/target/agent-run-warm-check" ] || free=24\nprintf 'Filesystem 1024-blocks Used Available\\ndisk 1 1 %s\\n' $((free * 1048576))\n`);
   const mac = (name) => {
     const home = join(remotes, name);
     mkdirSync(join(home, "locks"), { recursive: true });
@@ -67,7 +78,7 @@ exec bash -c "$*"
     return home;
   };
   const env = (extra = {}) => {
-    const out = { ...process.env, PATH: `${bin}:${process.env.PATH}`, XDG_CACHE_HOME: join(scratch, "cache"), AC_CARGO_FLOOR_GB: "0", AC_CARGO_BUILD_SLOTS: "1", AC_CARGO_CHECK_SLOTS: "1", AC_CARGO_CAP_FILE: join(scratch, "none"), AC_OWNER_MAC_MARKER: join(scratch, "none"), RUSTC_WRAPPER: "", ARDIA_WARM_SEED: "0", ARDIA_TIDY_TARGET: "0", GPUI_CHECKS_RUNTIME_SHADERS: "0", AC_REMOTE_CHECK_HOSTS: "one two", ...extra };
+    const out = { ...process.env, PATH: `${bin}:${process.env.PATH}`, XDG_CACHE_HOME: join(scratch, "a cache"), ARDIA_WARM_CHECK_FREE_GB: "0", AC_CARGO_FLOOR_GB: "0", AC_CARGO_BUILD_SLOTS: "1", AC_CARGO_CHECK_SLOTS: "1", AC_CARGO_CAP_FILE: join(scratch, "none"), AC_OWNER_MAC_MARKER: join(scratch, "none"), RUSTC_WRAPPER: "", ARDIA_WARM_SEED: "0", ARDIA_TIDY_TARGET: "0", GPUI_CHECKS_RUNTIME_SHADERS: "0", AC_REMOTE_CHECK_HOSTS: "one two", ...extra };
     for (const name of Object.keys(out)) if (!(name in extra) && (/^AC_LOCKED_/.test(name) || ["CI", "GPUI_CHECKS_HERE", "AC_RUN_REMOTE_REPO", "AC_LOCK_ROOT", "AC_REMOTE_CHECK_MIN_FREE_GB", "GIT_SSH_COMMAND", "GIT_SSH"].includes(name))) delete out[name];
     return out;
   };
@@ -139,12 +150,12 @@ test("a compiler error comes back with cargo's own status", options, (t) => {
   assert.doesNotMatch(failed.stderr, /no build Mac/);
 });
 
-test("every SSH call after the first shares its connection, and the snapshot goes over it too", options, (t) => {
+test("every SSH call after the first shares its connection, the push too, even with a space in the cache path", options, (t) => {
   const f = fixture(t);
   f.mac("one");
   assert.equal(f.check(["-p", "ardia-ui"], { AC_REMOTE_CHECK_HOSTS: "one" }).status, 0);
   const calls = f.ssh();
-  assert.ok(calls.every((call) => call.includes(`ControlPath=${join(f.scratch, "cache", "ardia-ssh", "one")}`)), calls.join("\n"));
+  assert.ok(calls.every((call) => call.includes(`ControlPath="${join(f.scratch, "a cache", "ardia-ssh", "one")}"`)), calls.join("\n"));
   for (const call of calls) assert.ok(call.startsWith("-F none ") || call.includes("ControlMaster=auto"), `reads the SSH config again: ${call}`);
   assert.ok(calls.some((call) => call.startsWith("-F none ") && /transfer\.hideRefs=refs\/ .* receive-pack/.test(call)), "the push lists main's refs only, not the thousands a build Mac has");
 });
@@ -207,6 +218,42 @@ test("a check that outlasts --timeout is stopped there and gives its slot back",
   assert.match(result.stderr, /it didn't end within 2s/);
   assert.equal(existsSync(join(home, "locks", "ac-cargo-check-1.holder")), false);
   assert.equal(f.check(["-p", "ardia-ui", "--host", "one"]).status, 0, "the next check gets the slot and the checkout");
+});
+
+test("a check whose connection dropped still stops at --timeout, and frees the checkout and the slot", options, (t) => {
+  const f = fixture(t);
+  f.mac("one");
+  const cut = f.check(["-p", "ardia-ui", "--host", "one", "--timeout", "3"], { FAKE_CUT: "1", FAKE_CARGO_SLEEP: "300" });
+  assert.equal(cut.status, 75, cut.stderr);
+  assert.match(cut.stderr, /lost touch with one/);
+  const next = f.check(["-p", "ardia-ui", "--host", "one", "--wait", "30"]);
+  assert.equal(next.status, 0, next.stderr);
+  assert.equal(f.cargo().length, 2);
+});
+
+test("a Mac whose kept checkout is in use counts as busy, even with a free cargo slot", options, (t) => {
+  const f = fixture(t);
+  const [one] = [f.mac("one"), f.mac("two")];
+  const kept = join(one, ".cache", "ardia-warm-check");
+  mkdirSync(kept, { recursive: true });
+  const result = withKernelLock(join(kept, "lock"), () => f.check(["-p", "ardia-ui", "--wait", "1"]));
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /running it on two/);
+  assert.match(f.check(["-p", "ardia-ui"]).stderr, /running it on one/, "it is ready again once the lock is free");
+});
+
+test("a Mac short on space gives up the kept build folder before it is skipped", { skip: process.platform !== "darwin" && "needs lsof and lockf" }, (t) => {
+  const f = fixture(t);
+  const home = f.mac("one");
+  const target = join(home, "ardia", "target", "agent-run-warm-check");
+  const space = { AC_REMOTE_CHECK_HOSTS: "one", AC_REMOTE_CHECK_MIN_FREE_GB: "1000000", FAKE_FREE: "2000000" };
+  assert.equal(f.check(["-p", "ardia-ui"], space).status, 0);
+  writeFileSync(join(target, "from-the-first-check"), "");
+  const second = f.check(["-p", "ardia-ui"], { ...space, FAKE_FULL_WHILE_KEPT: "1" });
+  assert.equal(second.status, 0, second.stderr);
+  assert.equal(existsSync(join(target, "from-the-first-check")), false);
+  assert.equal(f.check(["-p", "ardia-ui", "--host", "one"], { ARDIA_WARM_CHECK_FREE_GB: "1000000" }).status, 0);
+  assert.equal(existsSync(target), false, "a run that leaves the disk short deletes the folder when it ends");
 });
 
 test("two checks on one Mac take turns in its checkout", options, async (t) => {

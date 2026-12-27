@@ -11,7 +11,8 @@
 #                    scripts/gpui-checks.sh --print-touched finds.
 #   --host HOST      use this Mac. Without it, the first of AC_REMOTE_CHECK_HOSTS (default "mini2 mini") that answers, has
 #                    AC_REMOTE_CHECK_MIN_FREE_GB (default 35) GB free, isn't held by its build gate or a timing run
-#                    (perflab), and has a free cargo slot; when all of their slots are busy, the first of them.
+#                    (perflab), has a free cargo slot and isn't running another check; when all are busy, the first of them.
+#                    On a Mac below that, the folder kept for these checks is deleted first, unless it is in use.
 #   --wait SECS      how long to wait for a cargo slot there (default 60).
 #   --timeout SECS   stop the check there after this long (default 1800).
 # scripts/agent/run --host HOST --warm --check does the work: one checkout and build folder per Mac stay between checks,
@@ -83,7 +84,14 @@ probe() {
 cd || exit 1
 locks=${AC_LOCK_ROOT:-/tmp}
 case $repo in /*) ;; *) repo=$HOME/$repo ;; esac
-free=$(df -Pk "$repo" | awk 'NR == 2 { print int($4 / 1048576) }')
+kept=$HOME/.cache/ardia-warm-check
+free_gb() { df -Pk "$repo" | awk 'NR == 2 { print int($4 / 1048576) }'; }
+free=$(free_gb)
+if [ "${free:-0}" -lt "$floor" ] && [ -d "$repo/target/agent-run-warm-check" ] && [ -x "$kept/tree/scripts/agent/build-folders" ]; then
+  export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin" ARDIA_WARM_CHECK_FREE_GB="$floor"
+  "$kept/tree/scripts/agent/build-folders" --warm-check >/dev/null 2>&1
+  free=$(free_gb)
+fi
 [ "${free:-0}" -ge "$floor" ] || { echo "only ${free:-0} GB is free there, and a check needs $floor"; exit; }
 timing=0
 if [ -r "$locks/ac-perflab.holder" ] && read -r kind value _ <"$locks/ac-perflab.holder"; then
@@ -98,7 +106,12 @@ if [ -x "$gate" ]; then
   why=$("$gate" ask "$asker" 2>&1)
   [ $? != 75 ] || { echo "it takes no new runs now: $why"; exit; }
 fi
-if bash "$repo/scripts/agent/locked" cargo --check --who | grep -q '^cargo-.* free$'; then echo ready; else echo busy; fi
+checkout_free() {
+  [ -e "$kept/lock" ] || return 0
+  if command -v lockf >/dev/null 2>&1; then lockf -k -s -t 0 "$kept/lock" true; else flock -n "$kept/lock" true; fi
+}
+slots=$(bash "$repo/scripts/agent/locked" cargo --check --who)
+if checkout_free && grep '^cargo-.* free$' <<<"$slots" >/dev/null; then echo ready; else echo busy; fi
 REMOTE
   } | ssh "${shared_ssh[@]}" "$1" bash -s 2>/dev/null
 }
