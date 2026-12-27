@@ -6418,8 +6418,18 @@ mod tests {
         renderer.set_deferred_present_ready(Some(Arc::new(|| {})));
         let layer = renderer.layer().context("the Metal layer")?.retain();
         let queue = draw_chrome(&mut renderer, &layer)?;
+        let texture = layer.nextDrawable().context("a drawable")?.texture();
+        renderer.set_display_link_attached(true);
+        let presents = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let queued_presents = || presents.load(Ordering::SeqCst);
+        let draw = |renderer: &mut MetalRenderer| -> Result<Option<DeferredPresent>> {
+            let drawable = RecordedDrawable::new(texture.clone(), presents.clone());
+            renderer.set_frame_drawable(Some(ProtocolObject::from_retained(drawable)));
+            assert!(finished(renderer.draw(&Scene::default()))?);
+            Ok(renderer.take_deferred_present())
+        };
         let shown = || unsafe { layer.contents() }.context("a blank window");
-        let mut left = 0;
+        let (mut left, mut settled) = (0, 0);
         for (code, before_leaving) in (0..STEPS.len().pow(LENGTH))
             .flat_map(|code| (0..3).map(move |before_leaving| (code, before_leaving)))
         {
@@ -6428,7 +6438,7 @@ mod tests {
                     .map(|at| STEPS[code / STEPS.len().pow(at) % STEPS.len()])
                     .collect();
                 renderer.set_chrome_transaction(true);
-                draw_chrome(&mut renderer, &layer)?;
+                draw(&mut renderer)?.context("a moving frame")?.present();
                 renderer
                     .chrome_surfaces
                     .still_frames
@@ -6443,16 +6453,23 @@ mod tests {
                             renderer.set_chrome_transaction(moving);
                             let direct = !renderer.presents_in_transaction();
                             assert_eq!(layer.presentsWithTransaction(), !direct, "{steps:?}");
-                            assert!(!direct || ptr::eq(&*before, &*queue), "{steps:?}");
+                            if direct {
+                                assert!(ptr::eq(&*before, &*queue), "{steps:?}");
+                                settled += 1;
+                                pending.clear();
+                                break;
+                            }
                             let chrome = renderer.uses_chrome_surfaces();
                             assert!(chrome || !moving, "{steps:?}");
-                            assert!(finished(renderer.draw(&Scene::default()))?);
-                            if let Some(present) = renderer.take_deferred_present() {
+                            let presented = queued_presents();
+                            if let Some(present) = draw(&mut renderer)? {
                                 assert_eq!(present.observable_drawable().is_none(), chrome);
                                 assert!(ptr::eq(&*shown()?, &*before), "{steps:?}");
+                                assert_eq!(queued_presents(), presented, "{steps:?}");
                                 pending.push_back(present);
                             } else {
                                 assert!(!chrome && ptr::eq(&*shown()?, &*queue), "{steps:?}");
+                                assert_eq!(queued_presents(), presented + 1, "{steps:?}");
                                 pending.clear();
                             }
                             continue;
@@ -6464,7 +6481,9 @@ mod tests {
                     assert!(present.is_ready());
                     let chrome = present.observable_drawable().is_none();
                     let before = shown()?;
+                    let presented = queued_presents();
                     present.present();
+                    assert_eq!(queued_presents() - presented, usize::from(!chrome));
                     let now = shown()?;
                     assert_eq!(ptr::eq(&*now, &*queue), !chrome, "{steps:?}");
                     assert!(!chrome || !ptr::eq(&*now, &*before), "{steps:?}");
@@ -6476,7 +6495,11 @@ mod tests {
                     .set(SETTLED_CHROME_FRAMES);
                 for _ in 0..2 {
                     renderer.set_chrome_transaction(false);
-                    draw_chrome(&mut renderer, &layer)?;
+                    if renderer.presents_in_transaction()
+                        && let Some(present) = draw(&mut renderer)?
+                    {
+                        present.present();
+                    }
                 }
                 renderer.set_chrome_transaction(false);
                 assert!(!layer.presentsWithTransaction(), "{steps:?} never leaves");
@@ -6484,7 +6507,7 @@ mod tests {
                 Ok(())
             })?;
         }
-        assert!(left > 0, "no order reached the leaving frame");
+        assert!(left > 0 && settled > 0, "no order left the surfaces");
         Ok(())
     }
 
