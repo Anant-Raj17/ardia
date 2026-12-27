@@ -35,7 +35,7 @@ def expire(sig, frame):
     if terminating:
         if forward(signal.SIGKILL):
             timeout_status = 137
-    elif forward(stop):
+    elif forward(stop) and timeout_status is None:
         timeout_status = 124
 
 

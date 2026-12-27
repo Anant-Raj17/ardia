@@ -1948,6 +1948,33 @@ class TimeoutTest(unittest.TestCase):
                 runpy.run_path(str(helper))
             self.assertEqual(exit_status.exception.code, 137)
 
+    def test_a_kill_that_arrives_during_the_timeout_signal_keeps_its_status(self):
+        import runpy
+        import signal
+        from unittest import mock
+
+        helper = CI / "bin/timeout"
+        handlers, sent = {}, []
+
+        def killpg(_, number):
+            sent.append(number)
+            if len(sent) == 1:
+                handlers[signal.SIGALRM](signal.SIGALRM, None)
+
+        def wait(timeout=None):
+            handlers[signal.SIGALRM](signal.SIGALRM, None)
+            return -signal.SIGKILL
+
+        with mock.patch.object(sys, "argv", [str(helper), "-s", "INT", "-k", "0.000001", "9000", "build"]), \
+                mock.patch.object(signal, "signal", handlers.__setitem__), \
+                mock.patch.object(signal, "setitimer"), \
+                mock.patch.object(os, "killpg", killpg), \
+                mock.patch.object(subprocess, "Popen") as popen:
+            popen.return_value.wait.side_effect = wait
+            with self.assertRaises(SystemExit) as exit_status:
+                runpy.run_path(str(helper))
+        self.assertEqual((exit_status.exception.code, sent), (137, [signal.SIGINT, signal.SIGKILL]))
+
     def test_a_build_that_ended_before_the_timeout_signal_keeps_its_own_result(self):
         import runpy
         import signal
