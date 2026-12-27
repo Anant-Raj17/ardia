@@ -349,6 +349,32 @@ fn site_params() -> Value {
     )
 }
 
+const SETTING_TYPES: [&str; 23] = [
+    "popups",
+    "camera",
+    "microphone",
+    "location",
+    "notifications",
+    "sound",
+    "autoplay",
+    "autoPictureInPicture",
+    "javascript",
+    "images",
+    "clipboard",
+    "automaticDownloads",
+    "cookies",
+    "midi",
+    "sensors",
+    "windowManagement",
+    "localFonts",
+    "idleDetection",
+    "storageAccess",
+    "fileSystem",
+    "keyboardLock",
+    "pointerLock",
+    "cameraPanTiltZoom",
+];
+
 pub const METHODS: &[SocketMethod] = &[
     method! {
         "sites.origins", false, Later(origins), "[origin]",
@@ -356,17 +382,17 @@ pub const METHODS: &[SocketMethod] = &[
         schema::optional_profile()
     },
     method! {
-        "sites.get", false, Later(get), "{type: {value, isDefault}}",
-        "An origin's settings and permissions: camera, location, notifications, pop-ups, JavaScript, sound, …",
+        "sites.get", false, Later(get), "{type: {value, isDefault, autoBlocked?}}",
+        "An origin's settings and permissions: camera, location, notifications, pop-ups, JavaScript, sound, …; autoBlocked is true while the engine refuses one by itself after several unanswered or dismissed questions",
         origin_params()
     },
     method! {
-        "sites.set", true, Later(set), "{type: {value, isDefault}}",
+        "sites.set", true, Later(set), "{type: {value, isDefault, autoBlocked?}}",
         "Allow, block or ask for one permission on an origin, or put it back to the default",
         schema::obj(json!({
             "profile": schema::profile(),
             "origin": {"type": "string", "pattern": "^https?://[^/?#\\s]+$", "description": "An origin like https://example.com"},
-            "type": schema::one_of(&["popups", "camera", "microphone", "location", "notifications", "sound", "autoplay", "javascript", "images", "clipboard", "automaticDownloads", "cookies", "midi", "sensors", "windowManagement", "localFonts", "idleDetection", "storageAccess", "fileSystem", "keyboardLock", "pointerLock", "cameraPanTiltZoom"], "Which setting"),
+            "type": schema::one_of(&SETTING_TYPES, "Which setting"),
             "value": schema::one_of(&["allow", "block", "ask", "default"], "allow, block, ask or default")
         }), &["origin", "type", "value"])
     },
@@ -413,3 +439,28 @@ pub const METHODS: &[SocketMethod] = &[
         }), &["host", "zoom"])
     },
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_automatic_block_reaches_the_answer_beside_the_saved_value() {
+        let microphone = json!({ "value": "ask", "isDefault": true, "autoBlocked": true });
+        let engine = json!({ "settings": { "microphone": microphone } });
+        assert_eq!(settings_of(engine), json!({ "microphone": microphone }));
+    }
+
+    #[test]
+    fn sites_set_takes_every_setting_a_site_has_in_settings() {
+        let set = METHODS.iter().find(|m| m.name == "sites.set").unwrap();
+        let checked = |kind: &str| {
+            let asked = json!({ "origin": "https://a.test", "type": kind, "value": "block" });
+            set.checked(&asked).is_ok()
+        };
+        for (kind, _) in ardia_ui::settings::data::SITE_SETTINGS {
+            assert!(checked(kind), "{kind}");
+        }
+        assert!(!checked("no-such-setting"));
+    }
+}

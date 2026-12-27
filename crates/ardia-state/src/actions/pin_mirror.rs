@@ -813,6 +813,10 @@ pub(crate) fn pins_may_differ(s: &BrowserState, prev: &BrowserState) -> bool {
 }
 
 impl Tx<'_> {
+    pub(super) fn tile_copy(&mut self, tile: &Tab, profile: &ProfileId) -> TabId {
+        self.copy_of(tile, &tile.window_id, profile, true)
+    }
+
     fn copy_of(&mut self, src: &Tab, window: &WindowId, profile: &ProfileId, tile: bool) -> TabId {
         let keep_page = super::pin_homes::keeps_last_page(&self.s.settings, src);
         let url = if tile && !keep_page {
@@ -852,7 +856,7 @@ impl Tx<'_> {
         t.zoom = src.zoom;
         t.pin_key = Some(src.pin_key().to_owned());
         t.page = TabPage::ASLEEP;
-        t.unseen = false;
+        t.live.split_half = self.split_half_of_copy(src);
         Arc::make_mut(&mut self.s.tabs).insert(id.clone(), Arc::new(t));
         self.note_tab(&id, Topics::TABS, false);
         id

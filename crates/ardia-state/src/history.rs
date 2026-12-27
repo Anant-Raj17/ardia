@@ -3,12 +3,15 @@ use crate::model::Millis;
 use crate::omnibox::suggest::PageRow;
 use rows::Rows;
 pub(crate) use rows::key as page_key;
-pub use rows::same_entry;
+pub use rows::{SharedEntry, same_entry};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
+mod map;
 mod rows;
+
+pub use map::HistoryMap;
 
 pub use ardia_browsing_core::history::MAX_VISIT_TIMES;
 
@@ -286,6 +289,10 @@ impl History {
 
     pub fn entry_at(&self, slot: usize) -> Option<&HistoryEntry> {
         self.entries.entry_at(slot)
+    }
+
+    pub fn share(&self, slot: usize) -> Option<SharedEntry> {
+        self.entries.share(slot)
     }
 
     pub fn entries_with_slots(&self) -> impl Iterator<Item = (usize, &HistoryEntry)> {

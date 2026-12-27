@@ -8,6 +8,9 @@ use ardia_state::{Topics, Update, WindowId};
 use super::{AppCoordinator, Job, LocalTask, ShellEffect};
 use crate::links::Batch;
 
+#[cfg(any(windows, test))]
+mod first_visible;
+
 const MAX_PUMP_ROUNDS: usize = 16;
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -295,20 +298,6 @@ impl AppCoordinator {
             .push(crate::counted::Counted::new(Box::new(job)));
     }
 
-    #[cfg(any(windows, test))]
-    pub(crate) fn once_a_window_is_visible(
-        &self,
-        job: impl FnOnce(&AppCoordinator) + Send + 'static,
-    ) {
-        let mut waiting = self.until_window_visible.lock();
-        if let Some(waiting) = waiting.as_mut() {
-            waiting.push(crate::counted::Counted::new(Box::new(job)));
-            return;
-        }
-        drop(waiting);
-        job(self);
-    }
-
     pub(crate) fn window_became_visible(&self) {
         let waiting = self.until_window_visible.lock().take();
         for job in waiting.into_iter().flatten() {
@@ -373,7 +362,11 @@ impl AppCoordinator {
             for url in urls {
                 self.require_reconcile();
                 url.run(|(url, batch)| {
-                    self.open_url_seen(&url, batch, front_incognito.clone(), Default::default())
+                    let arrival = crate::links::LinkArrival {
+                        front_incognito: front_incognito.clone(),
+                        ..Default::default()
+                    };
+                    self.open_url_seen(&url, batch, arrival)
                 });
             }
             if self.take_dirty() && self.is_started() {

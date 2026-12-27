@@ -629,7 +629,6 @@ impl AppCoordinator {
     }
 
     pub(crate) fn program_control_note(&self) -> Option<String> {
-        #[cfg(any(unix, windows))]
         if let Some(problem) = self.control_socket_problem() {
             return Some(problem);
         }
@@ -780,6 +779,15 @@ impl AppCoordinator {
                 coordinator.apply_control_status(|book| book.settle(request, &status))
             });
         });
+    }
+
+    pub(crate) fn turn_on_program_control_with(&self, plugin: &str) {
+        self.set_control_by_user(true);
+        if self.is_control_plugin(plugin) {
+            self.sync_control_server();
+        } else {
+            self.stop_program_control_now();
+        }
     }
 
     pub(crate) fn stop_program_control_now(&self) {
@@ -1171,6 +1179,12 @@ mod tests {
         assert!(
             !app.program_control_on(),
             "control is off before anyone hears of the removal"
+        );
+        pump(&app);
+        app.turn_on_program_control_with(CONTROL_PLUGIN);
+        assert!(
+            !app.program_control_on(),
+            "a switch flipped just before the removal can't leave control on"
         );
         pump(&app);
         let remove = |identity| {
