@@ -83,6 +83,16 @@ fn raster(browser: &Browser, cx: &mut TestAppContext) -> Option<Arc<gpui::Render
     browser.view(cx, |view| view.backdrop().fallback_image().cloned())
 }
 
+fn expected_raster(browser: &Browser, cx: &mut TestAppContext) -> Arc<gpui::RenderImage> {
+    browser.update(cx, |view, window, _| {
+        let size = window.viewport_size();
+        view.backdrop()
+            .fallback_backdrop(window)
+            .expect("a painted backdrop")
+            .image([f32::from(size.width), f32::from(size.height)])
+    })
+}
+
 fn fraction(turn: &Turn) -> Option<f32> {
     pager::pager_position(turn.browser.window.as_str(), motion_clock::now())
         .and_then(|position| pager::tint_between(&turn.order, position))
@@ -133,11 +143,12 @@ fn settle(turn: &Turn, from: &Shown, to: &Shown, cx: &mut TestAppContext) -> (Ve
     let browser = &turn.browser;
     let mut seen = Vec::new();
     let mut roots = Vec::new();
+    let mut pictures = 0;
     while pager::settling(browser.window.as_str()) {
         assert!(seen.len() < 400, "the slide ends");
         let rendered = root_renders(browser, cx);
         let painted = backdrop_renders(browser, cx);
-        let before = raster(browser, cx);
+        let before = (shown(browser, cx), raster(browser, cx));
         step(browser, cx, TICK);
         let Some(at) = fraction(turn).filter(|_| pager::settling(browser.window.as_str())) else {
             break;
@@ -152,20 +163,35 @@ fn settle(turn: &Turn, from: &Shown, to: &Shown, cx: &mut TestAppContext) -> (Ve
         );
         let image = raster(browser, cx);
         if turn.backdrop == Backdrop::Painted {
-            let (Some(before), Some(image)) = (&before, &image) else {
-                panic!("the painted backdrop has a picture");
+            let (last, Some(before)) = &before else {
+                panic!("the painted backdrop had a picture");
             };
-            if !Arc::ptr_eq(before, image) {
-                assert!(
-                    backdrop_renders(browser, cx) > painted,
-                    "a new blend is painted at {at}"
-                );
-            }
+            let image = image.expect("the painted backdrop has a picture");
+            let blend_moved = *last != drawn;
+            assert_eq!(
+                !Arc::ptr_eq(before, &image),
+                blend_moved,
+                "the picture is replaced exactly when the blend moves, at {at}"
+            );
+            assert!(
+                !blend_moved || backdrop_renders(browser, cx) > painted,
+                "a new blend is painted at {at}"
+            );
+            assert_eq!(
+                image.as_bytes(0),
+                expected_raster(browser, cx).as_bytes(0),
+                "the picture holds the blend at {at}"
+            );
+            pictures += usize::from(blend_moved);
         } else {
             assert!(image.is_none());
         }
         seen.push(at);
     }
+    assert!(
+        turn.backdrop == Backdrop::Native || pictures > 20,
+        "the painted backdrop follows the slide: {pictures} pictures"
+    );
     (seen, roots)
 }
 
