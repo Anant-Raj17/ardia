@@ -131,6 +131,7 @@ MACOS_HEADLESS_HARNESSES = frozenset({
     ("ardia-engine", "framework_load"),
     ("ardia-ui", "scale"),
     ("ardia-ui", "shots"),
+    ("gpui_macos", "question_keeps_keyboard"),
     ("gpui_macos", "window_zoom"),
 })
 MACOS_OWN_LANE_HARNESSES = frozenset({("ardia-app", "webkit_native"), ("ardia-app", "webkit_tab_stores")})
