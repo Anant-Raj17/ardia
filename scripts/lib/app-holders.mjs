@@ -50,7 +50,7 @@ class Body {
   }
 
   bind(state, name, value, owned = true) {
-    state.vars.set(Symbol(name), { app: value.app, holds: value.holds, futures: value.futures, name, owned, depth: this.depth });
+    state.vars.set(Symbol(name), { app: value.app, holds: value.holds, futures: value.futures, once: value.once, name, owned, depth: this.depth });
   }
 
   scoped(state, work) {
@@ -64,11 +64,11 @@ class Body {
   take(state, value) {
     const one = value.place && state.vars.get(value.place);
     if (!one) return value;
-    const { app, holds, futures } = one;
+    const { app, holds, futures, once } = one;
     if (!one.owned) return { app, holds: false, futures };
     this.taken.add(value.place);
     Object.assign(one, { holds: false, futures: [] });
-    return { app, holds, futures };
+    return { app, holds, futures, once };
   }
 
   moved(state, node) {
@@ -96,8 +96,7 @@ class Body {
       const inside = value.holds || value.futures.some((future) => future.holds && !future.waits.has(at));
       if (holders.length || inside) this.report(at, inside ? [...holders, "what it waits for"] : holders);
     }
-    const given = together(value.futures.map((future) => future.gives ?? NOTHING));
-    return { ...given, futures: [] };
+    return together(value.futures.map((future) => future.gives ?? NOTHING));
   }
 
   names(pattern) {
@@ -144,7 +143,7 @@ class Body {
     const given = captured.filter((id) => moves || taken.has(id));
     const carries = given.some((id) => state.vars.get(id).holds || futureHolds(state.vars.get(id)));
     given.forEach((id) => this.take(state, { place: id }));
-    return isFuture ? { ...NOTHING, futures: [{ holds, waits: waited, gives: result }] } : { ...NOTHING, holds: carries, futures: result.futures, gives: result };
+    return isFuture ? { ...NOTHING, futures: [{ holds, waits: waited, gives: result }] } : { ...NOTHING, holds: carries, futures: result.futures, gives: result, once: captured.some((id) => taken.has(id)) ? result : undefined };
   }
 
   call(state, node) {
@@ -154,7 +153,9 @@ class Body {
     const name = method ?? lastName(target.text);
     const args = list?.children ?? [];
     const receiver = method && this.value(state, target.children[0]);
-    if (!method && target.kind !== "scoped_identifier") this.value(state, target);
+    const called = !method && target.kind !== "scoped_identifier" && this.value(state, target).place;
+    const once = called && state.vars.get(called)?.once;
+    if (once) this.take(state, { place: called });
     if (WAIT.test(name)) {
       const given = together(this.each(state, args));
       return { ...given, futures: [...given.futures, { holds: false, waits: new Set([node.start]) }] };
@@ -182,7 +183,7 @@ class Body {
       }));
     }
     if (receiver?.holds && !receiver.place) state.temporaries += 1;
-    const given = together(this.each(state, args));
+    const given = together([...this.each(state, args), ...(once ? [once] : [])]);
     const root = method && given.holds && flat(target.children[0]).find((child) => child.kind === "identifier" || child.kind === "self");
     const [, keeper] = (root && state.find(root.text)) || [];
     if (keeper?.owned) Object.assign(keeper, { app: true, holds: true });
@@ -341,9 +342,8 @@ class Body {
         return NOTHING;
       }
       case "binary_expression":
-        this.value(state, first);
-        if (!/&&|\|\|/.test(children[1]?.before)) return this.value(state, children[1]) && NOTHING;
-        this.branch(state, [(own) => this.value(own, children[1]), () => NOTHING]);
+        if (/&&|\|\|/.test(children[1]?.before)) state.become([...this.condition(state, node), state.copy()]);
+        else children.forEach((child) => this.value(state, child));
         return NOTHING;
       case "block": return this.block(state, node);
       case "if_expression": return this.ifElse(state, node);
@@ -412,10 +412,25 @@ class Body {
   }
 
   condition(state, node) {
-    return (node?.kind === "let_chain" ? node.children : [node]).map((part) => {
-      this.value(state, part);
-      return state.copy();
-    });
+    const joined = node?.kind === "binary_expression" && node.children[1]?.before;
+    if (node?.kind === "let_chain" || /&&/.test(joined)) return node.children.flatMap((part) => this.condition(state, part));
+    if (/\|\|/.test(joined)) {
+      const failed = this.condition(state, node.children[0]);
+      const met = state.copy();
+      state.become(failed);
+      const both = this.condition(state, node.children[1]);
+      state.become([met, state.copy()]);
+      return both;
+    }
+    if (node?.kind === "parenthesized_expression") return this.condition(state, node.children[0]);
+    if (node?.kind === "unary_expression" && node.text.startsWith("!")) {
+      const met = this.condition(state, node.children[0]);
+      const failed = state.copy();
+      state.become(met);
+      return [failed];
+    }
+    this.value(state, node);
+    return [state.copy()];
   }
 
   ifElse(state, node) {
