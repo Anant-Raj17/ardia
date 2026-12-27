@@ -3733,10 +3733,11 @@ class ExtensionWindowsWiringTests(unittest.TestCase):
         self.assertRegex(registry, r'SendCreateWindow\(request, tabs, urls, focused, state,\n\+\s+bounds, profile\)')
         send = self.host[self.host.index('DesktopExtensionWindows::SendCreateWindow('):]
         send = send[:send.index('\n}\n')]
-        self.assertIn('delegate_->AppFrame(*bounds)', send)
+        self.assertIn('delegate_->PlaceInApp(*bounds)', send)
         for side in ('x', 'y', 'width', 'height'):
             self.assertIn(f'sides.Set("{side}", frame.{side}());', send)
         self.assertIn('payload.Set("bounds", std::move(sides));', send)
+        self.assertRegex(send, r'if \(place\.display\) \{\s+payload\.Set\("display", HandleText\(place\.display\)\);')
 
     def test_the_default_size_is_the_apps(self):
         policy = (DESKTOP / 'ac_desktop_extension_windows_policy.h').read_text()

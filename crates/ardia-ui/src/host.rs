@@ -46,7 +46,7 @@ pub enum Opening {
     #[default]
     Restored,
     New,
-    ExactPlace,
+    ExactPlace(Option<gpui::DisplayId>),
 }
 
 #[derive(Clone, Debug, Default)]

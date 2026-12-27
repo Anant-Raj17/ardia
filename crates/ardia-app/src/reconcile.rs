@@ -640,14 +640,15 @@ impl AppCoordinator {
         self.bridge.lock().placed_windows.insert(window.clone())
     }
 
-    pub(crate) fn keep_exact_place(&self, window: &WindowId) {
-        self.bridge.lock().exact_places.insert(window.clone());
+    pub(crate) fn keep_exact_place(&self, window: &WindowId, display: Option<u64>) {
+        let mut bridge = self.bridge.lock();
+        bridge.exact_places.insert(window.clone(), display);
     }
 
     pub(crate) fn opening_of(&self, window: &WindowId) -> Opening {
         let first = self.opens_for_the_first_time(window);
-        if self.bridge.lock().exact_places.remove(window) {
-            Opening::ExactPlace
+        if let Some(display) = self.bridge.lock().exact_places.remove(window) {
+            Opening::ExactPlace(display.map(gpui::DisplayId::new))
         } else if first {
             Opening::New
         } else {

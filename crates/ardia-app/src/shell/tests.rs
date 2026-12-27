@@ -451,7 +451,7 @@ fn only_the_mac_shell_keeps_running_once_the_last_window_closes(cx: &mut gpui::T
 fn a_window_an_extension_places_partly_off_the_screen_opens_exactly_there(
     cx: &mut gpui::TestAppContext,
 ) {
-    use ardia_engine::commands::{ExtensionWindowRequest, ExtensionWindowState};
+    use ardia_engine::commands::{ExtensionWindowRequest, ExtensionWindowState, WindowPlace};
     use ardia_engine::{EngineBackend, EngineEvent, Rect};
     use ardia_state::windows::WindowKind;
 
@@ -473,7 +473,10 @@ fn a_window_an_extension_places_partly_off_the_screen_opens_exactly_there(
             focused: true,
             state: ExtensionWindowState::Normal,
             popup: false,
-            bounds: Some(Rect::new(-100.0, 80.0, 900.0, 500.0)),
+            place: Some(WindowPlace {
+                bounds: Rect::new(-100.0, 80.0, 900.0, 500.0),
+                display: None,
+            }),
             profile: None,
             incognito: false,
         },

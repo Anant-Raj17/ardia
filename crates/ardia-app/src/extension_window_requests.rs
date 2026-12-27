@@ -1,4 +1,4 @@
-use ardia_engine::commands::{ExtensionWindowRequest, ExtensionWindowState};
+use ardia_engine::commands::{ExtensionWindowRequest, ExtensionWindowState, WindowPlace};
 use ardia_engine::{EngineProfileId, EngineTabId, EngineWindowId, Rect};
 use ardia_state::actions::{Action, NewTab};
 use ardia_state::model::Frame;
@@ -17,7 +17,7 @@ struct WindowWanted {
     focused: bool,
     state: ExtensionWindowState,
     popup: bool,
-    bounds: Option<Rect>,
+    place: Option<WindowPlace>,
     profile: Option<EngineProfileId>,
     incognito: bool,
 }
@@ -94,7 +94,7 @@ impl AppCoordinator {
                 focused,
                 state,
                 popup,
-                bounds,
+                place,
                 profile,
                 incognito,
                 ..
@@ -106,7 +106,7 @@ impl AppCoordinator {
                     focused,
                     state,
                     popup,
-                    bounds,
+                    place,
                     profile,
                     incognito,
                 },
@@ -275,7 +275,7 @@ impl AppCoordinator {
         } else {
             None
         };
-        let frame = wanted.bounds.map(asked_frame);
+        let frame = wanted.place.map(|place| asked_frame(place.bounds));
         let torn = self.torn_off_group(&tabs, kind);
         let mut opened = Vec::new();
         let window = if torn.is_empty() {
@@ -313,8 +313,8 @@ impl AppCoordinator {
             }
             window
         };
-        if frame.is_some() {
-            self.keep_exact_place(&window);
+        if let Some(place) = wanted.place {
+            self.keep_exact_place(&window, place.display);
         }
         let more = if tabs.is_empty() { 1 } else { 0 };
         for url in wanted.urls.iter().skip(more) {

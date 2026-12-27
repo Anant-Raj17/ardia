@@ -101,8 +101,17 @@ pub fn restore(
         let primary = cx.primary_display().map(|primary| primary.id());
         let primary = ids.iter().position(|id| Some(*id) == primary);
         let asked = fit_rect(bounds);
-        if let Some((index, mut fitted)) = fit_on_displays(asked, &shapes, primary) {
-            if opening == Opening::ExactPlace && asked.overlap(shapes[index].bounds) > 0.0 {
+        let named = match opening {
+            Opening::ExactPlace(Some(display)) => ids.iter().position(|id| *id == display),
+            _ => None,
+        };
+        let among = named.map_or(0..shapes.len(), |at| at..at + 1);
+        let first = among.start;
+        if let Some((index, mut fitted)) = fit_on_displays(asked, &shapes[among], primary) {
+            let index = first + index;
+            if matches!(opening, Opening::ExactPlace(_))
+                && asked.overlap(shapes[index].bounds) > 0.0
+            {
                 fitted = asked;
             }
             let spot = if may_step_aside {
@@ -691,7 +700,10 @@ mod tests {
             (right - 500., 80.),
             (40., bottom - 300.),
         ] {
-            for (opening, moves) in [(Opening::ExactPlace, false), (Opening::Restored, true)] {
+            for (opening, moves) in [
+                (Opening::ExactPlace(None), false),
+                (Opening::Restored, true),
+            ] {
                 let id = browser.host.open_window(WindowKind::Main, None);
                 let id = id.expect("a window");
                 browser.host.dispatch(Action::SetWindowFrame {
@@ -710,6 +722,39 @@ mod tests {
                 let place = origin(opened.expect("the window opens"), cx);
                 assert_eq!(place != (x, y), moves, "{x},{y} {opening:?}: {place:?}");
             }
+        }
+    }
+
+    #[gpui::test]
+    fn a_window_given_a_screen_opens_on_it_where_screens_of_two_scales_overlap(
+        cx: &mut TestAppContext,
+    ) {
+        let first = cx.update(|cx| cx.primary_display().expect("a display").id());
+        let second = DisplayId::new(65537);
+        let doubled = Bounds::new(point(px(960.), px(0.)), size(px(1920.), px(1080.)));
+        cx.simulate_display_beside(second, doubled);
+        for (x, opening, screen) in [
+            (1000., Opening::ExactPlace(Some(second)), second),
+            (900., Opening::ExactPlace(Some(second)), second),
+            (1000., Opening::ExactPlace(Some(first)), first),
+            (1000., Opening::ExactPlace(None), first),
+            (1000., Opening::ExactPlace(Some(DisplayId::new(9))), first),
+        ] {
+            let asked = Bounds::new(point(px(x), px(100.)), size(px(600.), px(500.)));
+            let mut saved = BrowserWindow::new(
+                WindowId::from("w"),
+                WindowKind::Main,
+                ProfileId::default_profile(),
+                0,
+            );
+            saved.frame = placement(WindowBounds::Windowed(asked)).map(|(frame, _)| frame);
+            let mut options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(asked)),
+                ..WindowOptions::default()
+            };
+            cx.update(|cx| restore(&mut options, &saved, opening, cx));
+            assert_eq!(options.display_id, Some(screen), "{x} {opening:?}");
+            assert_eq!(options.window_bounds, Some(WindowBounds::Windowed(asked)));
         }
     }
 

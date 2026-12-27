@@ -30,6 +30,11 @@ namespace ardia::desktop {
 inline constexpr char kExtensionWindowsCapability[] =
     "ArdiaShell.extensionWindows";
 
+struct AppPlace {
+  gfx::Rect frame;
+  uint64_t display = 0;
+};
+
 class DesktopExtensionWindowsDelegate {
  public:
   virtual bool HostsBrowser(const BrowserWindowInterface* browser) const = 0;
@@ -42,7 +47,9 @@ class DesktopExtensionWindowsDelegate {
   virtual std::optional<std::string> DesktopNameOf(Profile* profile) const = 0;
   virtual gfx::Rect WindowBounds(uint64_t app_window,
                                  const gfx::Size& described) const = 0;
-  virtual gfx::Rect AppFrame(const gfx::Rect& bounds) const { return bounds; }
+  virtual AppPlace PlaceInApp(const gfx::Rect& bounds) const {
+    return {.frame = bounds};
+  }
   virtual uint64_t WindowWithFocus() const { return 0; }
   virtual void EmitToApp(std::string_view topic, base::DictValue payload) = 0;
   virtual BrowserWindowInterface* OpenEmptyPage(uint64_t parent,

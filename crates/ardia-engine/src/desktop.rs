@@ -4345,7 +4345,7 @@ mod tests {
         send(
             &host,
             "extensionCreateWindow",
-            json!({ "request": "c1", "tabs": [], "urls": ["https://x.test/"], "focused": false, "state": "normal", "type": "popup", "bounds": { "x": -20, "y": 200, "width": 420, "height": 360 }, "profile": "", "incognito": false }),
+            json!({ "request": "c1", "tabs": [], "urls": ["https://x.test/"], "focused": false, "state": "normal", "type": "popup", "bounds": { "x": -20, "y": 200, "width": 420, "height": 360 }, "display": "65537", "profile": "", "incognito": false }),
         );
         send(
             &host,
@@ -4398,7 +4398,10 @@ mod tests {
                     focused: false,
                     state: crate::commands::ExtensionWindowState::Normal,
                     popup: true,
-                    bounds: Some(Rect::new(-20.0, 200.0, 420.0, 360.0)),
+                    place: Some(crate::commands::WindowPlace {
+                        bounds: Rect::new(-20.0, 200.0, 420.0, 360.0),
+                        display: Some(65537),
+                    }),
                     profile: Some(profile),
                     incognito: false,
                 },
@@ -4409,7 +4412,7 @@ mod tests {
                     focused: true,
                     state: crate::commands::ExtensionWindowState::Maximized,
                     popup: false,
-                    bounds: None,
+                    place: None,
                     profile: Some(profile),
                     incognito: true,
                 },

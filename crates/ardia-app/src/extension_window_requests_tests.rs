@@ -10,6 +10,7 @@ use ardia_engine::{
     BrowserEngine, EngineBackend, EngineEvent, MockBrowserEngine, Rect, TabOffer, WindowCommand,
 };
 use ardia_state::model::{Frame, TabPin};
+use ardia_ui::host::Opening;
 
 fn world(presents: bool) -> (Arc<AppCoordinator>, Arc<MockBrowserEngine>, WindowId) {
     world_on(presents, EngineBackend::Mock)
@@ -91,7 +92,7 @@ fn create(
         focused: true,
         state: ExtensionWindowState::Normal,
         popup,
-        bounds: None,
+        place: None,
         profile: None,
         incognito: false,
     }
@@ -552,7 +553,7 @@ fn a_new_window_asked_unfocused_leaves_focus_where_it_was() {
             focused: false,
             state: ExtensionWindowState::Normal,
             popup: false,
-            bounds: None,
+            place: None,
             profile: None,
             incognito: false,
         },
@@ -574,7 +575,7 @@ fn a_new_window_asked_unfocused_leaves_focus_where_it_was() {
             focused: false,
             state: ExtensionWindowState::Normal,
             popup: false,
-            bounds: None,
+            place: None,
             profile: None,
             incognito: false,
         },
@@ -590,8 +591,13 @@ fn a_new_window_asked_unfocused_leaves_focus_where_it_was() {
 #[test]
 fn a_new_window_opens_at_the_bounds_an_extension_asked_for() {
     let _scope = crate::control_scope::ControlScope::isolated();
-    let asked = |x, y, width, height| Some(Rect::new(x, y, width, height));
-    for (bounds, expected) in [
+    let asked = |x, y, width, height| {
+        Some(WindowPlace {
+            bounds: Rect::new(x, y, width, height),
+            display: Some(7),
+        })
+    };
+    for (place, expected) in [
         (None, None),
         (
             asked(300.0, 200.0, 900.0, 700.0),
@@ -625,7 +631,7 @@ fn a_new_window_opens_at_the_bounds_an_extension_asked_for() {
                     focused: true,
                     state: ExtensionWindowState::Normal,
                     popup: false,
-                    bounds,
+                    place,
                     profile: None,
                     incognito: false,
                 },
@@ -641,10 +647,11 @@ fn a_new_window_opens_at_the_bounds_an_extension_asked_for() {
                 expected,
                 "{from}"
             );
+            let exact = Opening::ExactPlace(Some(gpui::DisplayId::new(7)));
             assert_eq!(
-                app.opening_of(&made) == ardia_ui::host::Opening::ExactPlace,
-                bounds.is_some(),
-                "{from}: only a window with a place of its own keeps it exactly"
+                app.opening_of(&made) == exact,
+                place.is_some(),
+                "{from}: only a window with a place of its own keeps it, on the screen it names"
             );
         }
     }
@@ -669,7 +676,7 @@ fn an_unfocused_create_that_empties_the_focused_window_still_answers() {
             focused: false,
             state: ExtensionWindowState::Normal,
             popup: false,
-            bounds: None,
+            place: None,
             profile: None,
             incognito: false,
         },
@@ -703,7 +710,7 @@ fn a_new_window_asked_maximized_answers_once_it_is() {
             focused: true,
             state: ExtensionWindowState::Maximized,
             popup: false,
-            bounds: None,
+            place: None,
             profile: None,
             incognito: false,
         },
@@ -859,7 +866,7 @@ fn an_incognito_create_naming_its_own_profile_opens_an_incognito_window() {
             focused: true,
             state: ExtensionWindowState::Normal,
             popup: false,
-            bounds: None,
+            place: None,
             profile: Some(own),
             incognito: true,
         },
@@ -885,7 +892,7 @@ fn create_private(request: &str, profile: EngineProfileId) -> ExtensionWindowReq
         focused: true,
         state: ExtensionWindowState::Normal,
         popup: false,
-        bounds: None,
+        place: None,
         profile: Some(profile),
         incognito: true,
     }

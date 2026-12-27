@@ -85,7 +85,6 @@
 #include "ui/base/base_window.h"
 #include "ui/base/page_transition_types.h"
 #include "ui/base/window_open_disposition.h"
-#include "ui/display/screen.h"
 #include "ui/display/win/screen_win.h"
 #include "ui/events/event.h"
 #include "ui/events/event_constants.h"
@@ -2500,7 +2499,7 @@ gfx::Rect Host::WindowBounds(uint64_t app_window, const gfx::Size&) const {
                                                        gfx::Rect(place));
 }
 
-gfx::Rect Host::AppFrame(const gfx::Rect& bounds) const {
+ardia::desktop::AppPlace Host::PlaceInApp(const gfx::Rect& bounds) const {
   const auto* screen = display::win::GetScreenWin();
   const gfx::Rect place = screen->DIPToScreenRect(nullptr, bounds);
   const RECT asked = place.ToRECT();
@@ -2513,11 +2512,13 @@ gfx::Rect Host::AppFrame(const gfx::Rect& bounds) const {
       screen->GetSystemMetricsForMonitor(monitor, SM_CYSIZEFRAME) + padding;
   const auto inside = ardia::desktop_extension_windows::InsideBorder(
       {place.x(), place.y(), place.width(), place.height()}, 2 * side, bottom);
-  const float scale = display::Screen::Get()
-                          ->GetDisplayMatching(bounds)
-                          .device_scale_factor();
-  return gfx::ScaleToRoundedRect(
-      gfx::Rect(inside.x, inside.y, inside.width, inside.height), 1.0f / scale);
+  const gfx::Rect frame(inside.x, inside.y, inside.width, inside.height);
+  const RECT opens = frame.ToRECT();
+  monitor = ::MonitorFromRect(&opens, MONITOR_DEFAULTTONEAREST);
+  const float scale = screen->GetScaleFactorForMonitor(monitor);
+  return {.frame = gfx::ScaleToRoundedRect(frame, 1.0f / scale),
+          .display =
+              static_cast<uint64_t>(reinterpret_cast<uintptr_t>(monitor))};
 }
 
 uint64_t Host::WindowWithFocus() const {

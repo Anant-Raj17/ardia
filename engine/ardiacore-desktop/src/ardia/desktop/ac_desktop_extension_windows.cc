@@ -336,13 +336,17 @@ bool DesktopExtensionWindows::SendCreateWindow(
   payload.Set("profile", *profile_name);
   payload.Set("incognito", profile->IsOffTheRecord());
   if (bounds) {
-    const gfx::Rect frame = delegate_->AppFrame(*bounds);
+    const AppPlace place = delegate_->PlaceInApp(*bounds);
+    const gfx::Rect& frame = place.frame;
     base::DictValue sides;
     sides.Set("x", frame.x());
     sides.Set("y", frame.y());
     sides.Set("width", frame.width());
     sides.Set("height", frame.height());
     payload.Set("bounds", std::move(sides));
+    if (place.display) {
+      payload.Set("display", HandleText(place.display));
+    }
   }
   delegate_->EmitToApp("extensionCreateWindow", std::move(payload));
   return true;
