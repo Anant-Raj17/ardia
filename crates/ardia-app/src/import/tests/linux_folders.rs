@@ -283,6 +283,9 @@ fn opera_by_name_reads_the_main_profile_before_a_side_profile() {
         let text = format!(r#"{{"profile":{{"last_used":"{last_used}"}}}}"#);
         std::fs::write(root.join("Local State"), text).unwrap();
     };
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("Web Data"), "").unwrap();
+    assert_eq!(named(), root, "a folder with nothing but form data");
     opera_used(&root, "_side_profiles/work", 100);
     state("_side_profiles/work");
     assert_eq!(named(), root.join("_side_profiles/work"));

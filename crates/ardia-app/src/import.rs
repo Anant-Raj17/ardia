@@ -88,7 +88,14 @@ fn profile_to_import(browser: &BrowserDefinition, root: PathBuf) -> PathBuf {
         .or(with_id("."))
         .or(found.iter().find(|profile| profile.is_default))
         .or(found.first())
-        .map_or(root.join("Default"), |profile| PathBuf::from(&profile.path))
+        .map(|profile| PathBuf::from(&profile.path))
+        .unwrap_or_else(|| {
+            if browser.root_is_profile {
+                root
+            } else {
+                root.join("Default")
+            }
+        })
 }
 
 pub fn read_source(source: &ImportSource) -> Result<BookmarkNode, String> {
