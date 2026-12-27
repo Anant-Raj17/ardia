@@ -470,8 +470,10 @@ mod appkit {
         use objc2::rc::Retained;
         use objc2::runtime::AnyObject;
         use objc2::{ClassType, MainThreadMarker, MainThreadOnly, define_class, msg_send};
-        use objc2_app_kit::{NSBackingStoreType, NSWindow, NSWindowStyleMask};
-        use objc2_foundation::{NSPoint, NSRect, NSSize};
+        use objc2_app_kit::{
+            NSApplication, NSBackingStoreType, NSEventMask, NSWindow, NSWindowStyleMask,
+        };
+        use objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSPoint, NSRect, NSSize};
 
         static ASKED: Mutex<Vec<&str>> = Mutex::new(Vec::new());
 
@@ -513,6 +515,18 @@ mod appkit {
             }
         }
 
+        pub fn pump(app: &NSApplication, seconds: f64) {
+            let end = NSDate::dateWithTimeIntervalSinceNow(seconds);
+            while let Some(event) = app.nextEventMatchingMask_untilDate_inMode_dequeue(
+                NSEventMask::Any,
+                Some(&end),
+                unsafe { NSDefaultRunLoopMode },
+                true,
+            ) {
+                app.sendEvent(&event);
+            }
+        }
+
         pub fn by(act: impl FnOnce()) -> Vec<&'static str> {
             ASKED.lock().unwrap().clear();
             act();
@@ -522,8 +536,10 @@ mod appkit {
         }
     }
 
+    const QUESTION_KEYBOARD_CHILD: &str = "--question-keyboard-child";
+
     fn a_question_that_blocks_the_app_keeps_the_keyboard(
-        mtm: MainThreadMarker,
+        _: MainThreadMarker,
     ) -> Result<(), String> {
         if std::env::var_os("CI").is_none() && std::env::var_os("ARDIA_TEST_DESKTOP").is_none() {
             println!(
@@ -531,6 +547,12 @@ mod appkit {
             );
             return Ok(());
         }
+        the_child_check_passes(QUESTION_KEYBOARD_CHILD, "question keyboard")
+    }
+
+    fn a_question_that_blocks_the_app_keeps_the_keyboard_child(
+        mtm: MainThreadMarker,
+    ) -> Result<(), String> {
         let app = NSApplication::sharedApplication(mtm);
         let page: Retained<asking::Page> = asking::window(mtm);
         let question: Retained<asking::Question> = asking::window(mtm);
@@ -546,14 +568,32 @@ mod appkit {
             give() == ["window"],
             "nothing asks, so the window gets the keyboard",
         )?;
+        app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+        #[allow(deprecated)]
+        app.activateIgnoringOtherApps(true);
+        asking::pump(&app, 1.);
         let session = app.beginModalSessionForWindow(&question);
-        let (shown, given) = (show(), give());
+        let holder = || {
+            asking::pump(&app, 0.2);
+            app.isActive().then(|| {
+                app.keyWindow()
+                    .is_some_and(|holder| std::ptr::eq(&*holder, &**question))
+            })
+        };
+        let (shown, after_showing) = (show(), holder());
+        let (given, after_giving) = (give(), holder());
         unsafe { app.endModalSession(session) };
         ensure(
             shown == ["window", "question"],
             format!("{shown:?} asked for the keyboard; the question must be last"),
         )?;
         ensure(given == ["question"], format!("{given:?} got the keyboard"))?;
+        let held = [after_showing, after_giving];
+        ensure(
+            !held.contains(&Some(false)),
+            format!("macOS says another window has the keyboard ({held:?})"),
+        )?;
+        println!("macOS says the question has the keyboard: {held:?}");
         question.orderOut(None);
         ensure(give() == ["window"], "the question is answered")?;
         page.orderOut(None);
@@ -2323,6 +2363,10 @@ mod appkit {
             Some(REPEATED_QUIT_CHILD) => Some((
                 "repeated quit",
                 a_quit_repeated_while_one_is_asked_about_is_reported_child,
+            )),
+            Some(QUESTION_KEYBOARD_CHILD) => Some((
+                "question keyboard",
+                a_question_that_blocks_the_app_keeps_the_keyboard_child,
             )),
             Some(EDIT_MENU_CHECK_CHILD) => {
                 Some(("Edit menu", edit_menu_rebuilds_keep_emoji_and_symbols_child))
