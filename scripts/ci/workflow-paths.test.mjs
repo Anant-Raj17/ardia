@@ -6174,8 +6174,8 @@ test("engine-series.yml runs every file of the checker's tests at once and fails
     for (const folder of ["bin", "seen", "tmp", "scripts/engine/tests"]) mkdirSync(join(dir, folder), { recursive: true });
     for (const name of files) writeFileSync(join(dir, "scripts/engine/tests", name), "");
     writeFileSync(join(dir, "bin/python3"), `#!/usr/bin/env bash
-name=\${*: -2:1}
-[ "$*" = "-m unittest discover -s scripts/engine/tests -p $name -v" ] || { echo "asked for $*"; exit 98; }
+name=\${3##*/}
+[ "$*" = "-m unittest scripts/engine/tests/$name -v" ] || { echo "asked for $*"; exit 98; }
 [ -e "scripts/engine/tests/$name" ] || { echo "NO TESTS RAN"; exit 5; }
 touch "seen/$name"
 for _ in $(seq 200); do
