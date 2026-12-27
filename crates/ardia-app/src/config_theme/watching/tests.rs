@@ -207,6 +207,47 @@ fn an_unreadable_hooks_file_or_folder_leaves_the_watch_whole() {
     }
 }
 
+#[test]
+fn a_change_behind_the_apps_own_linked_hooks_file_is_told_on_every_system() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[cfg(unix)]
+    use std::os::unix::fs::symlink as link_file;
+    #[cfg(windows)]
+    use std::os::windows::fs::symlink_file as link_file;
+
+    let (_dir, root) = scratch();
+    let store = root.join("store");
+    std::fs::create_dir_all(store.join("package/share")).unwrap();
+    let real = store.join("rules.json");
+    std::fs::write(&real, "{}").unwrap();
+    link_file(&real, root.join("own/ardia/hooks.json")).expect("this system lets a test make a link");
+    let theme = Arc::new(theme(&root, &root.join("own/ardia")));
+    let told = Arc::new(AtomicUsize::new(0));
+    let tell = Arc::clone(&told);
+    theme.on_folder_changed(move || {
+        tell.fetch_add(1, Ordering::SeqCst);
+    });
+    theme.watch();
+    for replaced in [false, true, false, true, false] {
+        let before = told.load(Ordering::SeqCst);
+        crate::folder_watch::write_until_seen(
+            |touch| {
+                let next = store.join("next.json");
+                let at = if replaced { &next } else { &real };
+                std::fs::write(at, format!("{{\"touch\":{touch}}}")).unwrap();
+                if replaced {
+                    std::fs::rename(&next, &real).unwrap();
+                }
+            },
+            || told.load(Ordering::SeqCst) > before,
+            if replaced { "a replaced file" } else { "an edit" },
+        );
+    }
+    assert!(theme.live_watcher().unwrap().watching());
+    theme.stop();
+}
+
 #[cfg(unix)]
 #[test]
 fn every_way_to_save_in_the_other_hooks_folder_is_told() {
