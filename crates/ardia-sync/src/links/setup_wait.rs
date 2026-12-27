@@ -8,6 +8,10 @@ pub(super) fn pairing_overdue(doc: &SyncDoc, app: &ScopeState, now: i64) -> bool
 pub(super) fn follow_clock(doc: &mut SyncDoc, app: &mut ScopeState, now: i64) {
     app.follow_computer_clock(now);
     move_setup(doc, app);
+    if doc.joining {
+        let latest = app.waits_now(now);
+        doc.setup_at = doc.setup_at.map(|at| at.min(latest));
+    }
 }
 
 pub(super) fn move_setup(doc: &mut SyncDoc, app: &mut ScopeState) {

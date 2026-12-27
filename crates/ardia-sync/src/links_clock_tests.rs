@@ -83,3 +83,34 @@ fn the_wait_before_pairing_ends_after_a_day() {
         assert_eq!(ready_to_pair(&doc, app, now), over);
     }
 }
+
+#[test]
+fn a_setup_time_ahead_of_the_clock_waits_a_day_and_no_longer() {
+    for ahead in [2 * HOUR, 5 * DAY, 300 * DAY] {
+        let mut doc = joining();
+        doc.setup_at = Some(NOW + ahead);
+        app_scope_of(&mut doc, &mut Scopes::new(), NOW);
+        assert_eq!(doc.setup_at, Some(NOW), "{ahead}: counts as now");
+        for (hours, over) in [(1, false), (23, false), (25, true)] {
+            let (mut relaunched, now) = (Scopes::new(), NOW + hours * HOUR);
+            app_scope_of(&mut doc, &mut relaunched, now);
+            let ready = ready_to_pair(&doc, &relaunched[APP_SCOPE], now);
+            assert_eq!(ready, over, "{ahead}, {hours}");
+            assert_eq!(doc.setup_at, Some(NOW), "{ahead}, {hours}");
+        }
+    }
+}
+
+#[test]
+fn the_setup_time_of_a_computer_that_has_joined_stays_as_it_is() {
+    let mut doc = SyncDoc {
+        joining: false,
+        ..joining()
+    };
+    doc.setup_at = Some(NOW + DAY);
+    let mut scopes = Scopes::new();
+    for now in [NOW, NOW + 9 * DAY, NOW - 9 * DAY] {
+        app_scope_of(&mut doc, &mut scopes, now);
+        assert_eq!(doc.setup_at, Some(NOW + DAY));
+    }
+}
