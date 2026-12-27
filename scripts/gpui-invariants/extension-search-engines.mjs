@@ -9,9 +9,15 @@ test("a profile's extension search engines are read again after every extension 
   assert.match(bodyOf(`${app}/reconcile.rs`, "sync_profile_scripts"), /self\.read_search_engines_at_launch\(profile\)/, "a list saved by an older version is refreshed after launch");
   const reads = `${app}/extensions/changes/search_engines.rs`;
   assert.match(bodyOf(reads, "read_search_engines_after"), /\.ask\(\)[\s\S]*self\.read_later\(/, "a change makes older reads worthless at once, not only when its own read starts");
-  assert.equal(bodyOf(reads, "read_search_engines").match(/\.read_again\(/g)?.length, 2, "a read is tried again when the profile can't be looked up, and when the engine's answer is no use");
-  assert.match(bodyOf(reads, "read_again"), /\.failed\(read\)[\s\S]*self\.read_later\(/, "but only as often as Reads allows");
-  assert.match(bodyOf(reads, "extension_engine"), /!valid_search_template\(&url\)[\s\S]*\.filter\(\|url\| valid_search_template\(url\)\)/, "both addresses pass the check that an engine added by hand passes");
+  const reading = bodyOf(reads, "read_search_engines");
+  assert.match(reading, /let Some\(dir\) = self\.service_profile_dir\(profile\) else \{\s*return self\.read_again\(profile, read\);/, "a profile that can't be looked up is read again");
+  const answered = reading.split("match listed.map(")[1] ?? "";
+  assert.deepEqual(answered.match(/\breturn\b[^;,]*/g), ["return me.save_search_engines(&profile"], "only a list ends the read");
+  assert.match(answered, /\bErr\(problem\) =>[\s\S]*\n {12}\}\n {12}me\.read_again\(&profile, read\);\s*\}\);/, "every other answer, a failure too, ends in read_again");
+  assert.match(bodyOf(reads, "read_again"), /let wait = \{[\s\S]*\.failed\(read\)\)\s*\};\s*if let Some\(wait\) = wait \{\s*self\.read_later\(profile, read, wait\);\s*\}/, "and only as often and as late as Reads allows");
+  const parsing = bodyOf(reads, "extension_engine");
+  assert.match(parsing, /!valid_search_template\(&url\)/, "a search address passes the check that an engine added by hand passes");
+  assert.match(parsing, /\.filter\(\|url\| valid_search_template\(url\) && remote_request_allowed\(url\)\)/, "typing only reaches public HTTPS addresses");
 });
 
 test("the saved records of extension search engines are only read through a profile (#13179)", () => {

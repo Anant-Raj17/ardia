@@ -5,6 +5,7 @@ use std::time::Duration;
 use ardia_engine::Services;
 use ardia_state::downloads::engine_profile_of_folder;
 use ardia_state::omnibox::engines::{ExtensionSearchEngine, valid_search_template};
+use ardia_state::omnibox::providers::remote_request_allowed;
 use ardia_state::settings::SettingsPatch;
 use ardia_state::{Action, ProfileId};
 use serde_json::{Value, json};
@@ -189,7 +190,7 @@ fn extension_engine(profile: &ProfileId, listed: &Value) -> Option<ExtensionSear
         keyword: text(listed, "keyword"),
         url,
         suggest_url: Some(without_placeholders(&text(listed, "suggestionsUrl")))
-            .filter(|url| valid_search_template(url)),
+            .filter(|url| valid_search_template(url) && remote_request_allowed(url)),
         is_default: listed["default"].as_bool() == Some(true),
     })
 }
@@ -279,6 +280,53 @@ mod tests {
         ] {
             assert_eq!(kept(bad, good), None, "{bad} as a search address");
             assert_eq!(kept(good, bad), Some(false), "{bad} for suggestions");
+        }
+    }
+
+    #[test]
+    fn typing_only_reaches_a_public_https_address_that_an_extension_named() {
+        let profile = ProfileId::new("work");
+        let suggests = |origin: &str| {
+            let address = format!("{origin}/ac?q=%s");
+            let listed = json!({
+                "name": "Finder", "keyword": "find", "url": address, "suggestionsUrl": address,
+                "extension": { "id": "aaa", "name": "Finder" },
+            });
+            let engine = extension_engine(&profile, &listed);
+            engine
+                .expect("it can still be searched")
+                .suggest_url
+                .is_some()
+        };
+        for public in ["https://find.example", "https://api.find.example:8443"] {
+            assert!(suggests(public), "{public}");
+        }
+        for private in [
+            "http://find.example",
+            "https://localhost",
+            "https://localhost:8080",
+            "https://app.localhost",
+            "https://router.local",
+            "https://nas.lan",
+            "https://wiki.internal",
+            "https://hub.home.arpa",
+            "https://intranet",
+            "https://127.0.0.1",
+            "https://127.1",
+            "https://2130706433",
+            "https://0x7f.0.0.1",
+            "https://0.0.0.0",
+            "https://10.0.0.1",
+            "https://172.16.0.1",
+            "https://192.168.1.1",
+            "https://169.254.169.254",
+            "https://[::1]",
+            "https://[::]",
+            "https://[fd00::1]",
+            "https://[fe80::1]",
+            "https://[::ffff:127.0.0.1]",
+        ] {
+            assert!(!suggests(private), "{private}");
         }
     }
 
