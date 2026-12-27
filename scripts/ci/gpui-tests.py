@@ -3942,6 +3942,7 @@ class WindowsTests(StreamedTests):
         self.checked = None
         self.executables = {}
         self.lane = []
+        self.early = []
         self.listed = {}
         self.expected = set()
         self.ignored = set()
@@ -3965,7 +3966,7 @@ class WindowsTests(StreamedTests):
         sweeps = [job for job in listing[0] if runs_beside_harnesses(job)]
         self.queue.add(sweeps)
         for _ in sweeps[:WINDOWS_EARLY_WORKERS]:
-            self.workers.submit(self.run, self.queue.work)
+            self.early.append(self.workers.submit(self.run, self.queue.work))
         return listing
 
     def linked(self, pair, executable, kinds=("test",)):
@@ -4002,9 +4003,10 @@ class WindowsTests(StreamedTests):
             raise ValueError(f"windows: the streamed and built test binaries differ: {self.listed.keys() ^ set(standard)}")
         if self.checks:
             gpui_windows_lib(standard)
-        listings = [wait_for_result(future) for future in self.listed.values()]
-        jobs = [job for found, _, _ in listings for job in found]
-        for _, expected, ignored in listings:
+        jobs = []
+        for future in self.listed.values():
+            found, expected, ignored = wait_for_result(future)
+            jobs += found
             self.expected |= expected
             self.ignored |= ignored
         if not self.expected and "gpui_windows" in self.packages:
@@ -4018,7 +4020,7 @@ class WindowsTests(StreamedTests):
         with WorkerPool(max_workers=spare) as burst:
             lanes = [self.workers.submit(self.run, self.work, released) for _ in range(WINDOWS_EARLY_WORKERS)]
             lanes += [burst.submit(self.run, self.work, released) for _ in range(spare)]
-            for future in (*self.lane, *lanes):
+            for future in (*self.lane, *lanes, *self.early):
                 wait_for_result(future)
         if self.errors:
             raise self.errors[0]

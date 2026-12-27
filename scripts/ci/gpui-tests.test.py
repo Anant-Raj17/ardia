@@ -1,7 +1,9 @@
+import ast
 import contextlib
 import faulthandler
 from fnmatch import fnmatchcase
 import importlib.util
+import inspect
 import io
 import itertools
 import json
@@ -1697,6 +1699,299 @@ class DiscoveryTest(unittest.TestCase):
             self.assertFalse(gpui.is_selected(selectors, "ardia_demo", "foo::tests::portable_case"))
 
 
+class Resumable(ast.NodeTransformer):
+    def visit_Call(self, node):
+        self.generic_visit(node)
+        call = ast.Call(ast.Name("resume", ast.Load()), [node.func, *node.args], node.keywords)
+        return ast.YieldFrom(call)
+
+    def leave(self, node):
+        return node
+
+    visit_ListComp = visit_SetComp = visit_DictComp = visit_GeneratorExp = visit_Lambda = leave
+
+
+def resume(call, *args, **options):
+    result = call(*args, **options)
+    return (yield from result) if inspect.isgenerator(result) else result
+
+
+def resumable_windows_scheduler():
+    methods = {
+        "LibtestQueue": {"work"}, "StreamedTests": {"run"},
+        "WindowsTests": {"run_harness", "run_checks", "start", "work", "finish"},
+    }
+    tree = ast.parse(Path(gpui.__file__).read_text())
+    tree.body = [node for node in tree.body if getattr(node, "name", None) in {*methods, "run_windows_in_place"}]
+    for node in tree.body:
+        parts = [node] if isinstance(node, ast.FunctionDef) else [
+            part for part in node.body if isinstance(part, ast.FunctionDef) and part.name in methods[node.name]
+        ]
+        for part in parts:
+            part.body = [Resumable().visit(line) for line in part.body]
+    return compile(ast.fix_missing_locations(tree), gpui.__file__, "exec")
+
+
+class ScheduledTask:
+    def __init__(self, work, label=""):
+        self.work = work
+        self.label = label
+        self.state = "queued"
+        self.waits_for = self.busy = self.value = self.error = None
+
+    def done(self):
+        return self.state == "done"
+
+    def step(self):
+        self.state, self.waits_for, self.busy = "running", None, None
+        try:
+            pause = next(self.work)
+        except StopIteration as end:
+            self.state, self.value = "done", end.value
+        except BaseException as error:
+            self.state, self.error = "done", error
+        else:
+            if isinstance(pause, ScheduledTask):
+                self.waits_for = pause
+            else:
+                self.busy = pause
+
+    def position(self):
+        lines, frame = [], self.work
+        while inspect.isgenerator(frame):
+            lines.append(frame.gi_frame.f_lasti if frame.gi_frame else -1)
+            frame = frame.gi_yieldfrom
+        return self.label, tuple(lines), self.busy or ""
+
+
+class ScheduledPool:
+    def __init__(self, schedule, size):
+        self.schedule = schedule
+        self.size = size
+        self.jobs = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, kind, error, trace):
+        if kind is not None:
+            self.cancel()
+
+    def submit(self, run, task, *args):
+        subject = args[0][1] if args and isinstance(args[0], tuple) else ""
+        job = ScheduledTask(resume(run, task, *args), f"{task.__qualname__} {subject}")
+        self.jobs.append(job)
+        return job
+
+    def cancel(self):
+        for job in self.jobs:
+            if job.state == "queued":
+                job.state, job.error = "done", gpui.CancelledError()
+
+    def stop(self):
+        self.cancel()
+        return () if self.schedule.abandoned else self.wait_for_jobs()
+
+    def wait_for_jobs(self):
+        for job in self.jobs:
+            if not job.done():
+                yield job
+
+    def ready(self):
+        running = [job for job in self.jobs if job.state == "running"]
+        ready = [job for job in running if job.waits_for is None or job.waits_for.done()]
+        if len(running) < self.size:
+            ready += [job for job in self.jobs if job.state == "queued"][:1]
+        return ready
+
+    def key(self, awaited):
+        jobs = {state: [(job.position(), job is awaited) for job in self.jobs if job.state == state] for state in ("running", "queued")}
+        return tuple(sorted(jobs["running"])), tuple(jobs["queued"])
+
+
+class WindowsSchedule:
+    SWEEPS = tuple(gpui.WINDOWS_BESIDE_HARNESSES_WEIGHTS)
+    DESKTOP = frozenset({"attached_windows", "checks"})
+    WINDOW_TEST = "opens_a_window"
+
+    def __init__(self, names, sweeps, forget_early):
+        tests = {("ardia-app", "ardia_app"): self.SWEEPS[:sweeps], ("gpui_windows", "gpui_windows"): (self.WINDOW_TEST,)}
+        self.binaries = {
+            (*pair, ("lib",), Path(pair[1]), Path(".")): [
+                gpui.LibtestJob(*pair, Path(pair[1]), Path("."), [name]) for name in listed
+            ] for pair, listed in tests.items()
+        }
+        self.work = self.DESKTOP.union(*tests.values())
+        self.pools, self.started, self.finished = [], set(), set()
+        self.failed = self.streaming = None
+        self.building, self.reported, self.abandoned = True, False, False
+        self.forget_early = forget_early
+        names.update({
+            "WorkerPool": self.pool, "wait_for_result": self.wait, "build_windows_tests": self.build,
+            "finish_portable": self.report, "windows_libtest_jobs": self.listing,
+            "harness_job": lambda _executables, pair, **_: lambda: self.busy(pair[1], ""),
+            "run_gpui_windows_checks": lambda *_, **__: self.busy("checks", []),
+            "run_libtest_job": lambda job, **_: self.busy(job.names[0], {job.identity(job.names[0])}),
+        })
+        self.main = ScheduledTask(names["run_windows_in_place"](["ardia-app", "gpui_windows"], None, gpui_windows_checks=True))
+        self.main.step()
+
+    def jobs(self):
+        return [job for pool in self.pools for job in pool.jobs]
+
+    def pool(self, *, max_workers):
+        self.pools.append(ScheduledPool(self, max_workers))
+        return self.pools[-1]
+
+    def wait(self, job):
+        if not job.done():
+            yield job
+        if job.error is not None:
+            raise job.error
+        return job.value
+
+    def busy(self, name, value):
+        if self.streaming.cancelled.is_set() or name in self.started:
+            raise AssertionError(f"{name} started twice or after a failure")
+        self.started.add(name)
+        yield name
+        if self.failed == name:
+            raise ValueError(f"{name} broke")
+        if self.streaming.cancelled.is_set():
+            raise ValueError(f"{name} was stopped")
+        self.finished.add(name)
+        return value
+
+    def listing(self, entries, *_, **__):
+        yield from self.busy(entries[0][1], None)
+        jobs = self.binaries[entries[0]]
+        return jobs, {job.identity(job.names[0]) for job in jobs}, set()
+
+    def build(self, *_, streaming, **__):
+        self.streaming = streaming
+        if self.forget_early:
+            streaming.early = type("Forgetful", (list,), {"append": lambda *_: None})()
+        attached = (Path("attached"), Path("."))
+        streaming.linked(gpui.WINDOWS_ATTACHED, attached)
+        for entry in self.binaries:
+            streaming.linked(entry[:2], entry[3:], entry[2])
+            yield from self.busy(f"cargo {entry[1]}", None)
+        self.building = False
+        yield from streaming.finish({gpui.WINDOWS_ATTACHED: attached}, list(self.binaries))
+        return 0, 0
+
+    def report(self, _platform, _output, _harnesses, expected, _ignored, passed, *_, **__):
+        self.reported = expected == passed
+
+    def choices(self, failures):
+        ready = [job for pool in self.pools for job in pool.ready()]
+        if self.failed is not None:
+            ready = ready[:1]
+        if not self.main.done() and (self.main.waits_for is None or self.main.waits_for.done()):
+            ready.insert(0, self.main)
+        jobs = [self.main, *self.jobs()]
+        fails = (False, True) if failures and self.failed is None else (False,)
+        return [(jobs.index(job), fail) for job in ready for fail in (fails if job.busy else (False,))]
+
+    def step(self, choice):
+        index, fails = choice
+        job = [self.main, *self.jobs()][index]
+        if fails:
+            self.failed = job.busy
+        job.step()
+
+    def key(self):
+        queue = self.streaming.queue
+        return (
+            self.main.state, self.main.position(), tuple(pool.key(self.main.waits_for) for pool in self.pools), self.failed,
+            self.streaming.cancelled.is_set(), tuple(job.names[0] for job in queue.pending), frozenset(queue.passed),
+            frozenset(self.started), self.reported,
+        )
+
+    def running(self):
+        return {job.busy for job in [self.main, *self.jobs()] if job.busy}
+
+    def abandon(self):
+        self.abandoned = True
+        for job in [*self.jobs(), self.main]:
+            with contextlib.suppress(Exception):
+                job.work.close()
+
+
+class WindowsScheduleTest(unittest.TestCase):
+    def explore(self, *, sweeps=3, failures=False, forget_early=False):
+        names = {
+            **vars(gpui), "resume": resume, "print": lambda *a, **k: None, "os": SimpleNamespace(cpu_count=lambda: 3),
+            "stop_active_processes": lambda: None, "windows_harnesses": lambda *_: [gpui.WINDOWS_ATTACHED],
+            "windows_selectors": lambda *_: {"ardia-app": None, "gpui_windows": None},
+        }
+        exec(resumable_windows_scheduler(), names)
+        seen, paths, ends = set(), [()], set()
+        most = {"early": 0, "beside": 0}
+        while paths:
+            path = paths.pop()
+            schedule = WindowsSchedule(names, sweeps, forget_early)
+            try:
+                for choice in path:
+                    schedule.step(choice)
+                while (key := schedule.key()) not in seen:
+                    seen.add(key)
+                    self.check(schedule, most)
+                    choices = schedule.choices(failures)
+                    if not choices:
+                        self.check_end(schedule)
+                        ends.add(schedule.failed)
+                        break
+                    paths.extend((*path, choice) for choice in choices[1:])
+                    path = (*path, choices[0])
+                    schedule.step(choices[0])
+            finally:
+                schedule.abandon()
+        return len(seen), most, ends
+
+    def check(self, schedule, most):
+        running = schedule.running()
+        desktop, sweeps = running & schedule.DESKTOP, running & set(schedule.SWEEPS)
+        self.assertLessEqual(len(desktop), 1)
+        self.assertFalse(desktop and schedule.WINDOW_TEST in running, "a test that opens a window ran beside a harness")
+        if schedule.building:
+            self.assertLessEqual(len(sweeps), gpui.WINDOWS_EARLY_WORKERS)
+            self.assertNotIn(schedule.WINDOW_TEST, running)
+            most["early"] = max(most["early"], len(sweeps))
+        most["beside"] = max(most["beside"], len(sweeps) if desktop else 0)
+        for job in schedule.jobs():
+            if isinstance(job.error, AssertionError):
+                raise job.error
+        if schedule.main.error is not None and schedule.failed is None:
+            raise schedule.main.error
+        if schedule.reported:
+            self.assertIsNone(schedule.failed)
+            self.assertFalse(running)
+            self.assertLessEqual(schedule.work, schedule.finished)
+
+    def check_end(self, schedule):
+        self.assertTrue(all(job.done() for job in [schedule.main, *schedule.jobs()]), "the run is stuck")
+        self.assertEqual(schedule.reported, schedule.failed is None)
+        if schedule.failed is not None:
+            self.assertEqual(str(schedule.main.error), f"{schedule.failed} broke")
+            self.assertTrue(schedule.streaming.cancelled.is_set())
+
+    def test_every_order_of_the_windows_stream_runs_each_test_once_and_never_shares_the_desktop(self):
+        _, most, ends = self.explore()
+        self.assertEqual((most, ends), ({"early": 2, "beside": 3}, {None}))
+
+    def test_a_failure_at_any_point_of_the_windows_stream_stops_it_and_never_reports_success(self):
+        _, _, ends = self.explore(sweeps=2, failures=True)
+        self.assertEqual(ends, {
+            None, *WindowsSchedule.DESKTOP, *WindowsSchedule.SWEEPS[:2], WindowsSchedule.WINDOW_TEST,
+            "ardia_app", "gpui_windows", "cargo ardia_app", "cargo gpui_windows",
+        })
+
+    def test_the_windows_state_space_finds_a_sweep_nobody_waits_for(self):
+        with self.assertRaisesRegex(ValueError, "windows: missing"):
+            self.explore(forget_early=True)
+
+
 class RunnerTest(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -3198,7 +3493,7 @@ class RunnerTest(unittest.TestCase):
         return names, json.loads(output.read_text())
 
     def test_windows_streams_one_desktop_harness_at_a_time_and_two_sweeps_while_cargo_builds(self):
-        two_sweeps, checked, built = threading.Event(), threading.Event(), threading.Event()
+        two_sweeps, checked, linked, built = (threading.Event() for _ in range(4))
         ran, folders = [], {}
 
         def libtest(job, **_):
@@ -3215,9 +3510,7 @@ class RunnerTest(unittest.TestCase):
             with self.lock:
                 self.active += 1
                 self.most_active = max(self.most_active, self.active)
-            if name == "fake_engine.exe":
-                self.assertTrue(built.wait(20))
-            time.sleep(0.1)
+            self.assertTrue((built if name == "fake_engine.exe" else linked).wait(20))
             with self.lock:
                 self.active -= 1
                 self.events.append(name)
@@ -3234,6 +3527,7 @@ class RunnerTest(unittest.TestCase):
             return ["window icon"]
 
         def build(cancelled):
+            linked.set()
             self.assertTrue(two_sweeps.wait(20), "no sweep ran while Cargo was building")
             self.assertTrue(checked.wait(20), "no desktop harness ran while Cargo was building")
             self.assertFalse(cancelled.is_set())
@@ -3258,6 +3552,37 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(len(report["passed"]), len(listed))
         self.assertEqual((report["passed"], report["checks"]), (report["listed"], ["window icon"]))
         self.assertEqual(report["harnesses"], [f"{pkg}/{target}" for pkg, target in gpui.WINDOWS_HARNESSES])
+
+    def test_windows_waits_for_an_early_sweep_that_outlasts_every_other_test(self):
+        slow = max(gpui.WINDOWS_BESIDE_HARNESSES_WEIGHTS, key=gpui.WINDOWS_BESIDE_HARNESSES_WEIGHTS.get)
+        started, last = threading.Event(), threading.Event()
+        streams = []
+
+        def tests(*args, **options):
+            streams.append(real_tests(*args, **options))
+            return streams[-1]
+
+        def wait(future):
+            if future in getattr(streams[0], "early", ()) and not future.done():
+                last.set()
+            return real_wait(future)
+
+        def libtest(job, **_):
+            if slow in job.names:
+                started.set()
+                self.assertTrue(last.wait(20))
+            return {job.identity(name) for name in job.names}
+
+        real_tests, real_wait = gpui.WindowsTests, gpui.wait_for_result
+        with patch.object(gpui, "WindowsTests", side_effect=tests), patch.object(gpui, "wait_for_result", side_effect=wait), \
+                patch.object(gpui, "stop_active_processes", side_effect=last.set):
+            _, report = self.stream_windows(
+                lambda _cancelled: self.assertTrue(started.wait(20)), libtest=libtest,
+                harness=lambda *a, **k: "", checks=lambda *a, **k: [],
+            )
+        self.assertTrue(last.is_set())
+        self.assertIn(f"ardia-app/ardia_app/{slow}", report["passed"])
+        self.assertEqual(report["passed"], report["listed"])
 
     def test_a_streamed_windows_failure_stops_the_build_and_prunes_nothing(self):
         for failure in ("harness", "check", "list", "sweep", "chunk"):
