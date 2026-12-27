@@ -37,6 +37,11 @@ spec.loader.exec_module(gpui)
 codes = []
 running = []
 stripped = []
+interrupted = threading.Event()
+
+
+def workers_ended():
+    return {thread.name for thread in threading.enumerate()} <= {"MainThread", "interrupt"}
 
 
 def child(*_, **__):
@@ -58,8 +63,33 @@ def beside():
 
 
 def libtests():
+    def lingering(job):
+        try:
+            return child()
+        finally:
+            time.sleep(1)
+
     job = gpui.LibtestJob("a", "b", Path("b"), Path("."), ("first",), weight=1)
-    gpui.run_libtest_jobs([job], workers=1, race_limit=1, run_job=child)
+    try:
+        gpui.run_libtest_jobs([job], workers=1, race_limit=1, run_job=lingering)
+    finally:
+        codes.append(workers_ended())
+
+
+def heartbeat():
+    def lingering(*_):
+        stripped.append(None)
+        interrupted.wait(30)
+        time.sleep(1)
+        return []
+
+    gpui.heartbeat_lines = lingering
+    try:
+        with gpui.heartbeat(interval=0.01):
+            while not stripped:
+                time.sleep(0.01)
+    finally:
+        codes.append(workers_ended())
 
 
 def pack(doctests=lambda *_, **__: (0, 0)):
@@ -157,14 +187,15 @@ def interrupt():
     running.extend(gpui.ACTIVE_PROCESSES)
     time.sleep(0.5)
     signal.raise_signal(signal.SIGINT)
+    interrupted.set()
 
 
 signal.signal(signal.SIGINT, signal.default_int_handler)
 if not sys.argv[2].startswith("failed"):
-    threading.Thread(target=interrupt, daemon=True).start()
+    threading.Thread(target=interrupt, name="interrupt", daemon=True).start()
 try:
     {
-        "lanes": lanes, "beside": beside, "libtests": libtests, "pack": pack, "stage": stage, "listing": listing, "strips": strips,
+        "lanes": lanes, "beside": beside, "libtests": libtests, "heartbeat": heartbeat, "pack": pack, "stage": stage, "listing": listing, "strips": strips,
         "failed doctests": lambda: pack(failed_doctests), "failed build": failed_build,
         "cargo": cargo, "captured": captured, "captured beside": lambda: gpui.run_lanes([], beside=captured),
         "macos listed": lambda: macos("listed"), "macos attached": lambda: macos("attached"),
@@ -8269,7 +8300,7 @@ unused = { path = "unused", optional = true }
 
 
     def test_an_interrupt_that_does_not_wake_the_main_thread_still_stops_every_wait(self):
-        cases = ("lanes", "beside", "libtests", "pack", "failed doctests", "stage", "listing", "macos listed", "macos attached", "strips",
+        cases = ("lanes", "beside", "libtests", "heartbeat", "pack", "failed doctests", "stage", "listing", "macos listed", "macos attached", "strips",
                  "failed build", "cargo", "captured", "captured beside")
         running = {
             case: subprocess.Popen(
@@ -8288,6 +8319,12 @@ unused = { path = "unused", optional = true }
             for process in running.values():
                 process.kill()
                 process.communicate()
+
+    def test_only_threads_that_never_print_run_outside_a_pool(self):
+        source = Path(gpui.__file__).read_text(encoding="utf-8")
+        self.assertEqual(re.findall(r"\bThread\(\s*(?:target=)?(\w+)", source), ["read_lines", "kill_test_tree"])
+        self.assertEqual(re.findall(r"(?<!def )\bjoin_thread\((\w+)\)", source), ["timer"])
+        self.assertEqual(re.findall(r"(\w+)\.join\((?:timeout=[^)]*)?\)", source), ["thread"])
 
     def test_a_timeout_raised_by_a_lane_is_its_failure_and_not_a_reason_to_keep_waiting(self):
         polled = threading.Event()
@@ -8339,17 +8376,19 @@ unused = { path = "unused", optional = true }
             gpui.LibtestJob("a", "b", Path("b"), Path("."), ("first",), 2.0, False),
             gpui.LibtestJob("a", "b", Path("b"), Path("."), ("second",), 1.0, False),
         ]
-        original_join = threading.Thread.join
+        wait = gpui.concurrent.futures.wait
         interrupted = [False]
 
-        def interrupting_join(thread, timeout=None):
+        def interrupting_wait(futures, timeout):
             if not interrupted[0]:
                 interrupted[0] = True
                 self.assertTrue(started.wait(timeout=5))
                 raise KeyboardInterrupt
-            return original_join(thread, timeout)
+            return wait(futures, timeout=timeout)
 
-        with patch.object(gpui, "kill_test_tree", side_effect=fake_kill),                 patch.object(threading.Thread, "join", interrupting_join),                 self.assertRaises(KeyboardInterrupt):
+        with patch.object(gpui, "kill_test_tree", side_effect=fake_kill), \
+                patch.object(gpui.concurrent.futures, "wait", interrupting_wait), \
+                self.assertRaises(KeyboardInterrupt):
             gpui.run_libtest_jobs(jobs, workers=1, race_limit=1, run_job=fake_run)
         self.assertTrue(stopped.is_set())
         self.assertEqual(ran, ["first"])
