@@ -785,10 +785,13 @@ impl Drop for ChromeSurface {
     }
 }
 
+const SETTLED_CHROME_FRAMES: u32 = 30;
+
 #[derive(Clone, Default)]
 struct ChromeSurfaces {
     shown: Rc<std::cell::RefCell<SmallVec<[ChromeSurface; 2]>>>,
     leaving: Rc<Cell<bool>>,
+    still_frames: Rc<Cell<u32>>,
 }
 
 impl ChromeSurfaces {
@@ -798,6 +801,14 @@ impl ChromeSurfaces {
 
     fn is_showing(&self) -> bool {
         !self.shown.borrow().is_empty()
+    }
+
+    fn note_frame(&self, moving: bool) {
+        self.still_frames.set(if moving {
+            0
+        } else {
+            self.still_frames.get().saturating_add(1)
+        });
     }
 
     fn leave_with_the_next_frame(&self) {
@@ -881,6 +892,9 @@ impl ChromeSurfaces {
             current.push(frame);
         }
         self.shown.replace(current);
+        if self.still_frames.get() >= SETTLED_CHROME_FRAMES {
+            self.leave_with_the_next_frame();
+        }
     }
 }
 
@@ -1826,6 +1840,8 @@ impl MetalRenderer {
             self.composited_frames += 1;
         }
         self.observe_display_time(&drawable);
+        self.chrome_surfaces
+            .note_frame(self.chrome_transaction || self.presents_with_transaction);
         if transactional {
             let frame = if chrome {
                 TransactionFrame::Chrome(images)
@@ -6313,6 +6329,72 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    #[test]
+    fn still_frames_leave_the_transaction_and_motion_enters_it_again() -> Result<()> {
+        objc2::rc::autoreleasepool(|_| -> Result<()> {
+            let mut renderer = MetalRenderer::new(Default::default(), false, false)?;
+            renderer.update_drawable_size(size(DevicePixels(32), DevicePixels(16)));
+            renderer.set_deferred_present_ready(Some(Arc::new(|| {})));
+            let submitted = renderer.set_display_time_callback(Arc::new(|_, _| {}));
+            let layer = renderer.layer().context("the Metal layer")?.retain();
+            let queue = draw_chrome(&mut renderer, &layer)?;
+            assert!(submitted.take().is_some());
+            for moves_by_transaction in [false, true, false] {
+                renderer.set_chrome_transaction(true);
+                for _ in 0..SETTLED_CHROME_FRAMES + 2 {
+                    draw_chrome(&mut renderer, &layer)?;
+                    assert!(
+                        renderer.chrome_surfaces_bound(),
+                        "motion keeps its surfaces"
+                    );
+                }
+                renderer.set_chrome_transaction(false);
+                for _ in 1..SETTLED_CHROME_FRAMES {
+                    draw_chrome(&mut renderer, &layer)?;
+                    assert!(renderer.chrome_surfaces_bound(), "a short pause keeps them");
+                }
+                renderer.set_chrome_transaction(!moves_by_transaction);
+                renderer.set_presents_with_transaction(moves_by_transaction);
+                draw_chrome(&mut renderer, &layer)?;
+                renderer.set_chrome_transaction(false);
+                renderer.set_presents_with_transaction(false);
+                for _ in 1..SETTLED_CHROME_FRAMES {
+                    draw_chrome(&mut renderer, &layer)?;
+                    assert!(
+                        renderer.chrome_surfaces_bound(),
+                        "motion restarts the count"
+                    );
+                }
+                let last = draw_chrome(&mut renderer, &layer)?;
+                assert!(!renderer.uses_chrome_surfaces());
+                assert!(layer.presentsWithTransaction());
+                assert!(
+                    !ptr::eq(&*last, &*queue),
+                    "the picture stays until the next frame"
+                );
+                assert!(submitted.take().is_none());
+
+                renderer.set_chrome_transaction(false);
+                let back = draw_chrome(&mut renderer, &layer)?;
+                assert!(
+                    ptr::eq(&*back, &*queue),
+                    "the queue returns with its next frame"
+                );
+                assert!(submitted.take().is_some());
+                renderer.set_chrome_transaction(false);
+                assert!(!renderer.presents_in_transaction());
+                assert!(!layer.presentsWithTransaction());
+                draw_chrome(&mut renderer, &layer)?;
+                assert!(renderer.take_deferred_present().is_none());
+                assert!(
+                    submitted.take().is_some(),
+                    "direct frames report display times"
+                );
+            }
+            Ok(())
+        })
     }
 
     #[test]
