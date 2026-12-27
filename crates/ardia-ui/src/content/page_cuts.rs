@@ -96,10 +96,6 @@ crate::window::forget::window_state! {
     static HOLED: HashMap<WindowId, Rc<RefCell<HoledViews>>>;
 }
 
-thread_local! {
-    static COLLECTING: RefCell<HashMap<gpui::WindowId, Rc<RefCell<HoledViews>>>> = RefCell::default();
-}
-
 pub(super) fn send(
     host: &Arc<dyn UiHost>,
     id: WindowId,
@@ -107,9 +103,8 @@ pub(super) fn send(
     holes: Vec<(TabId, PageHole)>,
     window: &Window,
 ) {
-    let collected = window.window_handle().window_id();
-    if let Some(views) = COLLECTING.with_borrow_mut(|open| open.remove(&collected)) {
-        views.borrow_mut().collecting = false;
+    if let Some(holed) = HOLED.with_borrow(|holed| holed.get(&id).cloned()) {
+        holed.borrow_mut().collecting = false;
     }
     if window.frame_on_screen().is_none() {
         host.page_slots(id, frames, holes);
@@ -159,22 +154,37 @@ pub(super) fn hold_while_closing(
 
 #[derive(Default)]
 struct HoledViews {
+    window: Option<gpui::WindowId>,
     collector: Option<EntityId>,
     collecting: bool,
     before: HashSet<EntityId>,
     now: HashSet<EntityId>,
 }
 
-pub(super) fn begin(id: &WindowId, window: &Window) {
-    let holed = HOLED.with_borrow_mut(|holed| Rc::clone(holed.entry(id.clone()).or_default()));
-    {
-        let mut views = holed.borrow_mut();
-        views.collector = Some(window.current_view());
-        views.collecting = true;
-        views.before = std::mem::take(&mut views.now);
+impl HoledViews {
+    fn begin(&mut self, collector: EntityId) -> Vec<EntityId> {
+        self.collector = Some(collector);
+        self.collecting = true;
+        let older = std::mem::replace(&mut self.before, std::mem::take(&mut self.now));
+        older.difference(&self.before).copied().collect()
     }
-    let window = window.window_handle().window_id();
-    COLLECTING.with_borrow_mut(|open| open.insert(window, holed));
+
+    fn starts_with(&mut self, view: EntityId) -> bool {
+        self.collector != Some(view) && self.now.insert(view) && !self.before.contains(&view)
+    }
+
+    fn redraws(&self, view: EntityId) -> bool {
+        self.collecting && self.before.contains(&view)
+    }
+}
+
+pub(super) fn begin(id: &WindowId, window: &mut Window) {
+    let holed = HOLED.with_borrow_mut(|holed| Rc::clone(holed.entry(id.clone()).or_default()));
+    let mut views = holed.borrow_mut();
+    views.window = Some(window.window_handle().window_id());
+    for view in views.begin(window.current_view()) {
+        window.splice_without_asking(view);
+    }
 }
 
 pub(super) fn draw_with_the_window(
@@ -185,19 +195,17 @@ pub(super) fn draw_with_the_window(
     if pane.is_some() || !parts.is_empty() {
         return;
     }
-    let (id, view) = (window.window_handle().window_id(), window.current_view());
-    let Some(holed) = COLLECTING.with_borrow(|open| open.get(&id).cloned()) else {
-        return;
-    };
-    let mut views = holed.borrow_mut();
-    if views.collector == Some(view) || !views.now.insert(view) || views.before.contains(&view) {
-        return;
-    }
-    drop(views);
-    window.splice_unless(view, move || {
-        let views = holed.borrow();
-        views.collecting && views.before.contains(&view)
+    let (id, view) = (
+        Some(window.window_handle().window_id()),
+        window.current_view(),
+    );
+    let holed = HOLED.with_borrow(|holed| {
+        let mut windows = holed.values();
+        windows.find(|views| views.borrow().window == id).cloned()
     });
+    if let Some(holed) = holed.filter(|holed| holed.borrow_mut().starts_with(view)) {
+        window.splice_unless(view, move || holed.borrow().redraws(view));
+    }
 }
 
 pub(super) fn shade_id(tab: &TabId) -> u64 {
@@ -250,6 +258,129 @@ fn closes((_, open): &CutPages, (frames, holes): &CutPages) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+    enum Shown {
+        #[default]
+        Gone,
+        Plain,
+        Holed,
+    }
+
+    type Ids = std::collections::BTreeSet<u64>;
+
+    #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+    struct Retention {
+        before: Ids,
+        now: Ids,
+        probed: Ids,
+        shown: [Shown; 2],
+        plain_for: [u8; 2],
+    }
+
+    const ROOT: u64 = 1;
+    const VIEWS: [u64; 2] = [2, 3];
+
+    fn next_frame(from: &Retention, shown: [Shown; 2], collects: bool) -> Retention {
+        let ids = |ids: &Ids| ids.iter().map(|id| EntityId::from(*id)).collect();
+        let mut views = HoledViews {
+            collector: Some(EntityId::from(ROOT)),
+            before: ids(&from.before),
+            now: ids(&from.now),
+            ..HoledViews::default()
+        };
+        let mut probed = from.probed.clone();
+        if collects {
+            for view in views.begin(EntityId::from(ROOT)) {
+                probed.remove(&view.as_u64());
+            }
+        }
+        assert!(
+            !views.starts_with(EntityId::from(ROOT)),
+            "the window itself"
+        );
+        let mut plain_for = [0; 2];
+        for (at, view) in VIEWS.into_iter().enumerate() {
+            let (was, is) = (from.shown[at], shown[at]);
+            let entity = EntityId::from(view);
+            let view = entity.as_u64();
+            let asked = probed.contains(&view) && views.redraws(entity);
+            let drawn = is != Shown::Gone && (is != was || asked);
+            if drawn && is == Shown::Holed && views.starts_with(entity) {
+                probed.insert(view);
+            }
+            if collects && is == Shown::Holed {
+                assert!(drawn, "{view} is copied without its hole: {from:?}");
+            }
+            if is != Shown::Holed {
+                plain_for[at] = (from.plain_for[at] + u8::from(collects)).min(3);
+            }
+            if from.plain_for[at] >= 2 && is == was {
+                assert!(!drawn, "{view} has no hole, so it is copied: {from:?}");
+            }
+        }
+        let plain = |ids: &HashSet<EntityId>| ids.iter().map(|id| id.as_u64()).collect::<Ids>();
+        let (before, now) = (plain(&views.before), plain(&views.now));
+        let known: Ids = before.union(&now).copied().collect();
+        assert_eq!(probed, known, "a probe lasts as long as its hole: {from:?}");
+        Retention {
+            before,
+            now,
+            probed,
+            shown,
+            plain_for,
+        }
+    }
+
+    #[test]
+    fn a_view_keeps_its_hole_and_its_probe_only_while_it_has_one_in_every_reachable_state() {
+        let looks = [Shown::Gone, Shown::Plain, Shown::Holed];
+        let mut seen = HashSet::from([Retention::default()]);
+        let mut open = vec![Retention::default()];
+        while let Some(from) = open.pop() {
+            for first in looks {
+                for second in looks {
+                    for collects in [true, false] {
+                        let next = next_frame(&from, [first, second], collects);
+                        if seen.insert(next.clone()) {
+                            open.push(next);
+                        }
+                    }
+                }
+            }
+        }
+        let forgotten = |state: &&Retention| state.plain_for == [3; 2] && !state.probed.is_empty();
+        assert_eq!(seen.iter().find(forgotten), None);
+        assert!(seen.len() > 50, "{} states", seen.len());
+    }
+
+    #[gpui::test]
+    fn answered_questions_and_closed_windows_leave_nothing_behind(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::alert::install_prompt_builder);
+        let browser = Browser::open_with(cx, |host| host.enable_page_slots());
+        browser.redraw(cx);
+        let probes = |cx: &mut gpui::TestAppContext| {
+            browser.redraw(cx);
+            browser.redraw(cx);
+            browser.update(cx, |_, window, _| window.splice_probes())
+        };
+        let quiet = probes(cx);
+        for _ in 0..3 {
+            let answer = browser.update(cx, |_, window, cx| {
+                let level = gpui::PromptLevel::Info;
+                window.prompt(level, "Close 2 tabs?", None, &["Close", "Cancel"], cx)
+            });
+            assert_eq!(probes(cx), quiet + 1, "the open question");
+            browser.keys(cx, "escape");
+            drop(answer);
+            assert_eq!(probes(cx), quiet, "it was answered");
+        }
+        let kept =
+            || crate::window::forget::kept_named(browser.window.as_str(), "page_cuts::HOLED");
+        assert_eq!(kept(), 1);
+        cx.update(|cx| crate::window::forget::forget_window(&browser.window, cx));
+        assert_eq!(kept(), 0);
+    }
 
     use crate::msg::{MenuTarget, Msg};
     use crate::tests::support::Browser;

@@ -39,7 +39,7 @@ impl PageSlots {
     pub(crate) fn collect(
         host: &Arc<dyn crate::UiHost>,
         id: &WindowId,
-        window: &Window,
+        window: &mut Window,
         cx: &mut App,
     ) -> Option<Self> {
         if !host.tracks_page_slots() {
@@ -132,6 +132,7 @@ pub fn page_shade(opacity: f32) -> impl IntoElement {
             if opacity.is_nan() || opacity <= 0.0 {
                 return;
             }
+            super::page_cuts::draw_with_the_window(window, pane, &parts);
             let window_id = window.window_handle().window_id();
             let Some(measured) = OPEN_SLOTS.with_borrow(|open| open.get(&window_id).cloned())
             else {
@@ -140,7 +141,6 @@ pub fn page_shade(opacity: f32) -> impl IntoElement {
             let mut shaded = measured.borrow_mut();
             let below = shaded.frames.len();
             shaded.shades.push((below, opacity.min(1.0)));
-            super::page_cuts::draw_with_the_window(window, pane, &parts);
             crate::window::panes::note_hole_in(pane);
             crate::window::parts::note_hole_in(&parts);
         },
@@ -198,14 +198,14 @@ fn record_drawn_hole(
     pane: Option<gpui::EntityId>,
     parts: &[gpui::EntityId],
 ) {
+    if !has_area(bounds) {
+        return;
+    }
+    super::page_cuts::draw_with_the_window(window, pane, parts);
     let window_id = window.window_handle().window_id();
     let Some(measured) = OPEN_SLOTS.with_borrow(|open| open.get(&window_id).cloned()) else {
         return;
     };
-    super::page_cuts::draw_with_the_window(window, pane, parts);
-    if !has_area(bounds) {
-        return;
-    }
     let drawn = window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal);
     let visible = drawn.bounds.intersect(&drawn.content_mask.bounds);
     let scale = window.scale_factor();
@@ -571,8 +571,8 @@ impl gpui::Element for PageHoleCover {
             open.get(&window_id)
                 .map(|measured| measured.borrow().frames.len())
         });
+        super::page_cuts::draw_with_the_window(window, self.pane, &self.parts);
         if self.below.is_some() {
-            super::page_cuts::draw_with_the_window(window, self.pane, &self.parts);
             let pane = self.pane;
             let parts = self.parts.clone();
             window.with_deferred_paint_hook(
