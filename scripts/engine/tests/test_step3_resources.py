@@ -26,7 +26,7 @@ helium = load("helium_step3_resources", series_base.BUILD / "03-helium.py")
 
 TREE = ["art/a.json", "art/a.jsonx", "art/.hidden.json", "art/deep/a.json", "art/deep/er/a.json", "art/a[1].json",
         "img/default_100_percent/common/pay_in.png", "img/default_200_percent/common/pay_in@2x.png",
-        "img/default_100_percent/common/PAY_in.png", "img/default_100_percent/other/pay_in.png",
+        "img/default_100_percent/common/PAY_other.png", "img/default_100_percent/other/pay_in.png",
         "img/default_100_percent/common/sub/pay_in.png", "img/plain.png", "chromium/art/a.json"]
 DESTINATIONS = ["art/*.json", "art/**/*.json", "art/**/a.json", "**/a.json", "art/?.json", "art/a[[]1].json",
                 "art/[ab].json", "img/default_*_percent/common/pay_*.png", "img/*/common/pay_in.png", "img/plain.png",
