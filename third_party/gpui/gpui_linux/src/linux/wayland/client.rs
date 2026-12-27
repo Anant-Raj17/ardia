@@ -944,6 +944,13 @@ impl WaylandKeymap {
         Ok(())
     }
 
+    fn held(&self) -> (Modifiers, Capslock) {
+        self.state
+            .as_ref()
+            .map(|state| (modifiers_from_xkb(state), capslock_from_xkb(state)))
+            .unwrap_or_default()
+    }
+
     fn set_modifiers(&mut self, mask: ModifierMask, repeat: &mut KeyRepeat) -> bool {
         self.mask = Some(mask);
         self.state.as_mut().is_some_and(|state| {
@@ -1921,12 +1928,7 @@ impl WaylandClientStatePtr {
     fn handle_modifiers_changed(&self) {
         let client = self.get_client();
         let mut state = client.borrow_mut();
-        let (modifiers, capslock) = state
-            .keymap
-            .state
-            .as_ref()
-            .map(|keymap| (modifiers_from_xkb(keymap), capslock_from_xkb(keymap)))
-            .unwrap_or_default();
+        let (modifiers, capslock) = state.keymap.held();
         state.modifiers = modifiers;
         state.capslock = capslock;
         let input = PlatformInput::ModifiersChanged(ModifiersChangedEvent {
@@ -5435,10 +5437,12 @@ mod tests {
             (XKB_V1, "invalid\0"),
             (XKB_V1, ""),
         ] {
+            assert!(keymap.held().0.shift);
             assert!(load(&mut keymap, format, text).is_err());
             assert!(keymap.state.is_none());
+            assert_eq!(keymap.held(), (Modifiers::none(), Capslock::default()));
             load(&mut keymap, XKB_V1, TEST_KEYMAP).expect("replacement keymap");
-            assert!(modifiers_from_xkb(keymap.state.as_ref().unwrap()).shift);
+            assert!(keymap.held().0.shift);
         }
     }
 
