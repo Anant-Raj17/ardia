@@ -413,22 +413,27 @@ test("the parts an app is checked for are the ones the build script goes on with
 });
 
 test("an app is packed with zstd where there is one, and a machine that can't read it builds again", (t) => {
-  const bin = join(scratch(t), "bin");
-  mkdirSync(bin);
+  const dir = scratch(t);
+  const [bare, zstd] = ["bare", "zstd"].map((name) => join(dir, name));
+  for (const folder of [bare, zstd]) mkdirSync(folder);
   for (const tool of "awk bash cat chmod cp cut date dirname env git grep head kill ln mkdir mktemp mv node perl ps python3 readlink rm sed seq sh sleep sort tail tar touch tr uname wc".split(" ")) {
-    symlinkSync(execFileSync("bash", ["-c", `type -P ${tool}`], { encoding: "utf8" }).trim(), join(bin, tool));
+    symlinkSync(execFileSync("bash", ["-c", `type -P ${tool}`], { encoding: "utf8" }).trim(), join(bare, tool));
   }
-  assert.equal(answer("print(json.dumps(film.APP.file))", { env: { PATH: bin } }), "Ardia.app.tar", "this folder has no zstd");
-  if (FILE === "Ardia.app.tar") return t.skip("needs zstd");
+  writeFileSync(join(zstd, "zstd"), `#!/bin/sh\ncase " $* " in *" -d "*) exec tail -c +5 ;; esac\nprintf '\\050\\265\\057\\375'\nexec cat\n`, { mode: 0o755 });
+  const [without, having] = [{ PATH: bare }, { PATH: `${zstd}:${bare}` }];
+  const file = (env) => answer("print(json.dumps(film.APP.file))", { env });
+  assert.deepEqual([file(without), file(having)], ["Ardia.app.tar", "Ardia.app.tar.zst"]);
   const films = lab(t);
-  assert.match(films.before().stdout, /before: built and kept/);
+  const before = (runner, env) => {
+    const ran = films.before({ runner, env });
+    assert.equal(ran.status, 0, ran.stderr);
+    assert.equal(films.app(), "base");
+    return ran.stdout;
+  };
+  assert.match(before("first", having), /before: built and kept/);
   const folder = join(films.dir, "first/film-macos-app", films.name);
-  assert.deepEqual([...readFileSync(join(folder, FILE)).subarray(0, 4)], [0x28, 0xb5, 0x2f, 0xfd], "zstd's own first bytes");
+  assert.deepEqual([...readFileSync(join(folder, file(having))).subarray(0, 4)], [0x28, 0xb5, 0x2f, 0xfd], "zstd's own first bytes");
   cpSync(folder, join(films.dir, "downloads/9", films.name), { recursive: true });
-  const without = films.before({ runner: "no-zstd", env: { PATH: bin } });
-  assert.match(without.stdout, /before: built and kept/, without.stderr);
-  assert.equal(films.app(), "base");
-  const reused = films.before({ runner: "with-zstd" });
-  assert.match(reused.stdout, /before: reused/, reused.stderr);
-  assert.equal(films.app(), "base");
+  assert.match(before("without", without), /before: built and kept/);
+  assert.match(before("having", having), /before: reused/);
 });
