@@ -4,7 +4,7 @@ pub use crate::platform::browser_settings::{
 use crate::system_probe::LoginItem;
 
 pub fn settings_can_change_system() -> bool {
-    true
+    false
 }
 
 pub fn login_item_supported() -> bool {

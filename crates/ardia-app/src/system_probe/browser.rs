@@ -26,29 +26,27 @@ pub fn make_default_browser(done: impl FnOnce() + Send + 'static) {
     }
 }
 
+#[cfg(test)]
+const BROWSER_SETTINGS_CASE: &str = "ARDIA_TEST_BROWSER_SETTINGS_CASE";
+
 #[test]
 fn settings_is_offered_the_default_browser_and_login_item_on_linux_and_windows() {
     use crate::system_probe::*;
 
-    assert_eq!(
-        settings_can_change_system(),
-        login_item_supported() && !is_login_item_isolated(),
-        "the row is offered only where its button works"
-    );
+    if std::env::var_os(BROWSER_SETTINGS_CASE).is_none() {
+        return check_browser_settings(None);
+    }
+    let offered = login_item_supported() && !is_login_item_isolated();
+    assert_eq!(settings_can_change_system(), offered);
     let is_default = reprobe_default_browser();
     let probed = reprobe_login_item();
     assert!(default_browser_probed());
     assert!(login_item_probed());
-    assert_eq!(
-        cached_default_browser(|| {}),
-        settings_can_change_system().then_some(is_default)
-    );
+    let expected = offered.then_some(is_default);
+    assert_eq!(cached_default_browser(|| {}), expected);
     let (heard, answers) = std::sync::mpsc::channel();
     prewarm_default_browser_then(move |answer| heard.send(answer).unwrap());
-    assert_eq!(
-        answers.recv().ok(),
-        settings_can_change_system().then_some(is_default)
-    );
+    assert_eq!(answers.recv().ok(), expected);
     if login_item_supported() {
         assert_eq!(cached_login_item(|| {}), Some(probed));
     } else {
@@ -57,24 +55,31 @@ fn settings_is_offered_the_default_browser_and_login_item_on_linux_and_windows()
 }
 
 #[cfg(test)]
-pub(crate) fn assert_default_browser_is_left_out_with(name: &str, value: &str) {
+pub(crate) fn check_browser_settings(case: Option<(&str, &str)>) {
     let inside = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
             "platform::browser_settings::settings_is_offered_the_default_browser_and_login_item_on_linux_and_windows",
         ])
-        .env(name, value)
+        .env_remove(ardia_state::persistence::DATA_DIR_ENV)
+        .env_remove("FLATPAK_ID")
+        .env(BROWSER_SETTINGS_CASE, "1")
+        .envs(case)
         .output()
         .unwrap();
     let said = String::from_utf8_lossy(&inside.stdout);
-    assert!(inside.status.success(), "{said}");
+    assert!(
+        inside.status.success(),
+        "{said}{}",
+        String::from_utf8_lossy(&inside.stderr)
+    );
     assert!(said.contains("1 passed"), "{said}");
 }
 
 #[test]
 fn a_scratch_instance_neither_offers_nor_counts_the_default_browser() {
-    assert_default_browser_is_left_out_with(
+    check_browser_settings(Some((
         ardia_state::persistence::DATA_DIR_ENV,
         "a-scratch-data-dir",
-    );
+    )));
 }
