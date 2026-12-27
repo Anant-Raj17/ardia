@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { endGroup } from "../lib/end-group.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const script = join(here, "fetch-ci-engine.sh");
@@ -334,7 +335,7 @@ function folder(t) {
 }
 
 function stopAfter(t, started) {
-  t.after(() => { try { process.kill(-started.child.pid, "SIGKILL"); } catch (error) { assert.equal(error.code, "ESRCH"); } });
+  t.after(() => endGroup(started.child));
   return started;
 }
 

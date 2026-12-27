@@ -1622,7 +1622,7 @@ def kill_test_tree(process):
     else:
         try:
             os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):
             pass
     process.wait(timeout=10)
 

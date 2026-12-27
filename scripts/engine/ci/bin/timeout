@@ -25,7 +25,7 @@ def forward(sig, frame=None):
         signal.setitimer(signal.ITIMER_REAL, max(args.k, 1e-6))
     try:
         os.killpg(child.pid, sig)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
         pass
 
 

@@ -47,3 +47,16 @@ test("script tests and their fixtures never delete a folder with retries", () =>
   const retries = new RegExp(["max", "Retries: "].join(""));
   assert.deepEqual(files.filter((file) => retries.test(readFileSync(join(repo, file), "utf8"))), []);
 });
+
+test("a script that signals a process group expects EPERM too, macOS's answer when only zombies are left", () => {
+  const files = execFileSync("git", ["-C", repo, "ls-files", "-z", "scripts"], { encoding: "utf8", maxBuffer: 1 << 26 }).split("\0").filter((file) => file && file !== "scripts/lib/end-group.test.mjs" && !file.startsWith("scripts/linux/") && existsSync(join(repo, file)));
+  const node = /process\.kill\(-[^\n]*\s*\}\s*catch \(\w+\) \{(?![^}]*EPERM)[^}]*ESRCH/;
+  const python = /(?:suppress\(ProcessLookupError\):\s*os\.killpg\(|os\.killpg\([^\n]*\n\s*except ProcessLookupError:)/;
+  assert.match('try { process.kill(-pid, "SIGKILL"); } catch (error) { if (error.code !== "ESRCH") throw error; }', node);
+  assert.match("try:\n    os.killpg(pid, 9)\nexcept ProcessLookupError:\n    pass", python);
+  const missing = files.filter((file) => /\.(?:mjs|js|py|sh)$|\/[^./]+$/.test(file)).filter((file) => {
+    const text = readFileSync(join(repo, file), "utf8");
+    return node.test(text) || python.test(text);
+  });
+  assert.deepEqual(missing, [], "use killGroup or endGroup from scripts/lib/end-group.mjs, or catch PermissionError as well");
+});
