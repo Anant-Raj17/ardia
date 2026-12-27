@@ -115,6 +115,10 @@ fn windows_passwords_and_cookies_open_with_the_key_windows_protects() {
             let browser = browsers.iter().find(|b| b.id == id).expect(id);
             let plan = plan_for(browser, &["passwords", "cookies"]);
             let read = crate::import_run::read_plan(&plan, None, &AtomicBool::new(false)).unwrap();
+            if !keyed {
+                assert!(matches!(read[0].passwords, Some(Err(_))), "{id}");
+                assert!(matches!(read[0].cookies, Some(Err(_))), "{id}");
+            }
             let passwords: Vec<_> = read[0]
                 .passwords
                 .iter()
