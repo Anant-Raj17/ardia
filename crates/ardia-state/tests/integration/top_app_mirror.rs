@@ -2626,3 +2626,67 @@ fn of_several_moved_top_apps_only_those_that_come_along_are_woken() {
         assert_eq!(m.open_pages(), before + woken, "{case}: loads");
     }
 }
+
+fn saved_before(s: &mut Shared, tab: &TabId) {
+    let page = &mut Arc::make_mut(Arc::make_mut(&mut s.w.state.tabs).get_mut(tab).unwrap()).page;
+    page.wake = Some(ardia_state::model::restore_id(&TabId::new("tab-before")));
+}
+
+#[test]
+fn a_sleeping_top_app_from_a_reopened_window_moves_with_its_saved_history() {
+    for work_keeps in ["a row", "a Top App"] {
+        for sleep in ["asleep", "restarted"] {
+            let mut m = Moving::new(work_keeps, LETTER, sleep);
+            saved_before(&mut m.s, &m.mail);
+            m.move_to_work(false);
+            let front = &m.s.w.state.tabs[&m.s.w.active(&m.s.window)];
+            assert_eq!((&front.profile_id, front.url.as_str()), (&m.s.work, LETTER));
+            let saved = front.page.pending_restore();
+            assert_eq!(
+                saved,
+                Some("tab-before"),
+                "Work keeps {work_keeps}, {sleep}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_moved_sleeping_tab_keeps_its_saved_history_only_with_the_same_data() {
+    let mut s = Shared::new(false, 1);
+    let own_data = s.w.create_profile("Own data");
+    let (home, window) = (s.home.clone(), s.window.clone());
+    let front = s.w.active(&window);
+    for (profile, saved) in [(s.work.clone(), Some("tab-before")), (own_data, None)] {
+        for way in ["in front", "in the background", "dragged"] {
+            let tab = s.w.tab_in(&window, &home, "https://plain.example/page");
+            s.w.act(Action::ActivateTab { tab: front.clone() });
+            s.w.act(Action::SleepTabs {
+                tabs: vec![tab.clone()],
+            });
+            saved_before(&mut s, &tab);
+            let (tabs, before, profile) = (vec![tab.clone()], None, profile.clone());
+            s.w.act(if way == "dragged" {
+                let lane = ProfileLane::List(None);
+                Action::DropTabsInProfile {
+                    tabs,
+                    profile: profile.clone(),
+                    before,
+                    lane,
+                }
+            } else {
+                let background = way == "in the background";
+                Action::MoveTabsToProfile {
+                    tabs,
+                    profile: profile.clone(),
+                    before,
+                    background,
+                }
+            });
+            check_invariants(&s.w.state);
+            let moved = &s.w.state.tabs[&tab];
+            assert_eq!(moved.profile_id, profile, "{way}");
+            assert_eq!(moved.page.pending_restore(), saved, "{way}, to {profile}");
+        }
+    }
+}
