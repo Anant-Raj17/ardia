@@ -156,9 +156,12 @@ fn main() {
             let holder = app.keyWindow().expect("an app in front has a key window");
             assert!(
                 std::ptr::eq(&*holder, &**question),
-                "the question has the keyboard"
+                "macOS says another window has the keyboard"
             );
-            assert!(!native.isKeyWindow(), "the window has no keyboard");
+            assert!(
+                !native.isKeyWindow(),
+                "macOS says the window behind the question has the keyboard"
+            );
             confirmed += 1;
         }
         assert_eq!(
