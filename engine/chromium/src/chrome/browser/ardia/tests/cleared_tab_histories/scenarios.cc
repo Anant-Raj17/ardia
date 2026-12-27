@@ -220,7 +220,7 @@ void AnUnfinishedClearNeverMakesAnOldMarkerCountAgain() {
 
 void AnEarlyQuestionOnlyGetsAFinishedClear() {
   const std::pair<std::string, bool> notes[] = {
-      {"", true}, {"same", true}, {"same\n=same", true}, {"other", false}, {"other\n=same", false}, {"other\n=earlier", true}, {"other\n=", true}};
+      {"", true}, {"same", true}, {"same\n", true}, {"same\n=same", true}, {"other", false}, {"other\n", true}, {"other\n=same", false}, {"other\n=earlier", true}, {"other\n=", true}};
   for (const auto& [note, counts] : notes) {
     World world;
     base::g_disk.files = {{kMarker, "same"}, {kFirst, "same|0"}};
@@ -279,13 +279,15 @@ void TheMarkerAloneKeepsNewListsAndRemembersTheOldFiles() {
 }
 
 void ALostMarkerNeverMakesOldFilesCount() {
-  World world;
-  base::g_disk.files = {{kNote, "cleared\n=before"}, {kFirst, "|0"}};
-  world.StopArdia();
-  assert(!world.Asked());
-  world.Restart();
-  Finish();
-  assert(world.Generation() && !world.Generation()->empty() && base::g_disk.files.size() == 1);
+  for (const std::string& note : {"cleared\n=before", "cleared\n"}) {
+    World world;
+    base::g_disk.files = {{kNote, note}, {kFirst, "|0"}};
+    world.StopArdia();
+    assert(!world.Asked());
+    world.Restart();
+    Finish();
+    assert(world.Generation() && !world.Generation()->empty() && base::g_disk.files.size() == 1);
+  }
 }
 
 void NothingIsSavedThatTheNextStartWouldClear() {
@@ -315,34 +317,67 @@ void NothingIsSavedThatTheNextStartWouldClear() {
 
 void AnOlderEnginesClearIsNotClearedAgain() {
   for (const std::string& before : {"", "before"}) {
-    for (bool cleared_there : {true, false}) {
-      World world;
-      if (!before.empty()) {
-        base::g_disk.files[kMarker] = before;
+    for (bool marker_written : {true, false}) {
+      for (bool cleared_there : {true, false}) {
+        World world;
+        if (!before.empty()) {
+          base::g_disk.files[kMarker] = before;
+          world.Restart();
+          Finish();
+        }
+        world.Save();
+        Finish();
+        base::g_disk.stuck = {kFirst};
+        if (!marker_written) {
+          base::g_disk.stuck.insert(kMarker);
+        }
+        world.Clear();
+        Finish();
+        assert(world.Generation().has_value() == marker_written && !world.OnDisk(kNote).empty());
+        const std::string there = cleared_there ? "older" : marker_written ? *world.Generation() : before;
+        world.StopArdia();
+        base::g_disk.stuck.clear();
+        const std::string saved = there + "|" + std::to_string(++world.clock);
+        if (cleared_there) {
+          base::g_disk.files[kMarker] = there;
+        }
+        base::g_disk.files[kSecond] = saved;
+        const bool valid = cleared_there || marker_written;
+        if (valid) {
+          world.kept[kSecond] = saved;
+        }
         world.Restart();
         Finish();
+        assert(world.Generation() && (world.Generation() == there) == valid);
+        assert(base::g_disk.files.contains(kSecond) == valid);
+        world.CheckAllGone("back from an older engine");
       }
-      world.Save();
-      Finish();
-      base::g_disk.stuck = {kFirst, kMarker};
-      world.Clear();
-      Finish();
-      assert(!world.Generation() && !world.OnDisk(kNote).empty());
-      world.StopArdia();
-      base::g_disk.stuck.clear();
-      const std::string there = cleared_there ? "older" : before;
-      const std::string saved = there + "|" + std::to_string(++world.clock);
-      if (cleared_there) {
-        base::g_disk.files[kMarker] = there;
-        world.kept[kSecond] = saved;
-      }
-      base::g_disk.files[kSecond] = saved;
-      world.Restart();
-      Finish();
-      assert(world.Generation() && (world.Generation() == "older") == cleared_there);
-      assert(base::g_disk.files.contains(kSecond) == cleared_there);
-      world.CheckAllGone("back from an older engine");
     }
+  }
+}
+
+void TheEngineBeforeThisNoteKeepsNewLists() {
+  const auto finished_there = [] {
+    const std::string note = base::TrimWhitespaceASCII(World::OnDisk(kNote), base::TRIM_ALL);
+    return note.empty() || note == base::TrimWhitespaceASCII(World::OnDisk(kMarker), base::TRIM_ALL);
+  };
+  for (const std::string& first_stuck : {kFirst, kMarker, kNote}) {
+    World world;
+    base::g_disk.files[kMarker] = "before";
+    world.Restart();
+    Finish();
+    world.Save();
+    Finish();
+    base::g_disk.stuck = {kFirst, first_stuck};
+    world.Clear();
+    Finish();
+    assert(finished_there() == (first_stuck != kMarker));
+    base::g_disk.stuck = {kFirst};
+    world.Retry();
+    Finish();
+    world.Save();
+    Finish();
+    assert(world.kept.contains(kSecond) && world.OldFileLeft() && !world.OnDisk(kNote).empty() && finished_there());
   }
 }
 
@@ -419,6 +454,7 @@ int main() {
   ALostMarkerNeverMakesOldFilesCount();
   NothingIsSavedThatTheNextStartWouldClear();
   AnOlderEnginesClearIsNotClearedAgain();
+  TheEngineBeforeThisNoteKeepsNewLists();
   AProfileThatCanNotBeLookedAtIsNotTakenForDeleted();
   ItWaitsLongerEachTimeAndANewerClearTakesOver();
   ADeletedProfileIsNotBroughtBack();

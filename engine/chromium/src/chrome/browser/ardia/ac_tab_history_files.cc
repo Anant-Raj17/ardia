@@ -53,11 +53,13 @@ KnownTabHistory* LatestTabHistory(const base::FilePath& dir,
 struct SavedClear {
   bool counts() const {
     return note.empty() || note == marker ||
-           (replaced && !marker.empty() && *replaced != marker);
+           (!marker.empty() &&
+            (written || (replaced && *replaced != marker)));
   }
   std::string marker;
   bool leftovers = false;
   std::string note;
+  bool written = false;
   std::optional<std::string> replaced;
 };
 
@@ -93,7 +95,9 @@ std::optional<SavedClear> ReadSavedClear(TabHistoryPaths paths) {
   saved.leftovers = saved.marker != *marker;
   const size_t line = note->find("\n=");
   saved.note = Trimmed(note->substr(0, line));
-  if (line != std::string::npos) {
+  if (line == std::string::npos) {
+    saved.written = saved.note != *note;
+  } else {
     saved.replaced = Trimmed(note->substr(line + 2));
   }
   return saved;
@@ -139,6 +143,9 @@ ClearProgress ClearTabHistoryFiles(TabHistoryPaths paths,
     ReplaceTabHistoryFile(paths.marker, clear.generation + "\n");
     const std::optional<SavedClear> saved = ReadSavedClear(paths);
     marked = saved && saved->counts() && saved->marker == clear.generation;
+  }
+  if (marked) {
+    ReplaceTabHistoryFile(paths.note, clear.generation + "\n");
   }
   bool deleted = true;
   base::FileEnumerator files(paths.files, false, base::FileEnumerator::FILES,
