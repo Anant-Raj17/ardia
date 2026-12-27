@@ -56,11 +56,12 @@ impl Prompt {
     where
         F: FnOnce(&dyn Fn() -> bool) -> bool,
     {
+        let mut started = false;
         loop {
             let DefaultRequest::Started(confirm) = request() else {
-                probe();
-                return false;
+                return probe() == Some(true) && started;
             };
+            started = true;
             opened();
             let Some(confirm) = confirm else {
                 return probe() == Some(true);
@@ -412,5 +413,39 @@ fn only_a_successful_synchronous_request_counts_as_opened() {
             assert_eq!(opened, usize::from(started));
             assert_eq!(accepted, started && is_default);
         }
+    }
+}
+
+#[test]
+fn a_failed_retry_still_checks_the_first_chooser_for_acceptance() {
+    for status in [Some(false), Some(true), None] {
+        let state = Arc::new(Mutex::new(State::Idle));
+        let mut prompt = Prompt::request(&state).unwrap();
+        let attempts = std::cell::Cell::new(0);
+        let mut opened = 0;
+        let accepted = prompt.choose(
+            || {
+                attempts.set(attempts.get() + 1);
+                if attempts.get() == 1 {
+                    DefaultRequest::Started(Some(|_: &dyn Fn() -> bool| {
+                        assert!(Prompt::request(&state).is_none());
+                        false
+                    }))
+                } else {
+                    DefaultRequest::Failed
+                }
+            },
+            || opened += 1,
+            || {
+                if attempts.get() == 1 {
+                    Some(false)
+                } else {
+                    status
+                }
+            },
+        );
+        assert_eq!(attempts.get(), 2);
+        assert_eq!(opened, 1);
+        assert_eq!(accepted, status == Some(true));
     }
 }
