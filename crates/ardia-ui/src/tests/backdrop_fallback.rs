@@ -746,9 +746,10 @@ fn the_floating_sidebar_paints_the_theme_gradient_and_grain_without_native_mater
                 "the {appearance} grain shows at {opacity}, not {}",
                 tile.opacity
             );
+            let half = key.side as f32 / 2.0;
             assert!(
-                tile.bounds.size.width.0 >= (key.side as f32) / 2.0 - 0.5
-                    && tile.bounds.size.height.0 >= (key.side as f32) / 2.0 - 0.5,
+                tile.bounds.size.width.0 >= half.min(scene.panel.size.width.0) - 0.5
+                    && tile.bounds.size.height.0 >= half.min(scene.panel.size.height.0) - 0.5,
                 "no {appearance} grain sliver is narrower than half a tile, so the corners stay round: {:?}",
                 tile.bounds
             );

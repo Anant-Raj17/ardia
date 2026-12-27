@@ -1,7 +1,7 @@
 use crate::profile_theme::ThemeTexture;
 use std::sync::OnceLock;
 
-pub const TILE_SIDE: usize = 128;
+pub const TILE_SIDE: usize = 1024;
 pub const THEME_TILE_POINTS: f32 = (TILE_SIDE / 2) as f32;
 pub const FILM_TILE_POINTS: f32 = TILE_SIDE as f32;
 const SEED: u32 = 0x9E37_79B9;
@@ -323,16 +323,57 @@ mod tests {
     }
 
     #[test]
-    fn theme_textures_match_the_swift_grain_layer_bytes() {
+    fn every_tile_matches_the_native_macos_grain_bytes() {
         let expected = [
-            (GrainTexture::Grain, 0xdc94_3905_589e_af3d),
-            (GrainTexture::Sand, 0x3d97_d8ac_4a24_fdd9),
-            (GrainTexture::Denim, 0xccf9_2f28_21ea_abb6),
-            (GrainTexture::Tweed, 0xd716_9350_ff1b_fcc1),
-            (GrainTexture::Film, 0xdaff_7f3d_b39d_5c08),
+            (GrainTexture::Grain, 0x98af_7f50_a711_c349),
+            (GrainTexture::Sand, 0x0348_e098_a00a_04d5),
+            (GrainTexture::Denim, 0x12e6_4ac4_90e2_ea1c),
+            (GrainTexture::Tweed, 0xf5e1_0a00_ea43_f0f3),
+            (GrainTexture::Film, 0x6105_3acc_0689_ec5e),
         ];
         for (texture, sum) in expected {
             assert_eq!(GrainTile::get(texture).checksum(), sum, "{texture:?}");
+        }
+    }
+
+    #[test]
+    fn the_large_tile_keeps_the_brightness_contrast_and_dark_pivot_of_the_128_texel_tile() {
+        let shipped = [
+            (GrainTexture::Grain, 17.557, 16.135, 5),
+            (GrainTexture::Sand, 87.228, 54.947, 33),
+            (GrainTexture::Denim, 39.901, 14.496, 22),
+            (GrainTexture::Tweed, 74.915, 13.457, 66),
+            (GrainTexture::Film, 128.455, 73.558, 42),
+        ];
+        for (texture, mean, deviation, pivot) in shipped {
+            let tile = GrainTile::get(texture);
+            let count = tile.alpha.len() as f64;
+            let average = tile.alpha.iter().map(|&a| f64::from(a)).sum::<f64>() / count;
+            let spread = (tile
+                .alpha
+                .iter()
+                .map(|&a| (f64::from(a) - average).powi(2))
+                .sum::<f64>()
+                / count)
+                .sqrt();
+            assert!(
+                (average / mean - 1.0).abs() < 0.01,
+                "{texture:?} brightness moved from {mean} to {average}"
+            );
+            assert!(
+                (spread / deviation - 1.0).abs() < 0.01,
+                "{texture:?} contrast moved from {deviation} to {spread}"
+            );
+            assert_eq!(tile.dark_pivot(), pivot, "{texture:?}");
+            assert_eq!(
+                tile.side as f32 / tile.points(),
+                if texture == GrainTexture::Film {
+                    1.0
+                } else {
+                    2.0
+                },
+                "{texture:?} keeps its texels per point"
+            );
         }
     }
 
