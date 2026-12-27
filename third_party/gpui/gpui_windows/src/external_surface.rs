@@ -52,7 +52,7 @@ pub(crate) struct CompositionHost {
     device: IDCompositionDevice,
     _target: IDCompositionTarget,
     visual: IDCompositionVisual,
-    window: HostWindow,
+    _window: HostWindow,
     view: NonNull<c_void>,
 }
 
@@ -70,7 +70,7 @@ impl CompositionHost {
                 device,
                 _target: target,
                 visual,
-                window,
+                _window: window,
                 view,
             })
         }
@@ -141,7 +141,7 @@ mod tests {
         let shared = || unsafe { DCompositionCreateSurfaceHandle(access, None) }.unwrap();
         let [old, new] = [shared(), shared()];
         let host = Rc::new(CompositionHost::new().unwrap());
-        let window = host.window.0;
+        let window = HWND(host.native_view().as_ptr());
         let mut slot = ExternalSurfaceSlot::new(host.clone());
         let mut present = |frame: ExternalSurfaceFrame| unsafe { slot.present(&frame) };
 
