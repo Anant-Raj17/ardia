@@ -686,7 +686,7 @@ class MainParts : public ChromeBrowserMainExtraParts {
     ardia::InstallCliNetworkRing();
     WatchEngineEvents();
     if (ardia::StartIpcHost(base::BindOnce(&QuitApp))) {
-      MarkStartSettled();
+      MarkStartSettledOnWorker();
       return;
     }
     if (!StartApp()) {

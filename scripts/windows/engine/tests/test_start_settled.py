@@ -26,6 +26,13 @@ class StartSettledTests(unittest.TestCase):
         refuse = function(read('webui/webui_shell.cc'), 'void RefuseMissingBundle()')
         self.assertLess(refuse.index(WAITS), refuse.index('QuitApp()'))
 
+    def test_every_caller_says_whether_it_waits(self):
+        names = {name for path in WIN.rglob('*') if path.suffix in ('.cc', '.h')
+                 for name in re.findall(r'\bMarkStartSettled\w*', path.read_text())}
+        self.assertEqual(names, {'MarkStartSettledBeforeQuit', 'MarkStartSettledOnWorker'})
+        serve = function(read('main.cc'), '    if (ardia::StartIpcHost(').split('return;')[0]
+        self.assertIn('MarkStartSettledOnWorker();', serve)
+
     def test_the_main_thread_has_to_live_for_15_seconds_and_a_worker_writes(self):
         self.assertRegex(read('main.cc'), re.compile(
             r'base::SequencedTaskRunner::GetCurrentDefault\(\)->PostDelayedTask\(\s*FROM_HERE, '
