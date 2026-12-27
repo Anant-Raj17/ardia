@@ -16,10 +16,16 @@ pub(super) struct StreamWatch {
 }
 
 pub(super) fn stream_mode(roots: &[Root], stream: &Path) -> WatchMode {
-    if roots
-        .iter()
-        .any(|root| root.real == root.stream && stream.starts_with(&root.real))
-    {
+    let named = |path: &Path| {
+        roots
+            .iter()
+            .any(|root| root.name_only && root.watched == path)
+    };
+    if roots.iter().any(|root| {
+        root.real == root.stream
+            && stream.starts_with(&root.real)
+            && !(named(&root.watched) && root.real.is_dir())
+    }) {
         WatchMode::Recursive
     } else {
         WatchMode::NonRecursive

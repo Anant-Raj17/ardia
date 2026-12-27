@@ -477,3 +477,23 @@ fn nested_missing_target_ignores_sibling_subdirs_and_delivers_after_step_down() 
         "manifest write inside stepped-down target",
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn a_file_watched_by_name_is_never_watched_as_a_whole_folder() {
+    let (dir, _) = tmp_sub("store/large/tree");
+    let root = dir.path().canonicalize().unwrap();
+    let file = root.join("hooks.json");
+    fs::write(&file, "{}").unwrap();
+    let roots = Root::list(vec![file.to_str().unwrap().to_owned()], vec![file.clone()]);
+    assert_eq!(streams::stream_mode(&roots, &file), WatchMode::Recursive);
+    fs::remove_file(&file).unwrap();
+    std::os::unix::fs::symlink(root.join("store"), &file).unwrap();
+    let roots: Vec<_> = roots.iter().map(Root::again).collect();
+    assert_eq!(roots[0].stream, root.join("store"));
+    for watch in streams::watches(&roots) {
+        assert_eq!(watch.mode, WatchMode::NonRecursive, "{watch:?}");
+    }
+    let alone = streams::watches(&roots[..1]);
+    assert_eq!(alone[0].mode, WatchMode::Recursive);
+}

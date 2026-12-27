@@ -60,8 +60,13 @@ fn links_and_end(path: &Path) -> Vec<PathBuf> {
 }
 
 fn is_open_file(path: &Path) -> bool {
+    use crate::fs_modes::OpenFlags;
     std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
-        && std::fs::File::open(path).is_ok()
+        && std::fs::OpenOptions::new()
+            .read(true)
+            .open_flags(crate::fs_modes::NO_WAIT)
+            .open(path)
+            .is_ok()
 }
 
 impl ConfigTheme {

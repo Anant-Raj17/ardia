@@ -214,14 +214,12 @@ fn save_every_way(setup: &str) {
     theme.watch();
     let seen = |what: &str, save: &dyn Fn(&str)| {
         let mut before = told.load(Ordering::SeqCst);
-        loop {
+        let quiet = (0..200).any(|_| {
             std::thread::sleep(Duration::from_millis(300));
-            let now = told.load(Ordering::SeqCst);
-            if now == before {
-                break;
-            }
-            before = now;
-        }
+            let last = std::mem::replace(&mut before, told.load(Ordering::SeqCst));
+            last == before
+        });
+        assert!(quiet, "{setup}: still told before {what}");
         crate::folder_watch::write_until_seen(
             |touch| save(&format!("{{\"touch\":{touch}}}")),
             || told.load(Ordering::SeqCst) > before,
