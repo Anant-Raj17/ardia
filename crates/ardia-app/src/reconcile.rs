@@ -2883,7 +2883,7 @@ impl AppCoordinator {
         &self,
         state: &BrowserState,
         engine: &Arc<dyn BrowserEngine>,
-        only_shown: bool,
+        swiping: bool,
     ) {
         let shown: HashSet<TabId> = self
             .bridge
@@ -2898,7 +2898,6 @@ impl AppCoordinator {
             bridge
                 .tabs
                 .iter()
-                .filter(|(tab, _)| !only_shown || shown.contains(*tab))
                 .map(|(tab, engine_tab)| {
                     (
                         tab.clone(),
@@ -2915,6 +2914,19 @@ impl AppCoordinator {
                 continue;
             };
             let mut next = applied;
+            if let Some(muted) = applied
+                .muted
+                .to_send(ardia_state::mute::silenced(state, listed))
+                && engine.set_muted(engine_tab, muted).is_ok()
+            {
+                next.muted.sent(muted);
+            }
+            if swiping && !shown.contains(&tab) {
+                if next != applied {
+                    self.bridge.lock().runtime_mut(&tab).engine.applied = Some(next);
+                }
+                continue;
+            }
             if self.backend() == EngineBackend::Mac {
                 let color = *backgrounds
                     .entry(&listed.window_id)
@@ -2924,13 +2936,6 @@ impl AppCoordinator {
                 {
                     next.contents_background = Some(color);
                 }
-            }
-            if let Some(muted) = applied
-                .muted
-                .to_send(ardia_state::mute::silenced(state, listed))
-                && engine.set_muted(engine_tab, muted).is_ok()
-            {
-                next.muted.sent(muted);
             }
             if let Some(zoom) = ardia_state::zoom::to_send(listed.zoom, applied.zoom)
                 && engine.set_zoom(engine_tab, zoom).is_ok()

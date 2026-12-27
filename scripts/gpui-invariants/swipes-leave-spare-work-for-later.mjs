@@ -18,8 +18,10 @@ test("a moving window never draws over a finished frame that is about to show (#
 });
 
 test("code that only watches frames is never named as what asked for one (#18053)", () => {
-  for (const [path, name] of [["window/drawn_pages.rs", "check"], ["press_telemetry.rs", "profile_switched"]]) {
-    const body = bodyOf(`${ui}/${path}`, name);
+  for (const [path, signature] of [["window/drawn_pages.rs", "fn check("], ["press_telemetry.rs", "pub fn profile_switched(browser: &BrowserWindow,"]]) {
+    const code = production(read(`${ui}/${path}`));
+    assert.equal(code.split(signature).length, 2, `${path} has one ${signature}`);
+    const body = functionBody(code.slice(code.indexOf(signature)), /fn (\w+)/.exec(signature)[1]);
     assert.match(body, /\.watch_next_frame\(/);
     assert.doesNotMatch(body, /\.on_next_frame\(/, `${path}: on_next_frame names its caller in slow-frame reports and hides the real cause`);
   }
@@ -29,6 +31,10 @@ test("a swipe's switch shows the profile at once and only unseen work waits (#18
   const dispatch = bodyOf(`${app}/coordinator/dispatch.rs`, "dispatch_action");
   assert.match(dispatch, /Some\(window\) => self\.reconcile_for_swipe\(window\),\s*None => self\.reconcile\(\)/);
   assert.match(bodyOf(`${app}/reconcile.rs`, "reconcile"), /self\.release_swipe_tail\(\)/, "any other action finishes what a swipe left");
+  const settings = bodyOf(`${app}/reconcile.rs`, "apply_tab_settings");
+  const [heard, waits] = settings.split(/if swiping && !shown\.contains\(&tab\) \{/);
+  assert.match(heard, /engine\.set_muted\(/, "a hidden tab can still be heard, so its mute can't wait");
+  assert.ok(waits, "hidden tabs skip the settings nobody can see or hear");
   const reconcile = bodyOf(`${app}/reconcile.rs`, "reconcile_in");
   const [seen, unseen] = reconcile.split(/if !swiping \{/);
   for (const step of ["show_window_tabs", "apply_pages_peeking_other_sites", "tell_open_pages_link_keys"]) assert.ok(seen.includes(`self.${step}(`), step);

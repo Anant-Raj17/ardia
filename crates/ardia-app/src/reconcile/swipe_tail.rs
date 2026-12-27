@@ -122,7 +122,7 @@ impl AppCoordinator {
 #[cfg(test)]
 mod tests {
     use ardia_engine::mock::MockCall;
-    use ardia_engine::{EngineTabId, TabCommand};
+    use ardia_engine::{EngineEvent, EngineTabId, TabCommand};
     use ardia_state::actions::NewTab;
     use ardia_state::{ProfileId, TabId};
     use ardia_ui::sidebar::pager::{Phase, with_pager};
@@ -218,9 +218,9 @@ mod tests {
             world.pump();
             for tab in [&world.hidden[0], &work_tab] {
                 app.store()
-                    .dispatch(Action::SetMuted {
+                    .dispatch(Action::SetZoom {
                         tab: tab.clone(),
-                        muted: true,
+                        zoom: 1.5,
                     })
                     .unwrap();
             }
@@ -266,14 +266,21 @@ mod tests {
             self.world.app.poll_parked();
         }
 
-        fn muted(&self, tab: EngineTabId) -> bool {
-            self.world.engine.calls().iter().any(|call| {
-                matches!(call, MockCall::Tab(id, TabCommand::SetMuted { muted: true }) if *id == tab)
-            })
+        fn sent(&self, tab: EngineTabId, wanted: impl Fn(&TabCommand) -> bool) -> bool {
+            self.world.engine.calls().iter().any(
+                |call| matches!(call, MockCall::Tab(id, command) if *id == tab && wanted(command)),
+            )
         }
 
-        fn hidden_muted(&self) -> bool {
-            self.muted(self.world.engine_tab(&self.world.hidden[0]))
+        fn zoomed(&self, tab: EngineTabId) -> bool {
+            self.sent(
+                tab,
+                |command| matches!(command, TabCommand::SetZoom { factor } if *factor == 1.5),
+            )
+        }
+
+        fn hidden_zoomed(&self) -> bool {
+            self.zoomed(self.world.engine_tab(&self.world.hidden[0]))
         }
     }
 
@@ -294,19 +301,63 @@ mod tests {
             "the engine shows the profile before the dispatch returns"
         );
         assert!(
-            swiped.muted(swiped.world.engine_tab(&swiped.work_tab)),
+            swiped.zoomed(swiped.world.engine_tab(&swiped.work_tab)),
             "the page on screen gets its settings at once"
         );
-        assert!(!swiped.hidden_muted());
+        assert!(!swiped.hidden_zoomed());
         swiped.world.pump();
         swiped.at(LOOK_AGAIN);
         assert!(
-            !swiped.hidden_muted(),
+            !swiped.hidden_zoomed(),
             "engine events during the slide keep the work waiting"
         );
         swiped.at(Duration::from_secs(1));
-        assert!(swiped.hidden_muted());
+        assert!(swiped.hidden_zoomed());
         assert!(!app.release_swipe_tail());
+    }
+
+    #[test]
+    fn a_hidden_tab_that_reaches_a_muted_site_during_a_swipe_is_muted_at_once() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let swiped = Swiped::new();
+        let app = &swiped.world.app;
+        app.dispatch_action(Action::SetSiteMuted {
+            tab: swiped.world.front.clone(),
+            muted: true,
+        })
+        .unwrap();
+        swiped.world.pump();
+        let page = swiped.world.engine_tab(&swiped.world.hidden[0]);
+        let muted = || {
+            swiped.sent(page, |command| {
+                matches!(command, TabCommand::SetMuted { muted: true })
+            })
+        };
+        app.store()
+            .dispatch(Action::SetZoom {
+                tab: swiped.world.hidden[0].clone(),
+                zoom: 0.75,
+            })
+            .unwrap();
+        let shrunk = || {
+            swiped.sent(
+                page,
+                |command| matches!(command, TabCommand::SetZoom { factor } if *factor == 0.75),
+            )
+        };
+        swiped.slide();
+        swiped.switch();
+        assert!(!muted());
+        swiped.world.engine.emit(EngineEvent::UrlChanged {
+            tab: page,
+            url: "https://www.front.example/watch".into(),
+        });
+        swiped.world.pump();
+        assert!(app.swipe_tail_waits(), "the swipe is still settling");
+        assert!(muted(), "a muted site never plays while the sidebar slides");
+        assert!(!shrunk(), "what nobody can see or hear still waits");
+        swiped.at(Duration::from_secs(1));
+        assert!(shrunk());
     }
 
     #[test]
@@ -316,10 +367,10 @@ mod tests {
         swiped.drag();
         swiped.switch();
         swiped.at(LONGEST_HOLD - Duration::from_millis(1));
-        assert!(!swiped.hidden_muted());
+        assert!(!swiped.hidden_zoomed());
         swiped.at(LONGEST_HOLD + LOOK_AGAIN);
         assert!(pager::active(swiped.window.as_str()));
-        assert!(swiped.hidden_muted());
+        assert!(swiped.hidden_zoomed());
     }
 
     #[test]
@@ -328,7 +379,7 @@ mod tests {
         let swiped = Swiped::new();
         swiped.slide();
         swiped.switch();
-        assert!(!swiped.hidden_muted());
+        assert!(!swiped.hidden_zoomed());
         let opened = swiped
             .world
             .app
@@ -341,7 +392,7 @@ mod tests {
             .unwrap();
         let state = swiped.world.app.store().snapshot();
         assert_eq!(state.tab(opened.as_str()).unwrap().profile_id, swiped.work);
-        assert!(swiped.hidden_muted());
+        assert!(swiped.hidden_zoomed());
         assert!(!swiped.world.app.release_swipe_tail());
     }
 
@@ -350,7 +401,7 @@ mod tests {
         let _scope = crate::control_scope::ControlScope::isolated();
         let swiped = Swiped::new();
         swiped.switch();
-        assert!(swiped.hidden_muted());
+        assert!(swiped.hidden_zoomed());
         assert!(!swiped.world.app.release_swipe_tail());
     }
 }
