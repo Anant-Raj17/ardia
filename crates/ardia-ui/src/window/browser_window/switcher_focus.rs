@@ -75,6 +75,9 @@ impl BrowserWindowView {
         if std::mem::take(&mut self.switcher_release) == SwitcherRelease::AfterQueuedKeys
             && !self.removed
             && crate::sidebar::tab_switcher::is_open(self.window_id.as_str())
+            && !self
+                .host
+                .switcher_keys_held(self.switcher_modifiers, window.live_modifiers())
         {
             self.commit_switcher_unless_keys_wait(window, cx);
         }

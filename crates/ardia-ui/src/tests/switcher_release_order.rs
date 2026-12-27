@@ -29,10 +29,17 @@ fn step(browser: &Browser, cx: &mut TestAppContext) {
     cx.run_until_parked();
 }
 
-fn let_go(browser: &Browser, cx: &mut TestAppContext) {
-    browser.host.close_menu(true);
+fn press_ctrl(browser: &Browser, cx: &mut TestAppContext) {
+    browser.host.hold_switcher_keys(true);
     let mut visual = browser.visual(cx);
     visual.simulate_modifiers_change(gpui::Modifiers::control());
+    visual.run_until_parked();
+}
+
+fn let_go(browser: &Browser, cx: &mut TestAppContext) {
+    press_ctrl(browser, cx);
+    browser.host.hold_switcher_keys(false);
+    let mut visual = browser.visual(cx);
     visual.simulate_modifiers_change(gpui::Modifiers::none());
     visual.run_until_parked();
 }
@@ -67,10 +74,7 @@ fn every_split_of_queued_steps_around_the_release_picks_the_same_tab(cx: &mut Te
                 step(&browser, cx);
             }
             browser.host.queue_switcher_keys(steps - before);
-            let mut visual = browser.visual(cx);
-            visual.simulate_modifiers_change(gpui::Modifiers::control());
-            visual.simulate_modifiers_change(gpui::Modifiers::none());
-            visual.run_until_parked();
+            let_go(&browser, cx);
             assert_eq!(
                 is_open(&browser),
                 before < steps,
@@ -112,4 +116,22 @@ fn queued_keys_running_out_leaves_a_held_switcher_open(cx: &mut TestAppContext) 
     browser.host.queue_switcher_keys(0);
     cx.run_until_parked();
     assert!(is_open(&browser), "Ctrl is still down");
+}
+
+#[gpui::test]
+fn pressing_ctrl_again_before_the_queued_steps_ran_keeps_the_switcher_open(
+    cx: &mut TestAppContext,
+) {
+    let browser = browser_with_tabs(cx);
+    step(&browser, cx);
+    browser.host.queue_switcher_keys(1);
+    let_go(&browser, cx);
+    assert!(is_open(&browser), "a step pressed before the release waits");
+    press_ctrl(&browser, cx);
+    step(&browser, cx);
+    browser.host.queue_switcher_keys(0);
+    cx.run_until_parked();
+    assert!(is_open(&browser), "Ctrl is down again");
+    let_go(&browser, cx);
+    assert!(!is_open(&browser), "the second release closes it");
 }

@@ -33,6 +33,11 @@ impl super::MockUiHost {
         self.signal.emit(HostTopics::MENU_CLOSED);
     }
 
+    #[cfg(test)]
+    pub(crate) fn hold_switcher_keys(&self, held: bool) {
+        self.recorded.lock().switcher_keys.up = !held;
+    }
+
     pub fn queue_switcher_keys(&self, queued: usize) {
         self.recorded.lock().switcher_keys.queued = queued;
         if queued == 0 {
