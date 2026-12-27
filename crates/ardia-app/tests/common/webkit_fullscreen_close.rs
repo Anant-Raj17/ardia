@@ -1,6 +1,6 @@
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ardia_app::webkit::WebKitEvent;
 use ardia_app::webkit::page::{self, PageSpec};
@@ -56,8 +56,8 @@ fn turn_once() {
 }
 
 fn turn_until(seconds: u64, mut done: impl FnMut() -> bool) -> bool {
-    let end = std::time::Instant::now() + Duration::from_secs(seconds);
-    while std::time::Instant::now() < end {
+    let end = Instant::now() + Duration::from_secs(seconds);
+    while Instant::now() < end {
         if autoreleasepool(|_| done()) {
             return true;
         }
@@ -107,53 +107,68 @@ fn host_window(web: &WKWebView) -> Retained<AnyObject> {
     }
 }
 
-fn reach(moment: Moment, tab: &TabId, web: &WKWebView) -> bool {
-    let asked = std::cell::Cell::new(std::time::Instant::now() - Duration::from_secs(9));
-    let ask = || {
-        if asked.get().elapsed() > Duration::from_secs(1) {
-            asked.set(std::time::Instant::now());
+fn ask_until(web: &WKWebView, mut reached: impl FnMut(isize) -> bool) -> bool {
+    let mut asked: Option<Instant> = None;
+    let mut asks = 0;
+    let began = Instant::now();
+    let mut last = (-1, false);
+    let done = turn_until(60, || {
+        let now = state(web);
+        let look = (now, fullscreen_window().is_some_and(|w| on_screen(&w)));
+        if look != last {
+            eprintln!("  trace +{}ms state={} visible={} asks={asks}", began.elapsed().as_millis(), look.0, look.1);
+            last = look;
+        }
+        if now == 0 && asked.is_none_or(|at| at.elapsed() > Duration::from_secs(1)) {
+            asked = Some(Instant::now());
+            asks += 1;
             run(web, ENTER);
         }
-    };
-    if moment == Moment::Asking {
-        return turn_until(30, || {
-            ask();
-            fullscreen_window().is_some()
-        });
-    }
-    let entering = turn_until(30, || {
-        if state(web) == 0 {
-            ask();
-        }
-        state(web) != 0 && fullscreen_window().is_some_and(|window| on_screen(&window))
+        reached(now)
     });
-    let (Some(window), Some(controller)) = (fullscreen_window(), controller()) else {
+    eprintln!("  trace +{}ms done={done} asks={asks}", began.elapsed().as_millis());
+    if !done {
+        let state = state(web);
+        eprintln!("asked for full screen {asks} times and ended in state {state}");
+    }
+    done
+}
+
+fn reach(moment: Moment, tab: &TabId, web: &WKWebView) -> bool {
+    match moment {
+        Moment::Asking => return ask_until(web, |_| fullscreen_window().is_some()),
+        Moment::Showing => return ask_until(web, |now| now == IN_FULLSCREEN),
+        Moment::Leaving => {
+            if !ask_until(web, |now| now == IN_FULLSCREEN) {
+                return false;
+            }
+            page::exit_fullscreen(tab);
+            return turn_until(20, || state(web) != IN_FULLSCREEN) && state(web) == LEAVING;
+        }
+        Moment::Entering | Moment::FailedEntering | Moment::Crashed => {}
+    }
+    let entering = ask_until(web, |now| {
+        now == ENTERING && fullscreen_window().is_some_and(|window| on_screen(&window))
+    });
+    let (true, Some(window), Some(controller)) = (entering, fullscreen_window(), controller())
+    else {
         return false;
     };
-    if !entering {
-        return false;
-    }
-    if moment == Moment::Entering {
-        return state(web) == ENTERING;
-    }
-    if moment == Moment::Crashed {
-        unsafe {
-            let _: () = msg_send![web, _killWebContentProcess];
+    match moment {
+        Moment::Crashed => {
+            unsafe {
+                let _: () = msg_send![web, _killWebContentProcess];
+            }
+            turn_until(20, || !on_screen(&window))
         }
-        return turn_until(20, || !on_screen(&window));
-    }
-    if moment == Moment::FailedEntering {
-        unsafe {
-            let _: () = msg_send![&*controller, windowDidFailToEnterFullScreen: &*window];
+        Moment::FailedEntering => {
+            unsafe {
+                let _: () = msg_send![&*controller, windowDidFailToEnterFullScreen: &*window];
+            }
+            turn_until(20, || state(web) == 0)
         }
-        return turn_until(20, || state(web) == 0);
+        _ => true,
     }
-    let shown = turn_until(20, || state(web) == IN_FULLSCREEN);
-    if !shown || moment == Moment::Showing {
-        return shown;
-    }
-    page::exit_fullscreen(tab);
-    turn_until(20, || state(web) != IN_FULLSCREEN) && state(web) == LEAVING
 }
 
 pub(super) fn close_during(moment: Moment, scratch: &Path) -> i32 {
