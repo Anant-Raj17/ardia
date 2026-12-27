@@ -6398,6 +6398,97 @@ mod tests {
     }
 
     #[test]
+    fn every_order_of_motion_and_late_presents_leaves_without_an_older_picture() -> Result<()> {
+        #[derive(Clone, Copy, Debug)]
+        enum Step {
+            Still,
+            Moving,
+            PresentOldest,
+            PresentNewest,
+        }
+        const STEPS: [Step; 4] = [
+            Step::Still,
+            Step::Moving,
+            Step::PresentOldest,
+            Step::PresentNewest,
+        ];
+        const LENGTH: u32 = 5;
+        let mut renderer = MetalRenderer::new(Default::default(), false, false)?;
+        renderer.update_drawable_size(size(DevicePixels(16), DevicePixels(16)));
+        renderer.set_deferred_present_ready(Some(Arc::new(|| {})));
+        let layer = renderer.layer().context("the Metal layer")?.retain();
+        let queue = draw_chrome(&mut renderer, &layer)?;
+        let shown = || unsafe { layer.contents() }.context("a blank window");
+        let mut left = 0;
+        for (code, before_leaving) in (0..STEPS.len().pow(LENGTH))
+            .flat_map(|code| (0..3).map(move |before_leaving| (code, before_leaving)))
+        {
+            objc2::rc::autoreleasepool(|_| -> Result<()> {
+                let steps: Vec<Step> = (0..LENGTH)
+                    .map(|at| STEPS[code / STEPS.len().pow(at) % STEPS.len()])
+                    .collect();
+                renderer.set_chrome_transaction(true);
+                draw_chrome(&mut renderer, &layer)?;
+                renderer
+                    .chrome_surfaces
+                    .still_frames
+                    .set(SETTLED_CHROME_FRAMES - before_leaving);
+                let mut pending = std::collections::VecDeque::new();
+                for step in steps.iter().chain([&Step::PresentNewest]) {
+                    let present: Option<DeferredPresent> = match step {
+                        Step::Still | Step::Moving if pending.len() == 2 => continue,
+                        Step::Still | Step::Moving => {
+                            let moving = matches!(step, Step::Moving);
+                            let before = shown()?;
+                            renderer.set_chrome_transaction(moving);
+                            let direct = !renderer.presents_in_transaction();
+                            assert_eq!(layer.presentsWithTransaction(), !direct, "{steps:?}");
+                            assert!(!direct || ptr::eq(&*before, &*queue), "{steps:?}");
+                            let chrome = renderer.uses_chrome_surfaces();
+                            assert!(chrome || !moving, "{steps:?}");
+                            assert!(finished(renderer.draw(&Scene::default()))?);
+                            if let Some(present) = renderer.take_deferred_present() {
+                                assert_eq!(present.observable_drawable().is_none(), chrome);
+                                assert!(ptr::eq(&*shown()?, &*before), "{steps:?}");
+                                pending.push_back(present);
+                            } else {
+                                assert!(!chrome && ptr::eq(&*shown()?, &*queue), "{steps:?}");
+                                pending.clear();
+                            }
+                            continue;
+                        }
+                        Step::PresentOldest => pending.pop_front(),
+                        Step::PresentNewest => pending.drain(..).next_back(),
+                    };
+                    let Some(present) = present else { continue };
+                    assert!(present.is_ready());
+                    let chrome = present.observable_drawable().is_none();
+                    let before = shown()?;
+                    present.present();
+                    let now = shown()?;
+                    assert_eq!(ptr::eq(&*now, &*queue), !chrome, "{steps:?}");
+                    assert!(!chrome || !ptr::eq(&*now, &*before), "{steps:?}");
+                    left += usize::from(chrome && !renderer.chrome_surfaces_bound());
+                }
+                renderer
+                    .chrome_surfaces
+                    .still_frames
+                    .set(SETTLED_CHROME_FRAMES);
+                for _ in 0..2 {
+                    renderer.set_chrome_transaction(false);
+                    draw_chrome(&mut renderer, &layer)?;
+                }
+                renderer.set_chrome_transaction(false);
+                assert!(!layer.presentsWithTransaction(), "{steps:?} never leaves");
+                assert!(ptr::eq(&*shown()?, &*queue), "{steps:?}");
+                Ok(())
+            })?;
+        }
+        assert!(left > 0, "no order reached the leaving frame");
+        Ok(())
+    }
+
+    #[test]
     fn a_hidden_window_keeps_exactly_its_current_chrome() -> Result<()> {
         #[derive(Clone, Copy, Debug)]
         enum Step {
