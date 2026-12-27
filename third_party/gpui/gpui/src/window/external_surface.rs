@@ -25,7 +25,7 @@ pub struct ExternalSurface {
 impl ExternalSurface {
     pub fn is_valid(&self) -> bool {
         let logical = self.logical_size();
-        self.scale.is_finite()
+        self.scale > 0.
             && [logical.width, logical.height]
                 .iter()
                 .all(|side| side.0.is_finite() && side.0 > 0.)
@@ -310,17 +310,17 @@ mod tests {
         let mut slot = ExternalSurfaceSlot::new(host.clone());
         assert!(present(&mut slot, &frame(1, 1)).unwrap());
         let shown = host.shown.get();
-        for (sequence, width, scale) in [
-            (4, 0, 2.),
-            (5, -1, 2.),
-            (6, 8, 0.),
-            (7, 8, -1.),
-            (8, 8, f32::NAN),
-            (9, 8, f32::INFINITY),
-            (10, 800, f32::MIN_POSITIVE),
+        for (sequence, width, height, scale) in [
+            (4, 0, 600, 2.),
+            (5, -1, 600, 2.),
+            (6, 800, 600, 0.),
+            (7, -800, -600, -2.),
+            (8, 800, 600, f32::NAN),
+            (9, 800, 600, f32::INFINITY),
+            (10, 800, 600, f32::MIN_POSITIVE),
         ] {
             let mut broken = frame(1, sequence);
-            broken.surface.size.width = DevicePixels(width);
+            broken.surface.size = size(DevicePixels(width), DevicePixels(height));
             broken.surface.scale = scale;
             assert!(present(&mut slot, &broken).is_err());
             assert_eq!(host.shown.get(), shown);
