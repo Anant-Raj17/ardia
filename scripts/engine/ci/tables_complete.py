@@ -40,28 +40,26 @@ def fail(message):
     raise SystemExit(1)
 
 
+GH_RETRY = os.path.join(os.path.dirname(os.path.abspath(__file__)), "gh_retry.py")
+
+
 class Releases:
     def __init__(self, repo):
         self.repo = repo
         self.cache = {}
 
-    def gh(self, *args, retries=3):
-        last = None
-        for attempt in range(1, retries + 1):
-            done = subprocess.run(["gh", *args], capture_output=True, text=True)
-            if done.returncode == 0:
-                return done.stdout
-            last = done
-            if re.search(r"HTTP 4[0-9][0-9]|Not Found|release not found|no .* found", done.stderr or "", re.I):
-                return None
-        if last is not None:
-            print(f"tables_complete: gh {' '.join(args[:2])} kept failing: {(last.stderr or '').strip()}", file=sys.stderr)
-        return None
+    def retry(self, *args):
+        return subprocess.run(["python3", "-I", GH_RETRY, *args], capture_output=True, text=True)
 
     def release(self, tag):
         if tag not in self.cache:
-            out = self.gh("api", f"repos/{self.repo}/releases/tags/{tag}")
-            self.cache[tag] = json.loads(out) if out and out.strip() else None
+            done = self.retry("release-json", self.repo, tag)
+            if done.returncode == 0:
+                self.cache[tag] = json.loads(done.stdout) if done.stdout.strip() else None
+            elif done.returncode == 1:
+                self.cache[tag] = None
+            else:
+                fail(f"could not reach GitHub to check release {tag}; refusing to defer on an error we can't confirm is a missing release: {(done.stderr or '').strip()[:240]}")
         return self.cache[tag]
 
     def published_sha(self, tag, asset):
@@ -77,11 +75,11 @@ class Releases:
         digest = assets[asset].get("digest", "")
         if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
             fail(f"{tag} holds {asset} without a SHA-256 digest; check it by hand")
-        out = self.gh("release", "download", tag, "-R", self.repo, "-p", marker, "-O", "-")
-        if out is None:
-            return None
+        done = self.retry("read", "--", "gh", "release", "download", tag, "-R", self.repo, "-p", marker, "-O", "-")
+        if done.returncode != 0:
+            fail(f"could not read {marker} from {tag}, which lists it as uploaded; refusing to defer on an error we can't confirm is a missing asset: {(done.stderr or '').strip()[:240]}")
         try:
-            recorded = json.loads(out).get("sha256", "")
+            recorded = json.loads(done.stdout).get("sha256", "")
         except json.JSONDecodeError:
             recorded = ""
         if recorded != digest[len("sha256:"):]:

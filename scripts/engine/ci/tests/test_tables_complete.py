@@ -32,8 +32,15 @@ args = sys.argv[1:]
 def flag(name):
     return args[args.index(name) + 1] if name in args else None
 if args[:1] == ["api"]:
-    tag = args[1].rsplit("/", 1)[-1]
+    tag = args[-1].rsplit("/", 1)[-1]
     release = releases.get(tag)
+    forced = os.environ.get("GH_FAKE_STATUS")
+    if "-i" in args:
+        if forced:
+            sys.stdout.write("HTTP/2 " + forced + "\r\n\r\n"); sys.exit(0)
+        if release is None:
+            sys.stdout.write("HTTP/2 404 Not Found\r\n\r\n"); sys.exit(0)
+        sys.stdout.write("HTTP/2 200 OK\r\n\r\n" + json.dumps(release["release"])); sys.exit(0)
     if release is None:
         sys.stderr.write("gh: Not Found (HTTP 404)\n"); sys.exit(1)
     print(json.dumps(release["release"]))
@@ -85,10 +92,12 @@ class TablesCompleteTest(unittest.TestCase):
             out[f"row-{platform}"] = f"{KEYS[platform]}\t{tag}\t{SHAS[platform]}"
         return out
 
-    def run_gate(self, rows, *wanted):
+    def run_gate(self, rows, *wanted, env_extra=None):
         write(self.tmp / "gh/releases.json", json.dumps(self.releases))
         env = dict(os.environ, PATH=f"{self.tmp}/bin:{os.environ['PATH']}", GITHUB_REPOSITORY="o/r",
-                   GH_FIXTURE=str(self.tmp / "gh"), GH_TOKEN="fixture")
+                   GH_FIXTURE=str(self.tmp / "gh"), GH_TOKEN="fixture", GH_RETRY_NO_SLEEP="1")
+        if env_extra:
+            env.update(env_extra)
         argv = ["python3", "-I", str(SCRIPT), "--rows-json", json.dumps({"job": rows})]
         for group in wanted:
             argv += ["--wanted", json.dumps(group)]
@@ -120,6 +129,12 @@ class TablesCompleteTest(unittest.TestCase):
     def test_a_row_whose_release_is_gone_defers(self):
         result = self.run_gate(self.rows(["linux-x64"]), ["linux-x64"])
         self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+
+    def test_an_unverifiable_github_error_fails_rather_than_defers(self):
+        result = self.run_gate(self.rows(["linux-x64"]), ["linux-x64"],
+                               env_extra={"GH_FAKE_STATUS": "500 Internal Server Error"})
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("could not reach GitHub", result.stderr)
 
     def test_a_row_sha_the_published_json_contradicts_fails(self):
         self.release("linux-x64")
@@ -163,12 +178,18 @@ class TablesJobWiringTest(unittest.TestCase):
         text = WORKFLOW.read_text()
         tables = text.split("\n  tables:\n", 1)[1]
         self.assertIn("tables_complete.py --rows-json", tables)
-        self.assertIn('echo "open=false"', tables)
+        self.assertIn("BUILD: ${{ needs.plan.outputs.build }}", tables)
+        self.assertIn("MACRUNNER: ${{ needs.plan.outputs.macrunner }}", tables)
+        self.assertIn('--wanted "$BUILD" --wanted "$MACRUNNER"', tables)
+        self.assertIn('0) echo "open=true"', tables)
+        self.assertIn('3) echo "open=false"', tables)
+        self.assertIn('*) exit "$code"', tables)
         gate = tables.index("tables_complete.py")
         guard = tables.index("steps.ready.outputs.open == 'true'")
         commit = tables.index("commit-tables.sh --rows-json")
         self.assertLess(gate, guard, "the completeness check must run before commit-tables is gated")
         self.assertLess(guard, commit, "commit-tables must run only when the completeness check says to open")
+        self.assertLess(tables.index('0) echo "open=true"'), guard, "exit 0 must open and exit 3 must defer before the gate guard")
 
 
 def write(path, text, mode=0o644):
