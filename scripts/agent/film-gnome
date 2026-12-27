@@ -52,6 +52,7 @@ reported, since the bug may be what stops it. The screen is 1600x1000. It has no
 pictures a second, so motion timing isn't checked. --dry-run checks the scenario and names the two builds."""
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
+DEADLINE = pathlib.Path(__file__).resolve().parent / "deadline"
 OUT = ROOT / "target/film-gnome"
 REPO = "ardia-browser/ardia"
 BINS = "linux-ci-bins-x64"
@@ -116,8 +117,9 @@ def parse_scenario(text):
     return settings, steps
 
 
-def output(*command, cwd=None):
-    ran = subprocess.run(command, cwd=cwd or ROOT, text=True, capture_output=True)
+def output(*command, cwd=None, limit=600):
+    limited = [str(DEADLINE), "--timeout", str(limit), "--", *command]
+    ran = subprocess.run(limited, cwd=cwd or ROOT, text=True, capture_output=True)
     if ran.returncode:
         raise Problem(f"{' '.join(command[:3])} failed: {(ran.stderr or ran.stdout).strip()[-600:]}")
     return ran.stdout.strip()

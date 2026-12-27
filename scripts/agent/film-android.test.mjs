@@ -297,3 +297,14 @@ test("a run with nothing to collect leaves the last recordings alone", (t) => {
   const wrong = collected(t, "latest");
   assert.deepEqual([wrong.status, wrong.asked], [2, null]);
 });
+
+test("a command that hangs is stopped, with the last lines it wrote", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "film-android-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const log = join(dir, "build.log");
+  const said = python(`try:
+    film.run(["sh", "-c", "echo compiling the app; exec sleep 600"], ${JSON.stringify(log)}, limit=1)
+except RuntimeError as problem:
+    print(problem)`);
+  assert.match(said, /sh was stopped after 1 seconds; it said last:\ncompiling the app$/);
+});
