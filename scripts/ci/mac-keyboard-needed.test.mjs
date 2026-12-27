@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { requirePackage } from "../lib/packages.cjs";
+import "../lib/scratch-git.mjs";
 import { PATHS, changedFunctions, needsMac } from "./mac-keyboard-needed.mjs";
 
 const REPO = fileURLToPath(new URL("../../", import.meta.url));
