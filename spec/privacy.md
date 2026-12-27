@@ -97,6 +97,10 @@ document. The Incognito rules below are the same.
 - The command bar in a private window suggests from the history and bookmarks of the profile it was opened from, as
   Chrome's incognito does. The read is local, and nothing browsed in the private window joins them. Remove from History on
   one of those suggestions removes the page from that profile's history.
+- Each regular profile keeps the addresses, titles and visit counts of up to 10,000 pages of its history in
+  `omnibox-cache.sqlite` in its Chromium folder, so the command bar can suggest them before the engine has started. Like
+  Chromium's own history file it isn't encrypted. Deleting history deletes them there too, and nothing browsed in a
+  private window is written to it (`crates/ardia-app/src/omnibox_cache.rs`).
 - A private window shows the icons the regular profiles have for its pages (as Chrome's incognito shows the original
   profile's), and its own tabs' icons. To find them it reads each regular profile's local icon store, with no network,
   through `favicons.peek` (`ac_favicons_peek`, #3837). The read is read-only: it doesn't mark the icon used

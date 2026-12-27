@@ -595,11 +595,24 @@ impl BrowserStore {
                 _ => return ReplaceLibraryOutcome::Stale,
             }
             let mut next = (*current).clone();
-            Arc::make_mut(&mut next.history).insert(engine.to_owned(), history);
+            Arc::make_mut(&mut next.history).load(engine.to_owned(), history);
             self.publish_library(next, Topics::HISTORY, stamp);
         }
         self.deliver();
         ReplaceLibraryOutcome::Applied
+    }
+
+    pub fn recall_history(&self, engine: &str, recalled: crate::history::History) {
+        let stamp = self.stamp_now();
+        {
+            let _commit = self.shared.committing.lock();
+            let mut next = (*self.snapshot()).clone();
+            if !self.admits() || !Arc::make_mut(&mut next.history).recall(engine, recalled) {
+                return;
+            }
+            self.publish_library(next, Topics::HISTORY, stamp);
+        }
+        self.deliver();
     }
 
     fn publish_library(&self, next: BrowserState, topics: Topics, stamp: UpdateStamp) {
