@@ -292,7 +292,7 @@ test("a crate's C++ test needs Cargo to run its tests, not only build them", () 
   const runner = (run) => orphansOf(`|\n          args=(macos "$out" --crates tool)\n          ${run}`);
   assert.deepEqual(runner('python3 -I scripts/ci/gpui-tests.py "${args[@]}"'), []);
   assert.deepEqual(runner("python3 -I scripts/ci/gpui-tests.py prune-lint"), ["crates/tool/tests/probe.cc"], "arguments that are never passed run nothing");
-  for (const run of ["cargo test -p tool --no-run", "cargo nextest run --no-run -p tool", "cargo test --doc -p tool", "cargo test -p other", "echo cargo test -p tool", "cargo build -p tool"]) {
+  for (const run of ["cargo test -p tool --no-run", "cargo nextest run --no-run -p tool", "cargo test --doc -p tool", "cargo test -p tool --test other", "cargo test -p other", "echo cargo test -p tool", "cargo build -p tool"]) {
     assert.deepEqual(orphansOf(run), ["crates/tool/tests/probe.cc"], run);
   }
 });
