@@ -1,6 +1,7 @@
 mod placement;
 mod reload;
 mod service_profile;
+pub(crate) mod swipe_tail;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -260,7 +261,11 @@ pub fn hidden_pages(state: &BrowserState, window: &BrowserWindow, shown: &[TabId
 
 impl AppCoordinator {
     pub(crate) fn reconcile(&self) {
+        let held = self.release_swipe_tail();
         self.reconcile_in(false);
+        if held {
+            self.password_app_profile_shown();
+        }
     }
 
     pub(crate) fn reconcile_showing_windows_first(&self) {
@@ -363,22 +368,17 @@ impl AppCoordinator {
             }
         }
         let state = self.shown_state();
-        self.apply_tab_settings(&state, &engine);
+        let swiping = self.swipe_tail_waits();
+        self.apply_tab_settings(&state, &engine, swiping);
         self.apply_pages_peeking_other_sites(&state, &engine);
         self.tell_open_pages_link_keys(&state, engine.as_ref());
         self.place_adopted_extension_tabs();
         let state = self.shown_state();
         self.sync_extension_windows(&state, &engine);
         self.apply_auto_pip_for(&state, &engine);
-        self.apply_video_upscaling(state.settings.video_upscaling, &engine);
-        self.apply_adaptive_dark(&state, &engine);
-        self.apply_pip_close_pauses_video(state.settings.pip_close_pauses_video, &engine);
-        self.apply_pip_glass(state.settings.liquid_glass_enabled(), &engine);
-        self.apply_pip_captions(&state.settings, engine.as_ref());
-        self.sync_global_hotkey();
-        self.apply_command_scroll_zoom(state.settings.command_scroll_zoom);
-        self.apply_mouse_gestures(state.settings.mouse_gestures);
-        self.apply_middle_click_autoscroll(state.settings.middle_click_autoscroll);
+        if !swiping {
+            self.apply_unhurried_settings(&engine);
+        }
     }
 
     fn primary_tabs_released(&self, has_primary: bool, primary_tabs: Option<WindowTabs>) -> bool {
@@ -2879,12 +2879,26 @@ impl AppCoordinator {
         }
     }
 
-    fn apply_tab_settings(&self, state: &BrowserState, engine: &Arc<dyn BrowserEngine>) {
+    fn apply_tab_settings(
+        &self,
+        state: &BrowserState,
+        engine: &Arc<dyn BrowserEngine>,
+        only_shown: bool,
+    ) {
+        let shown: HashSet<TabId> = self
+            .bridge
+            .lock()
+            .shown
+            .values()
+            .flatten()
+            .cloned()
+            .collect();
         let mapped: Vec<(TabId, EngineTabId, Applied)> = {
             let bridge = self.bridge.lock();
             bridge
                 .tabs
                 .iter()
+                .filter(|(tab, _)| !only_shown || shown.contains(*tab))
                 .map(|(tab, engine_tab)| {
                     (
                         tab.clone(),
@@ -2894,14 +2908,6 @@ impl AppCoordinator {
                 })
                 .collect()
         };
-        let shown: HashSet<TabId> = self
-            .bridge
-            .lock()
-            .shown
-            .values()
-            .flatten()
-            .cloned()
-            .collect();
         let system_dark = self.system_dark();
         let mut backgrounds = HashMap::new();
         for (tab, engine_tab, applied) in mapped {

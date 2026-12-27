@@ -1,0 +1,356 @@
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use ardia_engine::BrowserEngine;
+use ardia_state::WindowId;
+use ardia_state::actions::Action;
+use ardia_ui::sidebar::pager;
+
+use crate::coordinator::AppCoordinator;
+
+const LONGEST_HOLD: Duration = Duration::from_millis(500);
+const LOOK_AGAIN: Duration = Duration::from_millis(32);
+
+#[derive(Debug)]
+struct Held {
+    window: WindowId,
+    until: Instant,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct SwipeTail {
+    held: Option<Held>,
+}
+
+impl SwipeTail {
+    fn hold(&mut self, window: WindowId, now: Instant) -> bool {
+        if let Some(held) = &mut self.held {
+            held.window = window;
+            return false;
+        }
+        self.held = Some(Held {
+            window,
+            until: now + LONGEST_HOLD,
+        });
+        true
+    }
+
+    fn waits(&self, now: Instant, swiping: impl FnOnce(&WindowId) -> bool) -> bool {
+        self.held
+            .as_ref()
+            .is_some_and(|held| now < held.until && swiping(&held.window))
+    }
+
+    fn release(&mut self) -> bool {
+        self.held.take().is_some()
+    }
+}
+
+impl AppCoordinator {
+    pub(crate) fn window_swiped_by(&self, action: &Action) -> Option<WindowId> {
+        match action {
+            Action::SwitchProfile { window, .. }
+                if self.on_main_thread()
+                    && self.is_started()
+                    && pager::swiping(window.as_str(), self.clock_now()) =>
+            {
+                Some(window.clone())
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn reconcile_for_swipe(&self, window: WindowId) {
+        let fresh = self.bridge.lock().swipe_tail.hold(window, self.clock_now());
+        self.reconcile_in(false);
+        if !fresh {
+            return;
+        }
+        let clock = self.clock();
+        let me = self.weak();
+        self.spawn(async move {
+            loop {
+                let slept = clock.sleep("ardia-profile-swipe-tail", LOOK_AGAIN).await;
+                let Some(app) = me.upgrade() else {
+                    return;
+                };
+                if slept.is_err() || !app.swipe_tail_waits() {
+                    app.finish_swipe_tail();
+                    return;
+                }
+            }
+        });
+    }
+
+    pub(super) fn swipe_tail_waits(&self) -> bool {
+        let now = self.clock_now();
+        self.bridge
+            .lock()
+            .swipe_tail
+            .waits(now, |window| pager::swiping(window.as_str(), now))
+    }
+
+    pub(super) fn release_swipe_tail(&self) -> bool {
+        self.bridge.lock().swipe_tail.release()
+    }
+
+    fn finish_swipe_tail(&self) {
+        if !self.release_swipe_tail() || self.is_shutting_down() {
+            return;
+        }
+        if let Some(engine) = self.engine().filter(|engine| engine.is_started()) {
+            self.apply_tab_settings(&self.shown_state(), &engine, false);
+            self.apply_unhurried_settings(&engine);
+        }
+        self.password_app_profile_shown();
+    }
+
+    pub(super) fn apply_unhurried_settings(&self, engine: &Arc<dyn BrowserEngine>) {
+        let state = self.shown_state();
+        self.apply_video_upscaling(state.settings.video_upscaling, engine);
+        self.apply_adaptive_dark(&state, engine);
+        self.apply_pip_close_pauses_video(state.settings.pip_close_pauses_video, engine);
+        self.apply_pip_glass(state.settings.liquid_glass_enabled(), engine);
+        self.apply_pip_captions(&state.settings, engine.as_ref());
+        self.sync_global_hotkey();
+        self.apply_command_scroll_zoom(state.settings.command_scroll_zoom);
+        self.apply_mouse_gestures(state.settings.mouse_gestures);
+        self.apply_middle_click_autoscroll(state.settings.middle_click_autoscroll);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ardia_engine::mock::MockCall;
+    use ardia_engine::{EngineTabId, TabCommand};
+    use ardia_state::actions::NewTab;
+    use ardia_state::{ProfileId, TabId};
+    use ardia_ui::sidebar::pager::{Phase, with_pager};
+
+    use super::*;
+    use crate::tab_lifecycle::tests::World;
+
+    #[test]
+    fn held_work_always_runs_by_its_deadline_and_never_waits_without_a_swipe() {
+        const STEPS: u32 = 7;
+        let step = LONGEST_HOLD / 4;
+        let start = Instant::now();
+        let windows = [WindowId::from("one"), WindowId::from("two")];
+        for mut code in 0..6u32.pow(STEPS) {
+            let mut tail = SwipeTail::default();
+            let mut now = start;
+            let mut swiping = [false; 2];
+            let mut held_since = None;
+            for _ in 0..STEPS {
+                match code % 6 {
+                    event @ (0 | 1) => {
+                        let which = event as usize;
+                        swiping[which] = true;
+                        assert_eq!(
+                            tail.hold(windows[which].clone(), now),
+                            held_since.is_none(),
+                            "one timer runs for each hold"
+                        );
+                        held_since.get_or_insert(now);
+                    }
+                    2 => swiping[0] = false,
+                    3 => swiping[1] = false,
+                    4 => now += step,
+                    _ => {
+                        assert_eq!(tail.release(), held_since.take().is_some());
+                    }
+                }
+                code /= 6;
+                let waits = tail.waits(now, |window| swiping[usize::from(*window == windows[1])]);
+                if waits {
+                    let since = held_since.expect("only held work waits");
+                    assert!(now < since + LONGEST_HOLD, "a new swipe moved the deadline");
+                    assert!(swiping.contains(&true));
+                }
+            }
+        }
+    }
+
+    struct Swiped {
+        world: World,
+        window: WindowId,
+        work: ProfileId,
+        work_tab: TabId,
+        start: Instant,
+    }
+
+    impl Swiped {
+        fn new() -> Self {
+            let world = World::new(1);
+            let app = &world.app;
+            let start = Instant::now();
+            app.set_clock(move || start);
+            let state = app.store().snapshot();
+            let window = state.window_order[0].clone();
+            let home = state.windows[&window].profile_id.clone();
+            let work = app
+                .dispatch_action(Action::CreateProfile {
+                    name: "Work".into(),
+                    color: None,
+                    icon: None,
+                })
+                .unwrap()
+                .profile
+                .unwrap();
+            let work_tab = app
+                .dispatch_action(Action::NewTab {
+                    window: window.clone(),
+                    tab: NewTab {
+                        url: Some("https://work.example/".into()),
+                        profile: Some(work.clone()),
+                        ..NewTab::default()
+                    },
+                })
+                .unwrap()
+                .tab
+                .unwrap();
+            world.pump();
+            app.dispatch_action(Action::SwitchProfile {
+                window: window.clone(),
+                profile: home.clone(),
+            })
+            .unwrap();
+            world.pump();
+            for tab in [&world.hidden[0], &work_tab] {
+                app.store()
+                    .dispatch(Action::SetMuted {
+                        tab: tab.clone(),
+                        muted: true,
+                    })
+                    .unwrap();
+            }
+            with_pager(window.as_str(), |pager| {
+                pager.sync(&home, Some(0), start);
+            });
+            Self {
+                world,
+                window,
+                work,
+                work_tab,
+                start,
+            }
+        }
+
+        fn slide(&self) {
+            with_pager(self.window.as_str(), |pager| {
+                pager.page_to(&self.work, 1, self.start, true);
+            });
+        }
+
+        fn drag(&self) {
+            with_pager(self.window.as_str(), |pager| {
+                pager.swipe(Phase::Started, 0.0, 0.0, 200.0, 2, self.start);
+                pager.swipe(Phase::Moved, -60.0, 0.0, 200.0, 2, self.start);
+            });
+            assert!(pager::active(self.window.as_str()));
+        }
+
+        fn switch(&self) {
+            self.world
+                .app
+                .dispatch_action(Action::SwitchProfile {
+                    window: self.window.clone(),
+                    profile: self.work.clone(),
+                })
+                .unwrap();
+        }
+
+        fn at(&self, after: Duration) {
+            let now = self.start + after;
+            self.world.app.set_clock(move || now);
+            self.world.app.poll_parked();
+        }
+
+        fn muted(&self, tab: EngineTabId) -> bool {
+            self.world.engine.calls().iter().any(|call| {
+                matches!(call, MockCall::Tab(id, TabCommand::SetMuted { muted: true }) if *id == tab)
+            })
+        }
+
+        fn hidden_muted(&self) -> bool {
+            self.muted(self.world.engine_tab(&self.world.hidden[0]))
+        }
+    }
+
+    #[test]
+    fn a_swipe_shows_its_profile_at_once_and_leaves_hidden_tabs_for_after_it_settles() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let swiped = Swiped::new();
+        swiped.slide();
+        swiped.switch();
+        let app = &swiped.world.app;
+        assert_eq!(
+            app.store().snapshot().windows[&swiped.window].profile_id,
+            swiped.work
+        );
+        assert_eq!(
+            app.bridge.lock().window_profiles.get(&swiped.window),
+            Some(&swiped.work),
+            "the engine shows the profile before the dispatch returns"
+        );
+        assert!(
+            swiped.muted(swiped.world.engine_tab(&swiped.work_tab)),
+            "the page on screen gets its settings at once"
+        );
+        assert!(!swiped.hidden_muted());
+        swiped.world.pump();
+        swiped.at(LOOK_AGAIN);
+        assert!(
+            !swiped.hidden_muted(),
+            "engine events during the slide keep the work waiting"
+        );
+        swiped.at(Duration::from_secs(1));
+        assert!(swiped.hidden_muted());
+        assert!(!app.release_swipe_tail());
+    }
+
+    #[test]
+    fn a_swipe_that_never_settles_holds_the_work_no_longer_than_its_limit() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let swiped = Swiped::new();
+        swiped.drag();
+        swiped.switch();
+        swiped.at(LONGEST_HOLD - Duration::from_millis(1));
+        assert!(!swiped.hidden_muted());
+        swiped.at(LONGEST_HOLD + LOOK_AGAIN);
+        assert!(pager::active(swiped.window.as_str()));
+        assert!(swiped.hidden_muted());
+    }
+
+    #[test]
+    fn the_next_action_after_a_swipe_finds_nothing_left_waiting() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let swiped = Swiped::new();
+        swiped.slide();
+        swiped.switch();
+        assert!(!swiped.hidden_muted());
+        let opened = swiped
+            .world
+            .app
+            .dispatch_action(Action::NewTab {
+                window: swiped.window.clone(),
+                tab: NewTab::default(),
+            })
+            .unwrap()
+            .tab
+            .unwrap();
+        let state = swiped.world.app.store().snapshot();
+        assert_eq!(state.tab(opened.as_str()).unwrap().profile_id, swiped.work);
+        assert!(swiped.hidden_muted());
+        assert!(!swiped.world.app.release_swipe_tail());
+    }
+
+    #[test]
+    fn a_switch_without_a_swipe_leaves_nothing_for_later() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let swiped = Swiped::new();
+        swiped.switch();
+        assert!(swiped.hidden_muted());
+        assert!(!swiped.world.app.release_swipe_tail());
+    }
+}

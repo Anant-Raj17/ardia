@@ -416,6 +416,13 @@ pub fn active(window: &str) -> bool {
     })
 }
 
+pub fn swiping(window: &str, now: Instant) -> bool {
+    if settling(window) {
+        pager_position(window, now);
+    }
+    active(window)
+}
+
 pub fn pager_position(window: &str, now: Instant) -> Option<f32> {
     PAGERS.with(|pagers| {
         pagers
@@ -429,6 +436,19 @@ pub fn pager_position(window: &str, now: Instant) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_slide_nobody_draws_still_stops_counting_as_a_swipe_once_its_time_is_up() {
+        let window = "undrawn-slide";
+        let start = Instant::now();
+        with_pager(window, |pager| {
+            pager.sync(&ProfileId::new("a"), Some(0), start);
+            pager.page_to(&ProfileId::new("b"), 1, start, true);
+        });
+        assert!(swiping(window, start + Duration::from_millis(16)));
+        assert!(!swiping(window, start + Duration::from_secs(1)));
+        assert!(!active(window));
+    }
 
     #[test]
     fn a_switch_back_before_the_next_render_settles_on_the_page_it_came_from() {
