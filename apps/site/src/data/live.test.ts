@@ -102,12 +102,23 @@ test("the live reel waits 420 ms for normal motion and settles immediately on Re
     const camera = { jump: t.mock.fn(), to: t.mock.fn() };
     const events = new EventTarget();
     const scrolls: ScrollToOptions[] = [];
-    const shots = [{ camera: { zoom: 2 } }, { camera: { zoom: 3 } }];
+    const shots = [
+      { camera: { zoom: 2 }, spots: [{ left: "5px" }, { left: "6px" }] },
+      { camera: { zoom: 3 }, spots: [{ left: "20px" }, { left: "21px" }] },
+    ];
+    const spotAttributes = new Set<string>();
+    const spotStyles = new Map<string, string>();
+    const spot = {
+      toggleAttribute: (name: string, on: boolean) => on ? spotAttributes.add(name) : spotAttributes.delete(name),
+      style: { setProperty: (name: string, value: string) => spotStyles.set(name, value) },
+      getBoundingClientRect() {},
+    };
+    const spotlight = () => spotAttributes.has("data-on") ? spotStyles.get("left") : undefined;
     const position = () => scrolls.at(-1)?.top ?? 0;
     const reel = {
       offsetHeight: 3000, clientWidth: 1200, clientHeight: 800,
       textContent: JSON.stringify(shots), dataset: {}, style: { setProperty() {} },
-      querySelector: () => reel,
+      querySelector: (selector: string) => selector === "[data-spot]" ? spot : reel,
       querySelectorAll: (selector: string) => selector === "[data-stop]" ? [reel, reel] : [],
       getBoundingClientRect: () => ({ top: -position() }),
       toggleAttribute() {},
@@ -122,14 +133,18 @@ test("the live reel waits 420 ms for normal motion and settles immediately on Re
     });
     const arriving = () => attributes.has("data-arriving");
     assert.equal(arriving(), !initiallyReduced);
+    assert.equal(spotlight(), initiallyReduced ? "5px" : undefined);
     t.mock.timers.tick(419);
     assert.equal(arriving(), !initiallyReduced);
+    assert.equal(spotlight(), initiallyReduced ? "5px" : undefined);
     t.mock.timers.tick(1);
     assert.equal(arriving(), false);
+    assert.equal(spotlight(), "5px");
     go(1, 0.12);
     assert.equal(scrolls[0]?.behavior, initiallyReduced ? "instant" : "smooth");
     read();
     assert.equal(arriving(), !initiallyReduced);
+    assert.equal(spotlight(), initiallyReduced ? "20px" : "5px");
     if (initiallyReduced) continue;
     const jumps = camera.jump.mock.callCount();
     motion.matches = true;
@@ -138,6 +153,7 @@ test("the live reel waits 420 ms for normal motion and settles immediately on Re
     assert.equal(scrolls[1]?.behavior, "instant");
     assert.equal(scrolls[1]?.top, scrolls[0]?.top);
     assert.equal(arriving(), false);
+    assert.equal(spotlight(), "20px");
     t.mock.timers.tick(100);
     motion.matches = false;
     motion.dispatchEvent(new Event("change"));
@@ -146,8 +162,10 @@ test("the live reel waits 420 ms for normal motion and settles immediately on Re
     read();
     t.mock.timers.tick(419);
     assert.equal(arriving(), true);
+    assert.equal(spotlight(), "20px");
     t.mock.timers.tick(1);
     assert.equal(arriving(), false);
+    assert.equal(spotlight(), "5px");
     motion.matches = true;
     motion.dispatchEvent(new Event("change"));
     assert.equal(scrolls.length, 3);
