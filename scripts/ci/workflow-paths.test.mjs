@@ -1206,7 +1206,7 @@ function windowsCheckProblems(checks, tests, { byHand, parallel }) {
     if (uncounted.length) problems.push(`${name}: this test can't count with ${uncounted.join(" ")}`);
     if (options.includes("--test-threads=1") === parallel.includes(name)) problems.push(`${name}: ${parallel.includes(name) ? "is listed as parallel but runs one test at a time" : "needs --test-threads=1"}`);
     const selected = tests.filter(({ path, ignored }) => path.includes(selector) && (options.includes("--include-ignored") || ignored === options.includes("--ignored")));
-    if (selected.length === 0 || selected.length !== count) problems.push(`${name}: the source has ${selected.length} tests under ${selector}, but GPUI_WINDOWS_CHECKS in scripts/ci/gpui-tests.py says ${count}${selected.length ? `; set it to ${selected.length}` : ""}`);
+    if (selected.length === 0 || selected.length !== count) problems.push(selected.length ? `${name}: the source has ${selected.length} tests under ${selector}, but GPUI_WINDOWS_CHECKS in scripts/ci/gpui-tests.py says ${count}; set it to ${selected.length}` : `${name}: no test in the source matches ${selector}; correct the selector in GPUI_WINDOWS_CHECKS in scripts/ci/gpui-tests.py`);
     for (const { path } of selected) ran.add(path);
   }
   const left = tests.filter(({ path, ignored }) => ignored && !ran.has(path)).map(({ path }) => path);
@@ -1252,7 +1252,7 @@ test("the GPUI_WINDOWS_CHECKS rules see every way to write a test and every row 
   assert.deepEqual(problems(['("all", "deep::part::", ("--include-ignored",), 4)']), ["all: needs --test-threads=1"]);
   assert.deepEqual(problems(['("all", "deep::part::", ("--include-ignored",), 4)'], { parallel: ["all"] }), []);
   assert.deepEqual(problems([`("all", "deep::part::", ("--include-ignored", ${serial}, "--exact"), 4)`]), ["all: this test can't count with --exact"]);
-  assert.deepEqual(problems([`("gone", "elsewhere::", (${serial},), 0)`], { byHand: [two, other] }), ["gone: the source has 0 tests under elsewhere::, but GPUI_WINDOWS_CHECKS in scripts/ci/gpui-tests.py says 0"]);
+  assert.deepEqual(problems([`("gone", "elsewhere::", (${serial},), 0)`], { byHand: [two, other] }), ["gone: no test in the source matches elsewhere::; correct the selector in GPUI_WINDOWS_CHECKS in scripts/ci/gpui-tests.py"]);
   assert.throws(() => table('("odd", "deep::part::", [], 1)'), /can't read/);
   assert.throws(() => table(`("odd", "deep::part::", (${serial}), 1)`), /can't read/, "without its comma it is a string, not a tuple");
 });

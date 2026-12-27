@@ -6522,6 +6522,10 @@ class WindowsArchiveTest(unittest.TestCase):
         with patch.object(gpui, "run_logged", side_effect=short), contextlib.redirect_stdout(io.StringIO()), \
                 self.assertRaisesRegex(ValueError, r"window icon: 6 tests passed, but GPUI_WINDOWS_CHECKS in scripts/ci/gpui-tests\.py expects 7\. .* under window_icon::, set its count there to 6$"):
             gpui.run_gpui_windows_checks(standard)
+        none = lambda command, **options: (0, "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out;\n")
+        with patch.object(gpui, "run_logged", side_effect=none), contextlib.redirect_stdout(io.StringIO()), \
+                self.assertRaisesRegex(ValueError, r"no test matches \S+\. .* correct the selector in GPUI_WINDOWS_CHECKS in scripts/ci/gpui-tests\.py$"):
+            gpui.run_gpui_windows_checks(standard)
         failed = lambda command, **options: (101, "test result: FAILED. 6 passed; 1 failed;\n")
         with patch.object(gpui, "run_logged", side_effect=failed), contextlib.redirect_stdout(io.StringIO()), \
                 self.assertRaisesRegex(ValueError, "exit 101"):

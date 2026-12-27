@@ -3794,6 +3794,11 @@ def run_gpui_windows_checks(standard):
         if returncode or len(summaries) != 1:
             raise ValueError(f"gpui_windows {name}: exit {returncode}, wanted {count} passed, read {summaries}")
         passed = summaries[0][0]
+        if not passed:
+            raise ValueError(
+                f"gpui_windows {name}: no test matches {selector}. If its tests moved or were renamed, "
+                f"correct the selector in GPUI_WINDOWS_CHECKS in scripts/ci/gpui-tests.py"
+            )
         if passed != count:
             raise ValueError(
                 f"gpui_windows {name}: {passed} tests passed, but GPUI_WINDOWS_CHECKS in scripts/ci/gpui-tests.py expects {count}. "
