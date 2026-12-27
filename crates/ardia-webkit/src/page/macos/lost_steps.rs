@@ -100,7 +100,7 @@ pub mod test_waits {
     #[derive(Default)]
     struct Waits {
         seen: Vec<f64>,
-        held: Option<Vec<Look>>,
+        held: Option<Vec<crate::counted::Counted<Look>>>,
     }
 
     thread_local! {
@@ -112,7 +112,7 @@ pub mod test_waits {
             waits.seen.push(seconds);
             match &mut waits.held {
                 Some(held) => {
-                    held.push(look);
+                    held.push(crate::counted::Counted::new(look));
                     None
                 }
                 None => Some(look),
@@ -136,7 +136,7 @@ pub mod test_waits {
     pub fn end_lost_step_waits_for_test() {
         let held = WAITS.with_borrow_mut(|waits| waits.held.take());
         for look in held.into_iter().flatten() {
-            look();
+            look.run(|look| look());
         }
     }
 }
